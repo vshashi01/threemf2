@@ -143,7 +143,8 @@ impl ToXml for Metadata {
 
         if let Some(value) = &self.value {
             serializer.end_start()?;
-            serializer.write_str(value)?;
+            // `StrResource` escapes the XML special characters.
+            value.serialize(None, serializer)?;
             serializer.write_close(element)?;
         } else {
             serializer.end_empty()?;

@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 #[cfg(feature = "write")]
 use instant_xml::ToXml;
 
@@ -326,8 +324,11 @@ impl Model {
             used.push(ThreemfNamespace::Displacement);
         }
 
-        for ns in self.used_unknown_namespaces() {
-            used.push(ns);
+        // A prefix listed in `requiredextensions` or `recommendedextensions` must be declared.
+        for ns in self.listed_extensions() {
+            if !used.contains(ns) {
+                used.push(ns.clone());
+            }
         }
 
         #[cfg(feature = "any")]
@@ -485,26 +486,11 @@ impl Model {
             })
     }
 
-    fn used_unknown_namespaces(&self) -> HashSet<ThreemfNamespace> {
-        let mut unknown_set = HashSet::new();
-
+    fn listed_extensions(&self) -> impl Iterator<Item = &ThreemfNamespace> {
         self.requiredextensions
             .0
             .iter()
-            .filter(|ns| matches!(ns, ThreemfNamespace::Unknown { prefix: _, uri: _ }))
-            .for_each(|ns| {
-                unknown_set.insert(ns.clone());
-            });
-
-        self.recommendedextensions
-            .0
-            .iter()
-            .filter(|ns| matches!(ns, ThreemfNamespace::Unknown { prefix: _, uri: _ }))
-            .for_each(|ns| {
-                unknown_set.insert(ns.clone());
-            });
-
-        unknown_set
+            .chain(self.recommendedextensions.0.iter())
     }
 }
 
