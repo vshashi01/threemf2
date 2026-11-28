@@ -254,28 +254,6 @@ crate::model::domain::xml_item::xml_list! {
     }
 }
 
-/// Declares the namespaces of the per-entry foreign attributes of a slice list element, which
-/// has no foreign attributes of its own.
-#[cfg(all(feature = "write", feature = "any"))]
-fn write_item_namespaces<W: std::fmt::Write + ?Sized>(
-    serializer: &mut instant_xml::Serializer<W>,
-    table: &ItemAttributeExtensions,
-    len: usize,
-    entry: &str,
-) -> Result<crate::model::domain::any::write::ForeignScope, instant_xml::Error> {
-    let mut scope = crate::model::domain::any::write::write_foreign_attributes(
-        serializer,
-        &[],
-        SLICE_NS,
-        crate::model::domain::any::AnyAttributes::empty(),
-        &[],
-    )?;
-    crate::model::domain::any::write::declare_item_namespaces(
-        serializer, &mut scope, SLICE_NS, table, len, entry,
-    )?;
-    Ok(scope)
-}
-
 /// 2D vertex representing a point in slice space.
 ///
 /// Vertices are referenced by zero-based indices in segments.
@@ -320,108 +298,16 @@ pub struct Polygon {
     pub segment_any_extensions: ItemAttributeExtensions,
 }
 
-#[cfg(feature = "write")]
-impl ToXml for Polygon {
-    fn serialize<W: std::fmt::Write + ?Sized>(
-        &self,
-        _field: Option<instant_xml::Id<'_>>,
-        serializer: &mut instant_xml::Serializer<W>,
-    ) -> Result<(), instant_xml::Error> {
-        let mut context = instant_xml::ser::Context::<0>::default();
-        context.default_ns = SLICE_NS;
-        context.force_prefix = true;
-        let element = serializer.write_start("polygon", SLICE_NS, Some(context))?;
-        if self.startv.present() {
-            serializer.write_attr("startv", "", &self.startv)?;
-        }
-        #[cfg(feature = "any")]
-        let scope = write_item_namespaces(
-            serializer,
-            &self.segment_any_extensions,
-            self.segment.len(),
-            "segment",
-        )?;
-        serializer.end_start()?;
-        #[cfg(feature = "any")]
-        crate::model::domain::xml_item::write_items(
-            serializer,
-            &self.segment,
-            &self.segment_any_extensions,
-            &scope,
-        )?;
-        #[cfg(not(feature = "any"))]
-        crate::model::domain::xml_item::write_items(
-            serializer,
-            &self.segment,
-            &self.segment_any_extensions,
-        )?;
-        serializer.write_close(element)
+#[cfg(any(feature = "read", feature = "write"))]
+crate::model::domain::xml_item::xml_list! {
+    Polygon {
+        tag: "polygon",
+        ns: SLICE_NS,
+        force_prefix: true,
+        attributes: { startv: ResourceIndex = checked },
+        items: segment: Segment => segment_any_extensions,
+        capacity: 0,
     }
-}
-
-#[cfg(feature = "read")]
-impl<'xml> FromXml<'xml> for Polygon {
-    fn matches(id: instant_xml::Id<'_>, _field: Option<instant_xml::Id<'_>>) -> bool {
-        id == instant_xml::Id {
-            ns: SLICE_NS,
-            name: "polygon",
-        }
-    }
-
-    fn deserialize<'cx>(
-        into: &mut Self::Accumulator,
-        field: &'static str,
-        deserializer: &mut instant_xml::Deserializer<'cx, 'xml>,
-    ) -> Result<(), instant_xml::Error> {
-        use instant_xml::{Accumulate, de::Node};
-
-        if into.is_some() {
-            return Err(instant_xml::Error::DuplicateValue(field));
-        }
-
-        let mut startv = <ResourceIndex as FromXml<'xml>>::Accumulator::default();
-        let mut segment = Vec::new();
-        let mut segment_any_extensions = ItemAttributeExtensions::default();
-        while let Some(node) = deserializer.next() {
-            match node? {
-                Node::Attribute(attr) => {
-                    let id = deserializer.attribute_id(&attr)?;
-                    if id.ns.is_empty() && id.name == "startv" {
-                        crate::model::domain::xml_helpers::read_attribute::<ResourceIndex>(
-                            &mut startv,
-                            "startv",
-                            deserializer,
-                            attr.value,
-                        )?;
-                    }
-                }
-                Node::Open(element) => {
-                    let id = deserializer.element_id(&element)?;
-                    let mut nested = deserializer.nested(element);
-                    if <Segment as FromXml<'xml>>::matches(id, None) {
-                        crate::model::domain::xml_item::read_item_into(
-                            &mut nested,
-                            &mut segment,
-                            &mut segment_any_extensions,
-                        )?;
-                    } else {
-                        nested.ignore()?;
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        *into = Some(Self {
-            startv: startv.try_done("startv")?,
-            segment,
-            segment_any_extensions,
-        });
-        Ok(())
-    }
-
-    type Accumulator = Option<Self>;
-    const KIND: instant_xml::Kind = instant_xml::Kind::Element;
 }
 
 /// Line segment connecting vertices in a slice polygon.
