@@ -330,8 +330,8 @@ macro_rules! fast_item {
 pub(crate) use fast_item;
 
 /// Implements `FromXml` and `ToXml` for the list element of a numerous entry type (such as
-/// `<vertices>`), read leniently: malformed entries are skipped and any other child element is
-/// read as an entry. The entries are collected into a buffer preallocated with `capacity`.
+/// `<vertices>`), read leniently: malformed entries are skipped and child elements other than
+/// entries are skipped. The entries are collected into a buffer preallocated with `capacity`.
 ///
 /// - `attributes`: the list element's own attributes, as `field: Type = kind` with the kinds of
 ///   [`fast_item!`], plus `checked` (a `lexical_core` integer that fails the list if invalid).
@@ -437,33 +437,42 @@ macro_rules! xml_list {
                             )?
                         }
                         Node::Open(element) => {
+                            let id = deserializer.element_id(&element);
+                            let mut nested = deserializer.nested(element);
+                            let Ok(id) = id else {
+                                nested.ignore()?;
+                                continue;
+                            };
+                            if id.ns == <$ity as $crate::model::domain::xml_item::XmlItem>::NS
+                                && id.name == <$ity as $crate::model::domain::xml_item::XmlItem>::TAG
+                            {
+                                // Malformed entries are skipped.
+                                let _ = $crate::model::domain::xml_item::read_item_into(
+                                    &mut nested,
+                                    &mut $ifield,
+                                    &mut *table,
+                                );
+                                continue;
+                            }
                             $(
                                 #[cfg(feature = "any")]
                                 if let Some(elements) =
                                     $crate::model::domain::any_extensions::AnySlot::slot_elements_mut(
                                         &mut $any,
                                     )
+                                    && $crate::model::domain::any::is_foreign_for(id.ns, $ns)
                                 {
-                                    let id = deserializer.element_id(&element)?;
-                                    if $crate::model::domain::any::is_foreign_for(id.ns, $ns) {
-                                        let mut nested = deserializer.nested(element);
-                                        elements.push(
-                                            $crate::model::domain::any::read::read_element(
-                                                &mut nested,
-                                                id,
-                                            )?,
-                                        );
-                                        continue;
-                                    }
+                                    elements.push(
+                                        $crate::model::domain::any::read::read_element(
+                                            &mut nested,
+                                            id,
+                                        )?,
+                                    );
+                                    continue;
                                 }
                             )?
-                            let mut nested = deserializer.nested(element);
-                            // Malformed entries are skipped.
-                            let _ = $crate::model::domain::xml_item::read_item_into(
-                                &mut nested,
-                                &mut $ifield,
-                                &mut *table,
-                            );
+                            // Any other child element is not an entry.
+                            nested.ignore()?;
                         }
                         _ => {}
                     }

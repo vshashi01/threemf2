@@ -647,6 +647,19 @@ mod memory_optimized_read_tests {
     }
 
     #[test]
+    pub fn fromxml_polygon_skips_other_elements_test() {
+        let xml_string = format!(
+            r#"<polygon xmlns="{SLICE_NS}" xmlns:x="urn:x" startv="0"><segment v2="1" /><vertex x="0" y="0" /><x:segment v2="7" /><segment v2="2" /></polygon>"#
+        );
+        let polygon = from_str::<super::Polygon>(&xml_string).unwrap();
+
+        assert_eq!(
+            polygon.segment.iter().map(|s| s.v2).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+    }
+
+    #[test]
     pub fn fromxml_sliceref_test() {
         let xml_string = format!(
             r#"<sliceref xmlns="{}" slicestackid="2" slicepath="/2D/slices.model" />"#,

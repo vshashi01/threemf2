@@ -459,6 +459,21 @@ mod memory_optimized_read_tests {
     }
 
     #[test]
+    pub fn fromxml_vertices_skips_other_elements_test() {
+        let xml_string = format!(
+            r#"<vertices xmlns="{CORE_NS}" xmlns:x="urn:x"><vertex x="1" y="2" z="3" /><foo x="9"><vertex x="9" y="9" z="9" /></foo><x:vertex x="8" y="8" z="8" /><vertex x="4" y="5" z="6" /></vertices>"#
+        );
+        let vertices = from_str::<Vertices>(&xml_string).unwrap();
+
+        assert_eq!(
+            vertices.vertex,
+            vec![Vertex::new(1.0, 2.0, 3.0), Vertex::new(4.0, 5.0, 6.0)]
+        );
+        #[cfg(feature = "any")]
+        assert!(vertices.vertex_any_extensions.is_empty());
+    }
+
+    #[test]
     pub fn fromxml_required_fields_triangle_test() {
         let xml_string = format!(r#"<triangle xmlns="{}" v1="1" v2="2" v3="3" />"#, CORE_NS);
         let triangle = from_str::<Triangle>(&xml_string).unwrap();
