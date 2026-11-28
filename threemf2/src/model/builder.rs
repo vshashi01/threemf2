@@ -87,7 +87,8 @@ use crate::model::domain::any::{AnyElement, is_foreign_namespace};
 use crate::model::domain::any_extensions::any_extensions_builder_methods;
 use crate::model::domain::any_extensions::foreign_content_accessor;
 use crate::model::domain::any_extensions::{
-    AnyAttributeExtensions, AnyError, AnyExtensions, ItemAnyExtensions, ItemAttributeExtensions,
+    AnyAttributeExtensions, AnyElementExtensions, AnyError, AnyExtensions, ItemAnyExtensions,
+    ItemAttributeExtensions,
 };
 
 use std::ops::{Deref, DerefMut};
@@ -364,6 +365,26 @@ impl ModelBuilder {
             any_extensions: Default::default(),
         });
         self
+    }
+
+    foreign_content_accessor!(entry metadata_any_extensions_mut => metadata[]: AnyAttributeExtensions, "metadata");
+
+    /// Direct access to the foreign attributes and foreign resources (`xs:any`) of
+    /// `<resources>`. Foreign resources are written after the resources of this library.
+    ///
+    /// Content added here is checked when the model is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn resources_any_extensions_mut(&mut self) -> &mut AnyExtensions {
+        &mut self.resources.any_extensions
+    }
+
+    /// Direct access to the foreign attributes of `<build>`, or `None` before
+    /// [`add_build()`](ModelBuilder::add_build) is called.
+    ///
+    /// Content added here is checked when the model is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn build_any_extensions_mut(&mut self) -> Option<&mut AnyAttributeExtensions> {
+        self.build.as_mut().map(|build| &mut build.any_extensions)
     }
 
     /// Add a mesh object to the model using a builder closure.
@@ -1124,6 +1145,7 @@ pub struct ResourcesBuilder {
     displacement2d: Vec<displacement::Displacement2D>,
     normvectorgroup: Vec<displacement::NormVectorGroup>,
     disp2dgroup: Vec<displacement::Disp2DGroup>,
+    any_extensions: AnyExtensions,
 }
 
 impl ResourcesBuilder {
@@ -1140,6 +1162,7 @@ impl ResourcesBuilder {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            any_extensions: Default::default(),
         }
     }
 
@@ -1156,7 +1179,7 @@ impl ResourcesBuilder {
             displacement2d: self.displacement2d,
             normvectorgroup: self.normvectorgroup,
             disp2dgroup: self.disp2dgroup,
-            any_extensions: Default::default(),
+            any_extensions: self.any_extensions,
         }
     }
 }
@@ -1179,6 +1202,7 @@ pub enum BuildError {
 pub struct BuildBuilder {
     items: Vec<Item>,
     uuid: Option<UuidResource>,
+    any_extensions: AnyAttributeExtensions,
 }
 
 impl BuildBuilder {
@@ -1186,6 +1210,7 @@ impl BuildBuilder {
         Self {
             items: Vec::new(),
             uuid: None,
+            any_extensions: Default::default(),
         }
     }
 
@@ -1226,7 +1251,7 @@ impl BuildBuilder {
         Ok(Build {
             uuid: self.uuid,
             item: self.items,
-            any_extensions: Default::default(),
+            any_extensions: self.any_extensions,
         })
     }
 }
@@ -1336,6 +1361,7 @@ pub enum Disp2DGroupError {
 pub struct ItemBuilder {
     objectid: ObjectId,
     metadata: Vec<Metadata>,
+    metadata_group_any_extensions: AnyAttributeExtensions,
     transform: Option<Transform>,
     partnumber: Option<String>,
     path: Option<PathResource>,
@@ -1351,6 +1377,7 @@ impl ItemBuilder {
         Self {
             objectid,
             metadata: Vec::new(),
+            metadata_group_any_extensions: Default::default(),
             transform: None,
             partnumber: None,
             path: None,
@@ -1377,6 +1404,17 @@ impl ItemBuilder {
             any_extensions: Default::default(),
         });
         self
+    }
+
+    foreign_content_accessor!(entry metadata_any_extensions_mut => metadata[]: AnyAttributeExtensions, "metadata");
+
+    /// Direct access to the foreign attributes of the item's `<metadatagroup>`.
+    ///
+    /// The group is only written when the item has at least one metadata entry.
+    /// Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn metadata_group_any_extensions_mut(&mut self) -> &mut AnyAttributeExtensions {
+        &mut self.metadata_group_any_extensions
     }
 
     /// Set the part number for this build item.
@@ -1422,7 +1460,10 @@ impl ItemBuilder {
             path: self.path,
             uuid: self.uuid,
             any_extensions: self.any_extensions,
-            metadatagroup: MetadataGroup::from_entries(self.metadata),
+            metadatagroup: MetadataGroup::from_parts(
+                self.metadata,
+                self.metadata_group_any_extensions,
+            ),
         })
     }
 }
@@ -1463,6 +1504,7 @@ impl From<SliceStackId> for ResourceId {
 pub struct ObjectBuilder<T> {
     entity: T,
     metadata: Vec<Metadata>,
+    metadata_group_any_extensions: AnyAttributeExtensions,
     object_id: ObjectId,
     objecttype: Option<object::ObjectType>,
     thumbnail: Option<PathResource>,
@@ -1553,6 +1595,17 @@ impl<T> ObjectBuilder<T> {
             any_extensions: Default::default(),
         });
         self
+    }
+
+    foreign_content_accessor!(entry metadata_any_extensions_mut => metadata[]: AnyAttributeExtensions, "metadata");
+
+    /// Direct access to the foreign attributes of the object's `<metadatagroup>`.
+    ///
+    /// The group is only written when the object has at least one metadata entry.
+    /// Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn metadata_group_any_extensions_mut(&mut self) -> &mut AnyAttributeExtensions {
+        &mut self.metadata_group_any_extensions
     }
 
     /// Set the mesh resolution for this object when slice data is present.
@@ -1647,6 +1700,7 @@ impl MeshObjectBuilder {
         Self {
             entity: MeshBuilder::new(),
             metadata: Vec::new(),
+            metadata_group_any_extensions: Default::default(),
             object_id,
             objecttype: Some(object::ObjectType::Model),
             thumbnail: None,
@@ -1685,7 +1739,10 @@ impl MeshObjectBuilder {
             kind: Some(object::ObjectKind::Mesh(mesh)),
             // mesh: Some(mesh),
             any_extensions: self.any_extensions,
-            metadatagroup: MetadataGroup::from_entries(self.metadata),
+            metadatagroup: MetadataGroup::from_parts(
+                self.metadata,
+                self.metadata_group_any_extensions,
+            ),
         })
     }
 }
@@ -1698,6 +1755,7 @@ impl DisplacementMeshObjectBuilder {
         Self {
             entity: DisplacementMeshBuilder::new(),
             metadata: Vec::new(),
+            metadata_group_any_extensions: Default::default(),
             object_id,
             objecttype: Some(object::ObjectType::Model),
             thumbnail: None,
@@ -1735,7 +1793,10 @@ impl DisplacementMeshObjectBuilder {
             meshresolution: self.meshresolution,
             kind: Some(object::ObjectKind::DisplacementMesh(mesh)),
             any_extensions: self.any_extensions,
-            metadatagroup: MetadataGroup::from_entries(self.metadata),
+            metadatagroup: MetadataGroup::from_parts(
+                self.metadata,
+                self.metadata_group_any_extensions,
+            ),
         })
     }
 }
@@ -1750,6 +1811,8 @@ impl DisplacementMeshObjectBuilder {
 pub struct MeshBuilder {
     triangle_any_extensions: ItemAttributeExtensions,
     vertex_any_extensions: ItemAttributeExtensions,
+    vertices_any_extensions: AnyAttributeExtensions,
+    triangles_any_extensions: AnyAttributeExtensions,
     any_extensions: AnyExtensions,
     vertices: Vec<mesh::Vertex>,
     triangles: Vec<mesh::Triangle>,
@@ -1762,6 +1825,8 @@ impl MeshBuilder {
         Self {
             triangle_any_extensions: Default::default(),
             vertex_any_extensions: Default::default(),
+            vertices_any_extensions: Default::default(),
+            triangles_any_extensions: Default::default(),
             any_extensions: Default::default(),
             vertices: Vec::new(),
             triangles: Vec::new(),
@@ -1945,12 +2010,12 @@ impl MeshBuilder {
         Ok(mesh::Mesh {
             vertices: mesh::Vertices {
                 vertex: self.vertices,
-                any_extensions: Default::default(),
+                any_extensions: self.vertices_any_extensions,
                 vertex_any_extensions: self.vertex_any_extensions,
             },
             triangles: mesh::Triangles {
                 triangle: self.triangles,
-                any_extensions: Default::default(),
+                any_extensions: self.triangles_any_extensions,
                 triangle_any_extensions: self.triangle_any_extensions,
             },
             trianglesets,
@@ -1960,6 +2025,10 @@ impl MeshBuilder {
     }
 
     foreign_content_accessor!(content mesh_any_extensions_mut => any_extensions: AnyExtensions, "mesh");
+
+    foreign_content_accessor!(content vertices_any_extensions_mut => vertices_any_extensions: AnyAttributeExtensions, "vertices");
+
+    foreign_content_accessor!(content triangles_any_extensions_mut => triangles_any_extensions: AnyAttributeExtensions, "triangles");
 
     foreign_content_accessor!(entries vertex_any_extensions_mut => vertex_any_extensions: ItemAttributeExtensions, "vertex");
 
@@ -2030,6 +2099,8 @@ impl TriangleBuilder {
 /// Builder for constructing displacement mesh geometry.
 pub struct DisplacementMeshBuilder {
     any_extensions: AnyExtensions,
+    vertices_any_extensions: AnyAttributeExtensions,
+    triangles_any_extensions: AnyAttributeExtensions,
     vertices: Vec<displacement::Vertex>,
     triangles: Vec<displacement::Triangle>,
     triangle_sets: Option<TriangleSetsBuilder>,
@@ -2041,6 +2112,8 @@ impl DisplacementMeshBuilder {
     fn new() -> Self {
         Self {
             any_extensions: Default::default(),
+            vertices_any_extensions: Default::default(),
+            triangles_any_extensions: Default::default(),
             vertices: Vec::new(),
             triangles: Vec::new(),
             triangle_sets: None,
@@ -2211,12 +2284,12 @@ impl DisplacementMeshBuilder {
         displacement::DisplacementMesh {
             vertices: crate::model::domain::displacement::Vertices {
                 vertex: self.vertices,
-                any_extensions: Default::default(),
+                any_extensions: self.vertices_any_extensions,
             },
             triangles: crate::model::domain::displacement::Triangles {
                 did: self.triangles_did,
                 triangle: self.triangles,
-                any_extensions: Default::default(),
+                any_extensions: self.triangles_any_extensions,
             },
             trianglesets,
             beamlattice,
@@ -2225,6 +2298,10 @@ impl DisplacementMeshBuilder {
     }
 
     foreign_content_accessor!(content mesh_any_extensions_mut => any_extensions: AnyExtensions, "d:displacementmesh");
+
+    foreign_content_accessor!(content vertices_any_extensions_mut => vertices_any_extensions: AnyAttributeExtensions, "d:vertices");
+
+    foreign_content_accessor!(content triangles_any_extensions_mut => triangles_any_extensions: AnyAttributeExtensions, "d:triangles");
 }
 
 /// Builder for displacement mesh triangles.
@@ -2414,6 +2491,7 @@ impl ComponentsObjectBuilder {
         Self {
             entity: ComponentsBuilder::new(all_existing_object_ids),
             metadata: Vec::new(),
+            metadata_group_any_extensions: Default::default(),
             object_id,
             objecttype: Some(object::ObjectType::Model),
             thumbnail: None,
@@ -2454,7 +2532,10 @@ impl ComponentsObjectBuilder {
             kind: Some(object::ObjectKind::Components(components)),
             // components: Some(components),
             any_extensions: self.any_extensions,
-            metadatagroup: MetadataGroup::from_entries(self.metadata),
+            metadatagroup: MetadataGroup::from_parts(
+                self.metadata,
+                self.metadata_group_any_extensions,
+            ),
         })
     }
 }
@@ -2465,6 +2546,7 @@ impl ComponentsObjectBuilder {
 /// The builder validates that referenced objects exist in the model.
 pub struct ComponentsBuilder {
     components: Vec<Component>,
+    any_extensions: AnyAttributeExtensions,
 
     all_existing_object_ids: Vec<ObjectId>,
 }
@@ -2473,9 +2555,12 @@ impl ComponentsBuilder {
     fn new(all_existing_object_ids: &[ObjectId]) -> Self {
         ComponentsBuilder {
             components: vec![],
+            any_extensions: Default::default(),
             all_existing_object_ids: all_existing_object_ids.to_vec(),
         }
     }
+
+    foreign_content_accessor!(content components_any_extensions_mut => any_extensions: AnyAttributeExtensions, "components");
 
     /// Add a simple component referencing an object by ID.
     ///
@@ -2565,7 +2650,7 @@ impl ComponentsBuilder {
 
         Ok(Components {
             component: self.components,
-            any_extensions: Default::default(),
+            any_extensions: self.any_extensions,
         })
     }
 }
@@ -2704,6 +2789,7 @@ impl BooleanObjectBuilder {
         Self {
             entity: BooleanShapeBuilder::new(),
             metadata: Vec::new(),
+            metadata_group_any_extensions: Default::default(),
             object_id,
             objecttype: Some(object::ObjectType::Model),
             thumbnail: None,
@@ -2741,7 +2827,10 @@ impl BooleanObjectBuilder {
             meshresolution: self.meshresolution,
             kind: Some(object::ObjectKind::BooleanShape(boolean_shape)),
             any_extensions: self.any_extensions,
-            metadatagroup: MetadataGroup::from_entries(self.metadata),
+            metadatagroup: MetadataGroup::from_parts(
+                self.metadata,
+                self.metadata_group_any_extensions,
+            ),
         })
     }
 }
@@ -2991,6 +3080,7 @@ impl AnyShapeObjectBuilder {
         Self {
             entity: AnyShapeBuilder { shape: None },
             metadata: Vec::new(),
+            metadata_group_any_extensions: Default::default(),
             object_id,
             objecttype: Some(object::ObjectType::Model),
             thumbnail: None,
@@ -3028,7 +3118,10 @@ impl AnyShapeObjectBuilder {
             meshresolution: self.meshresolution,
             kind: Some(object::ObjectKind::Any(shape)),
             any_extensions: self.any_extensions,
-            metadatagroup: MetadataGroup::from_entries(self.metadata),
+            metadatagroup: MetadataGroup::from_parts(
+                self.metadata,
+                self.metadata_group_any_extensions,
+            ),
         })
     }
 }
@@ -3121,6 +3214,24 @@ impl TriangleSetsBuilder {
         self
     }
 
+    /// Add a triangle set configured with a [`TriangleSetBuilder`] closure, for example to add
+    /// foreign content to the set or its references.
+    ///
+    /// # Parameters
+    ///
+    /// - `name`: Human-readable name for the set
+    /// - `identifier`: Unique identifier for the set
+    /// - `f`: A closure that configures the [`TriangleSetBuilder`]
+    pub fn add_set_advanced<F>(&mut self, name: &str, identifier: &str, f: F) -> &mut Self
+    where
+        F: FnOnce(&mut TriangleSetBuilder),
+    {
+        let mut builder = TriangleSetBuilder::new(name, identifier);
+        f(&mut builder);
+        self.sets.push(builder.build());
+        self
+    }
+
     fn build(self) -> crate::model::domain::triangle_set::TriangleSets {
         crate::model::domain::triangle_set::TriangleSets {
             trianglesets: self.sets,
@@ -3129,6 +3240,82 @@ impl TriangleSetsBuilder {
     }
 
     foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyAttributeExtensions, "t:trianglesets");
+}
+
+/// Builder for a single triangle set, used by [`TriangleSetsBuilder::add_set_advanced()`].
+pub struct TriangleSetBuilder {
+    name: StrResource,
+    identifier: StrResource,
+    refs: Vec<triangle_set::TriangleRef>,
+    ranges: Vec<triangle_set::TriangleRefRange>,
+    any_extensions: AnyExtensions,
+    ref_any_extensions: ItemAnyExtensions,
+    refrange_any_extensions: ItemAnyExtensions,
+}
+
+impl TriangleSetBuilder {
+    fn new(name: &str, identifier: &str) -> Self {
+        Self {
+            name: name.into(),
+            identifier: identifier.into(),
+            refs: Vec::new(),
+            ranges: Vec::new(),
+            any_extensions: Default::default(),
+            ref_any_extensions: Default::default(),
+            refrange_any_extensions: Default::default(),
+        }
+    }
+
+    /// Add a reference to a triangle by index.
+    pub fn add_ref(&mut self, index: ResourceIndex) -> &mut Self {
+        self.refs.push(triangle_set::TriangleRef { index });
+        self
+    }
+
+    /// Add references to several triangles by index.
+    pub fn add_refs(&mut self, indices: &[ResourceIndex]) -> &mut Self {
+        self.refs.extend(
+            indices
+                .iter()
+                .map(|&index| triangle_set::TriangleRef { index }),
+        );
+        self
+    }
+
+    /// Add a range of triangle indices (inclusive start, inclusive end).
+    pub fn add_range(&mut self, start: ResourceIndex, end: ResourceIndex) -> &mut Self {
+        self.ranges.push(triangle_set::TriangleRefRange {
+            startindex: start,
+            endindex: end,
+        });
+        self
+    }
+
+    /// Add several ranges of triangle indices (inclusive start, inclusive end).
+    pub fn add_ranges(&mut self, ranges: &[(ResourceIndex, ResourceIndex)]) -> &mut Self {
+        for &(start, end) in ranges {
+            self.add_range(start, end);
+        }
+        self
+    }
+
+    fn build(self) -> triangle_set::TriangleSet {
+        triangle_set::TriangleSet {
+            name: self.name,
+            identifier: self.identifier,
+            triangle_ref: self.refs,
+            triangle_refrange: self.ranges,
+            any_extensions: self.any_extensions,
+            triangle_ref_any_extensions: self.ref_any_extensions,
+            triangle_refrange_any_extensions: self.refrange_any_extensions,
+        }
+    }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyExtensions, "t:triangleset");
+
+    foreign_content_accessor!(entries ref_any_extensions_mut => ref_any_extensions: ItemAnyExtensions, "t:ref");
+
+    foreign_content_accessor!(entries refrange_any_extensions_mut => refrange_any_extensions: ItemAnyExtensions, "t:refrange");
 }
 
 /// Builder for constructing beam lattice structures.
@@ -3147,6 +3334,9 @@ impl TriangleSetsBuilder {
 pub struct BeamLatticeBuilder {
     ball_any_extensions: ItemAnyExtensions,
     beam_any_extensions: ItemAnyExtensions,
+    beams_any_extensions: AnyElementExtensions,
+    balls_any_extensions: AnyElementExtensions,
+    beamsets_any_extensions: AnyElementExtensions,
     any_extensions: AnyExtensions,
     minlength: Option<f64>,
     radius: Option<f64>,
@@ -3168,6 +3358,9 @@ impl BeamLatticeBuilder {
         Self {
             ball_any_extensions: Default::default(),
             beam_any_extensions: Default::default(),
+            beams_any_extensions: Default::default(),
+            balls_any_extensions: Default::default(),
+            beamsets_any_extensions: Default::default(),
             any_extensions: Default::default(),
             minlength: None,
             radius: None,
@@ -3367,7 +3560,7 @@ impl BeamLatticeBuilder {
     fn build(self) -> beamlattice::BeamLattice {
         let beams = beamlattice::Beams {
             beam: self.beams,
-            any_extensions: Default::default(),
+            any_extensions: self.beams_any_extensions,
             beam_any_extensions: self.beam_any_extensions,
         };
 
@@ -3376,7 +3569,7 @@ impl BeamLatticeBuilder {
         } else {
             Some(beamlattice::Balls {
                 ball: self.balls,
-                any_extensions: Default::default(),
+                any_extensions: self.balls_any_extensions,
                 ball_any_extensions: self.ball_any_extensions,
             })
         };
@@ -3386,7 +3579,7 @@ impl BeamLatticeBuilder {
         } else {
             Some(beamlattice::BeamSets {
                 beamset: self.beamsets,
-                any_extensions: Default::default(),
+                any_extensions: self.beamsets_any_extensions,
             })
         };
 
@@ -3413,6 +3606,26 @@ impl BeamLatticeBuilder {
     foreign_content_accessor!(entries beam_any_extensions_mut => beam_any_extensions: ItemAnyExtensions, "b:beam");
 
     foreign_content_accessor!(entries ball_any_extensions_mut => ball_any_extensions: ItemAnyExtensions, "b2:ball");
+
+    foreign_content_accessor!(content beams_any_extensions_mut => beams_any_extensions: AnyElementExtensions, "b:beams");
+
+    /// Direct access to the foreign child elements of `<b2:balls>`.
+    ///
+    /// The element is only written when at least one ball is added. Content added here is
+    /// checked when the model is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn balls_any_extensions_mut(&mut self) -> &mut AnyElementExtensions {
+        &mut self.balls_any_extensions
+    }
+
+    /// Direct access to the foreign child elements of `<b:beamsets>`.
+    ///
+    /// The element is only written when at least one beam set is added. Content added here is
+    /// checked when the model is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn beamsets_any_extensions_mut(&mut self) -> &mut AnyElementExtensions {
+        &mut self.beamsets_any_extensions
+    }
 }
 
 /// Builder for individual beams in a beam lattice
@@ -3960,6 +4173,7 @@ impl MultiPropertiesBuilder {
 
 /// Builder for base materials.
 pub struct BaseMaterialsBuilder {
+    any_extensions: AnyAttributeExtensions,
     id: ResourceId,
     bases: Vec<Base>,
 }
@@ -3967,10 +4181,15 @@ pub struct BaseMaterialsBuilder {
 impl BaseMaterialsBuilder {
     fn new(id: ResourceId) -> Self {
         Self {
+            any_extensions: Default::default(),
             id,
             bases: Vec::new(),
         }
     }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyAttributeExtensions, "basematerials");
+
+    foreign_content_accessor!(entry base_any_extensions_mut => bases[]: AnyAttributeExtensions, "base");
 
     /// Adds a base material with a display color string.
     pub fn add_base(&mut self, name: &str, displaycolor: &str) -> &mut Self {
@@ -3996,7 +4215,7 @@ impl BaseMaterialsBuilder {
         BaseMaterials {
             id: self.id,
             base: self.bases,
-            any_extensions: Default::default(),
+            any_extensions: self.any_extensions,
         }
     }
 }
@@ -4340,6 +4559,8 @@ impl SliceStackBuilder {
         });
         Ok(self)
     }
+
+    foreign_content_accessor!(entry sliceref_any_extensions_mut => slicerefs[]: AnyAttributeExtensions, "s:sliceref");
 
     fn build(self) -> Result<slice::SliceStack, SliceStackBuilderError> {
         if !self.slicerefs.is_empty() && !self.slices.is_empty() {

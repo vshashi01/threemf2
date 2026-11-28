@@ -868,4 +868,277 @@ mod tests {
             .expect("object with uuid");
         assert_eq!(id.0, 1);
     }
+
+    #[test]
+    fn builder_reaches_every_foreign_slot() {
+        use threemf2::model::query::{
+            get_base_materials_from_model, get_components_objects_from_model,
+            get_displacement_mesh_objects_from_model, get_mesh_objects_from_model, get_model_view,
+        };
+
+        let el = |name: &str| AnyElement::new(ACME_NS, name).unwrap();
+        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+        builder.add_metadata("Title", Some("Slots"));
+        builder
+            .metadata_any_extensions_mut(0)
+            .unwrap()
+            .attributes_mut()
+            .set(ACME_NS, "meta", "1")
+            .unwrap();
+        assert!(builder.metadata_any_extensions_mut(1).is_none());
+        builder
+            .resources_any_extensions_mut()
+            .push_element(el("resource"))
+            .unwrap();
+        assert!(builder.build_any_extensions_mut().is_none());
+        builder.add_build(None).unwrap();
+        builder
+            .build_any_extensions_mut()
+            .unwrap()
+            .attributes_mut()
+            .set(ACME_NS, "build", "2")
+            .unwrap();
+
+        let base = builder.add_base_materials(|materials| {
+            materials.add_base("Red", "#FF0000");
+            materials
+                .any_extensions_mut()
+                .attributes_mut()
+                .set(ACME_NS, "bm", "3")
+                .unwrap();
+            materials
+                .base_any_extensions_mut(0)
+                .unwrap()
+                .attributes_mut()
+                .set(ACME_NS, "base", "4")
+                .unwrap();
+        });
+
+        let mesh = builder
+            .add_mesh_object(|obj| {
+                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+                    .add_triangle(&[0, 1, 2]);
+                obj.add_metadata("Part", None);
+                obj.metadata_any_extensions_mut(0)
+                    .unwrap()
+                    .attributes_mut()
+                    .set(ACME_NS, "objmeta", "5")?;
+                obj.metadata_group_any_extensions_mut()
+                    .attributes_mut()
+                    .set(ACME_NS, "group", "6")?;
+                obj.vertices_any_extensions_mut()
+                    .attributes_mut()
+                    .set(ACME_NS, "verts", "7")?;
+                obj.triangles_any_extensions_mut()
+                    .attributes_mut()
+                    .set(ACME_NS, "tris", "8")?;
+                obj.add_triangle_sets(|sets| {
+                    sets.add_set_advanced("Top", "top", |set| {
+                        set.add_ref(0).add_range(0, 0);
+                        set.any_extensions_mut()
+                            .push_element(el("setdata"))
+                            .unwrap();
+                        set.ref_any_extensions_mut()
+                            .entry(0)
+                            .attributes_mut()
+                            .set(ACME_NS, "r", "9")
+                            .unwrap();
+                        set.refrange_any_extensions_mut()
+                            .entry(0)
+                            .attributes_mut()
+                            .set(ACME_NS, "rr", "10")
+                            .unwrap();
+                    });
+                });
+                obj.add_beam_lattice(|lattice| {
+                    lattice.add_beam(0, 1).add_ball(0);
+                    lattice.add_beamset(|set| {
+                        set.add_beam_ref(0);
+                    });
+                    lattice
+                        .beams_any_extensions_mut()
+                        .push_element(el("beamsdata"))
+                        .unwrap();
+                    lattice
+                        .balls_any_extensions_mut()
+                        .push_element(el("ballsdata"))
+                        .unwrap();
+                    lattice
+                        .beamsets_any_extensions_mut()
+                        .push_element(el("setsdata"))
+                        .unwrap();
+                });
+                Ok(())
+            })
+            .unwrap();
+
+        let displaced = builder
+            .add_displacement_mesh_object(|obj| {
+                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+                obj.add_triangle(&[0, 1, 2]);
+                obj.vertices_any_extensions_mut()
+                    .attributes_mut()
+                    .set(ACME_NS, "dverts", "11")?;
+                obj.triangles_any_extensions_mut()
+                    .attributes_mut()
+                    .set(ACME_NS, "dtris", "12")?;
+                Ok(())
+            })
+            .unwrap();
+
+        let assembly = builder
+            .add_components_object(|obj| {
+                obj.add_component(mesh);
+                obj.components_any_extensions_mut()
+                    .attributes_mut()
+                    .set(ACME_NS, "comps", "13")?;
+                Ok(())
+            })
+            .unwrap();
+
+        builder
+            .add_build_item_advanced(assembly, |item| {
+                item.add_metadata("Plate", Some("1"));
+                item.metadata_any_extensions_mut(0)
+                    .unwrap()
+                    .attributes_mut()
+                    .set(ACME_NS, "itemmeta", "14")?;
+                item.metadata_group_any_extensions_mut()
+                    .attributes_mut()
+                    .set(ACME_NS, "itemgroup", "15")?;
+                Ok(())
+            })
+            .unwrap();
+        builder.add_build_item(displaced).unwrap();
+
+        let mut buf = write(builder.build().unwrap());
+        let package = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        let model = &package.root;
+        let get = |ext: &threemf2::model::domain::any::AnyAttributes, name: &str| {
+            ext.get(ACME_NS, name).map(str::to_owned)
+        };
+        let one = |value: &str| Some(value.to_owned());
+
+        let view = get_model_view(model);
+        let metadata = view.metadata_iter().next().unwrap();
+        assert_eq!(
+            get(metadata.any_extensions().attributes(), "meta"),
+            one("1")
+        );
+        assert_eq!(
+            view.resources_any_extensions().elements(),
+            &[el("resource")]
+        );
+        assert_eq!(
+            get(view.build_any_extensions().attributes(), "build"),
+            one("2")
+        );
+
+        let materials = get_base_materials_from_model(model).next().unwrap();
+        assert_eq!(materials.id(), base);
+        assert_eq!(get(materials.any_extensions().attributes(), "bm"), one("3"));
+        let base_ext = materials.base_any_extensions(0).unwrap();
+        assert_eq!(get(base_ext.attributes(), "base"), one("4"));
+        assert!(materials.base_any_extensions(1).is_none());
+
+        let mesh_view = get_mesh_objects_from_model(model).next().unwrap();
+        let object_meta = mesh_view.metadata_iter().next().unwrap();
+        assert_eq!(
+            get(object_meta.any_extensions().attributes(), "objmeta"),
+            one("5")
+        );
+        let group = mesh_view.metadata_group_any_extensions().unwrap();
+        assert_eq!(get(group.attributes(), "group"), one("6"));
+        assert_eq!(
+            get(mesh_view.vertices_any_extensions().attributes(), "verts"),
+            one("7")
+        );
+        assert_eq!(
+            get(mesh_view.triangles_any_extensions().attributes(), "tris"),
+            one("8")
+        );
+        let set = mesh_view.triangle_sets().unwrap().next().unwrap();
+        assert_eq!(set.any_extensions().elements(), &[el("setdata")]);
+        let set_ref = set.ref_any_extensions().get(0).unwrap();
+        assert_eq!(get(set_ref.attributes(), "r"), one("9"));
+        let set_range = set.refrange_any_extensions().get(0).unwrap();
+        assert_eq!(get(set_range.attributes(), "rr"), one("10"));
+        let lattice = mesh_view.lattice().unwrap();
+        assert_eq!(
+            lattice.beams_any_extensions().elements(),
+            &[el("beamsdata")]
+        );
+        assert_eq!(
+            lattice.balls_any_extensions().unwrap().elements(),
+            &[el("ballsdata")]
+        );
+        assert_eq!(
+            lattice.beamsets_any_extensions().unwrap().elements(),
+            &[el("setsdata")]
+        );
+
+        let displaced_view = get_displacement_mesh_objects_from_model(model)
+            .next()
+            .unwrap();
+        assert_eq!(
+            get(
+                displaced_view.vertices_any_extensions().attributes(),
+                "dverts"
+            ),
+            one("11")
+        );
+        assert_eq!(
+            get(
+                displaced_view.triangles_any_extensions().attributes(),
+                "dtris"
+            ),
+            one("12")
+        );
+
+        let components = get_components_objects_from_model(model).next().unwrap();
+        assert_eq!(
+            get(components.components_any_extensions().attributes(), "comps"),
+            one("13")
+        );
+
+        let item = get_items_from_model(model).next().unwrap();
+        let item_meta = item.metadata_iter().next().unwrap();
+        assert_eq!(
+            get(item_meta.any_extensions().attributes(), "itemmeta"),
+            one("14")
+        );
+        let item_group = item.metadata_group_any_extensions().unwrap();
+        assert_eq!(get(item_group.attributes(), "itemgroup"), one("15"));
+    }
+
+    #[test]
+    fn builder_reaches_slice_ref_foreign_content() {
+        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+        builder.add_build(None).unwrap();
+        builder
+            .add_slice_stack(|stack| {
+                stack.zbottom(0.0);
+                stack.add_sliceref(1, "/3D/slices.model")?;
+                stack
+                    .sliceref_any_extensions_mut(0)
+                    .unwrap()
+                    .attributes_mut()
+                    .set(ACME_NS, "ref", "1")
+                    .unwrap();
+                assert!(stack.sliceref_any_extensions_mut(1).is_none());
+                Ok(())
+            })
+            .unwrap();
+        let mesh = add_triangle_object(&mut builder);
+        builder.add_build_item(mesh).unwrap();
+        let model = builder.build().unwrap();
+
+        let xml = instant_xml::to_string(&model).expect("write model");
+        let read = instant_xml::from_str::<Model>(&xml).expect("read model");
+        let sliceref = &read.resources.slicestack[0].sliceref[0];
+        assert_eq!(
+            sliceref.any_extensions.attributes().get(ACME_NS, "ref"),
+            Some("1")
+        );
+    }
 }

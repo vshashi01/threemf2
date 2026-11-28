@@ -168,9 +168,19 @@ pub struct MetadataGroup {
 impl MetadataGroup {
     /// Creates a group from metadata entries, or `None` if there are no entries.
     pub fn from_entries(metadata: Vec<Metadata>) -> Option<Self> {
+        Self::from_parts(metadata, Default::default())
+    }
+
+    /// Creates a group from metadata entries and the group's foreign attributes, or `None` if
+    /// there are no entries (a `<metadatagroup>` needs at least one entry, so the attributes are
+    /// dropped then).
+    pub(crate) fn from_parts(
+        metadata: Vec<Metadata>,
+        any_extensions: AnyAttributeExtensions,
+    ) -> Option<Self> {
         (!metadata.is_empty()).then(|| Self {
             metadata,
-            any_extensions: Default::default(),
+            any_extensions,
         })
     }
 }

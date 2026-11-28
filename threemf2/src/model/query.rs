@@ -1808,11 +1808,11 @@ pub fn get_texture_for_group<'a>(
 #[cfg(feature = "any")]
 mod any_views {
     use super::{
-        AnyShapeObjectView, BeamSetView, BooleanShapeView, ColorGroupView, ComponentView,
-        ComponentsObjectView, CompositeMaterialsView, Disp2DGroupView, Displacement2DView,
-        DisplacementMeshObjectView, LatticeView, MeshObjectView, ModelView, MultiPropertiesView,
-        NormVectorGroupView, ObjectView, PolygonView, SliceRefView, SliceStackView, SliceView,
-        Texture2DGroupView, Texture2DView, TriangleSetView,
+        AnyShapeObjectView, BaseMaterialsView, BeamSetView, BooleanShapeView, ColorGroupView,
+        ComponentView, ComponentsObjectView, CompositeMaterialsView, Disp2DGroupView,
+        Displacement2DView, DisplacementMeshObjectView, LatticeView, MeshObjectView, MetadataView,
+        ModelView, MultiPropertiesView, NormVectorGroupView, ObjectView, PolygonView, SliceRefView,
+        SliceStackView, SliceView, Texture2DGroupView, Texture2DView, TriangleSetView,
     };
     use crate::model::domain::{
         any::AnyElement,
@@ -2104,7 +2104,39 @@ mod any_views {
         /// Foreign attributes and child elements of `<d:displacementmesh>`.
         /// Requires the `any` feature.
         mesh_any_extensions: AnyExtensions = mesh.any_extensions,
+        /// Foreign attributes of `<d:vertices>`. Requires the `any` feature.
+        vertices_any_extensions: AnyAttributeExtensions = mesh.vertices.any_extensions,
+        /// Foreign attributes of `<d:triangles>`. Requires the `any` feature.
+        triangles_any_extensions: AnyAttributeExtensions = mesh.triangles.any_extensions,
     });
+
+    foreign_content_getters!(MeshObjectView {
+        /// Foreign attributes of `<vertices>`. Requires the `any` feature.
+        vertices_any_extensions: AnyAttributeExtensions = mesh.vertices.any_extensions,
+        /// Foreign attributes of `<triangles>`. Requires the `any` feature.
+        triangles_any_extensions: AnyAttributeExtensions = mesh.triangles.any_extensions,
+    });
+
+    foreign_content_getters!(MetadataView {
+        /// Foreign attributes of the `<metadata>` entry. Requires the `any` feature.
+        any_extensions: AnyAttributeExtensions = metadata.any_extensions,
+    });
+
+    foreign_content_getters!(BaseMaterialsView {
+        /// Foreign attributes of the base materials group (`<basematerials>`). Requires the `any` feature.
+        any_extensions: AnyAttributeExtensions = materials.any_extensions,
+    });
+
+    impl<'a> BaseMaterialsView<'a> {
+        /// Foreign attributes of the `<base>` entry at `index`, or `None` if there is no such
+        /// entry. Requires the `any` feature.
+        pub fn base_any_extensions(&self, index: usize) -> Option<&'a AnyAttributeExtensions> {
+            self.materials
+                .base
+                .get(index)
+                .map(|base| &base.any_extensions)
+        }
+    }
 
     impl<'a> MeshObjectView<'a> {
         /// Foreign attributes of `<t:trianglesets>`, if present. Requires the `any` feature.
@@ -2136,6 +2168,15 @@ macro_rules! metadata_group_view_methods {
                 group_metadata(&self.$($path).+.metadatagroup)
                     .iter()
                     .map(MetadataView::new)
+            }
+
+            /// Foreign attributes of the `<metadatagroup>`, or `None` if there is no group.
+            /// Requires the `any` feature.
+            #[cfg(feature = "any")]
+            pub fn metadata_group_any_extensions(
+                &self,
+            ) -> Option<&'a crate::model::domain::any_extensions::AnyAttributeExtensions> {
+                self.$($path).+.metadatagroup.as_ref().map(|group| &group.any_extensions)
             }
         }
     };

@@ -548,6 +548,8 @@ impl ItemCapture {
 /// The accessor only exists with the `any` feature.
 ///
 /// - `content method => field: Type, "tag"`: the foreign content of the element `<tag>`.
+/// - `entry method => list[]: Type, "tag"`: the foreign content of the `<tag>` entry at an index
+///   of the `list` field, whose entries have an `any_extensions` field.
 /// - `entries method => field: Type, "tag"`: the per-entry table of the `<tag>` entries.
 macro_rules! foreign_content_accessor {
     (content $method:ident => $field:ident: $ty:ty, $tag:literal) => {
@@ -557,6 +559,18 @@ macro_rules! foreign_content_accessor {
         #[cfg(feature = "any")]
         pub fn $method(&mut self) -> &mut $ty {
             &mut self.$field
+        }
+    };
+    (entry $method:ident => $list:ident[]: $ty:ty, $tag:literal) => {
+        #[doc = concat!(
+            "Foreign content of the `<", $tag, ">` entry at `index`, in the order the entries ",
+            "were added, or `None` if there is no such entry."
+        )]
+        ///
+        /// Content added here is checked when the model is written. Requires the `any` feature.
+        #[cfg(feature = "any")]
+        pub fn $method(&mut self, index: usize) -> Option<&mut $ty> {
+            self.$list.get_mut(index).map(|entry| &mut entry.any_extensions)
         }
     };
     (entries $method:ident => $field:ident: $ty:ty, $tag:literal) => {
