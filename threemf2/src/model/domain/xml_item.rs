@@ -266,15 +266,15 @@ macro_rules! fast_item {
                 while let Some(node) = deserializer.next() {
                     match node? {
                         Node::Attribute(attr) => {
-                            let id = deserializer.attribute_id(&attr)?;
                             // Schema attributes are unqualified; prefixed ones belong to other
                             // namespaces.
-                            if !id.ns.is_empty() {
+                            if attr.prefix.is_some() {
+                                let id = deserializer.attribute_id(&attr)?;
                                 capture.attribute(id, $ns, attr.prefix, &attr.value);
                                 continue;
                             }
 
-                            match id.name {
+                            match attr.local {
                                 $(
                                     stringify!($afield) => {
                                         $crate::model::domain::xml_item::fast_item!(
@@ -443,8 +443,8 @@ macro_rules! xml_list {
                                 nested.ignore()?;
                                 continue;
                             };
-                            if id.ns == <$ity as $crate::model::domain::xml_item::XmlItem>::NS
-                                && id.name == <$ity as $crate::model::domain::xml_item::XmlItem>::TAG
+                            if id.name == <$ity as $crate::model::domain::xml_item::XmlItem>::TAG
+                                && id.ns == <$ity as $crate::model::domain::xml_item::XmlItem>::NS
                             {
                                 // Malformed entries are skipped.
                                 let _ = $crate::model::domain::xml_item::read_item_into(
