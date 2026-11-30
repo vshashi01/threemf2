@@ -1644,7 +1644,7 @@ impl MeshBuilder {
     /// The slice should contain coordinate values in sequence: `[x0, y0, z0, x1, y1, z1, ...]`.
     /// The length must be a multiple of 3.
     pub fn add_vertices_flat(&mut self, vertices: &[f64]) -> &mut Self {
-        for vertex in vertices.chunks_exact(3) {
+        for vertex in vertices.as_chunks::<3>().0 {
             self.vertices
                 .push(mesh::Vertex::new(vertex[0], vertex[1], vertex[2]));
         }
@@ -1724,7 +1724,7 @@ impl MeshBuilder {
     /// The slice should contain vertex indices in sequence: `[v1, v2, v3, v1, v2, v3, ...]`.
     /// The length must be a multiple of 3.
     pub fn add_triangles_flat(&mut self, triangles: &[usize]) -> &mut Self {
-        for triangle in triangles.chunks_exact(3) {
+        for triangle in triangles.as_chunks::<3>().0 {
             self.triangles.push(mesh::Triangle {
                 v1: triangle[0] as ResourceIndex,
                 v2: triangle[1] as ResourceIndex,
@@ -1908,7 +1908,7 @@ impl DisplacementMeshBuilder {
 
     /// Adds multiple vertices from a flat array to the displacement mesh.
     pub fn add_vertices_flat(&mut self, vertices: &[f64]) -> &mut Self {
-        for vertex in vertices.chunks_exact(3) {
+        for vertex in vertices.as_chunks::<3>().0 {
             self.vertices
                 .push(crate::model::domain::displacement::Vertex {
                     x: vertex[0].into(),
@@ -1988,7 +1988,7 @@ impl DisplacementMeshBuilder {
 
     /// Adds multiple triangles from a flat array to the displacement mesh.
     pub fn add_triangles_flat(&mut self, triangles: &[usize]) -> &mut Self {
-        for triangle in triangles.chunks_exact(3) {
+        for triangle in triangles.as_chunks::<3>().0 {
             self.triangles
                 .push(crate::model::domain::displacement::Triangle {
                     v1: triangle[0] as ResourceIndex,
