@@ -1,43 +1,54 @@
 #[cfg(feature = "write")]
 use instant_xml::ToXml;
 
-#[cfg(feature = "read")]
-use instant_xml::FromXml;
-
+use crate::model::domain::any_extensions::{
+    AnyAttributeExtensions, AnyExtensions, ItemAnyExtensions,
+};
+#[cfg(any(feature = "read", feature = "write"))]
+use crate::model::domain::xml_item::xml_item;
+#[cfg(any(feature = "read", feature = "write"))]
+use crate::model::domain::xml_struct::xml_struct;
 use crate::{
     model::{ResourceIndex, StrResource},
     threemf_namespaces::CORE_TRIANGLESET_NS,
 };
 
 /// Collection of Triangle Set. See [`TriangleSet`] for more details.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
-#[cfg_attr(
-    any(feature = "read", feature = "write"),
-    xml(ns(CORE_TRIANGLESET_NS), rename = "trianglesets", force_prefix)
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriangleSets {
     /// Field of triangle set
     pub trianglesets: Vec<TriangleSet>,
+
+    /// Foreign attributes (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write"))]
+xml_struct! {
+    TriangleSets {
+        tag: "trianglesets",
+        ns: CORE_TRIANGLESET_NS,
+        prefixes: [],
+        force_prefix: true,
+        attributes: {
+        },
+        elements: {
+            trianglesets: Vec<TriangleSet> => (CORE_TRIANGLESET_NS, "trianglesets"),
+        },
+        any: any_extensions: AnyAttributeExtensions,
+    }
 }
 
 /// Triangle Set allows to define a collection of triangles as grouped collection
 /// with a unique identifier for reusable references.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
-#[cfg_attr(
-    any(feature = "read", feature = "write"),
-    xml(ns(CORE_TRIANGLESET_NS), rename = "triangleset", force_prefix)
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriangleSet {
     /// Name of this set.
-    #[cfg_attr(any(feature = "read", feature = "write"), xml(attribute))]
     pub name: StrResource,
 
     /// A string based unique identifier of this set.
-    #[cfg_attr(any(feature = "read", feature = "write"), xml(attribute))]
     pub identifier: StrResource,
 
     /// A collection of Triangle references. See [`TriangleRef`] for more details.
@@ -45,38 +56,97 @@ pub struct TriangleSet {
 
     /// A collection of Triangle range references. See [`TriangleRefRange`] for more details.
     pub triangle_refrange: Vec<TriangleRefRange>,
+
+    /// Foreign attributes and child elements (`xs:anyAttribute` / `xs:any`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyExtensions,
+
+    /// Foreign attributes and child elements of the individual `ref` entries, by index in [`Self::triangle_ref`].
+    ///
+    /// Only populated with the `any` feature.
+    pub triangle_ref_any_extensions: ItemAnyExtensions,
+
+    /// Foreign attributes and child elements of the individual `refrange` entries, by index in
+    /// [`Self::triangle_refrange`].
+    ///
+    /// Only populated with the `any` feature.
+    pub triangle_refrange_any_extensions: ItemAnyExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write"))]
+xml_struct! {
+    TriangleSet {
+        tag: "triangleset",
+        ns: CORE_TRIANGLESET_NS,
+        prefixes: [],
+        force_prefix: true,
+        attributes: {
+            name: StrResource => ("", "name"),
+            identifier: StrResource => ("", "identifier"),
+        },
+        elements: {},
+        items: {
+            triangle_ref: TriangleRef => triangle_ref_any_extensions,
+            triangle_refrange: TriangleRefRange => triangle_refrange_any_extensions,
+        },
+        any: any_extensions: AnyExtensions,
+    }
 }
 
 /// A reference to a Triangle in the Mesh as an index into [`Triangles`](crate::model::domain::mesh::Triangles).
-#[cfg_attr(feature = "read", derive(FromXml))]
 #[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(
-    any(feature = "write", feature = "read"),
+    feature = "write",
     xml(ns(CORE_TRIANGLESET_NS), rename = "ref", force_prefix)
 )]
 pub struct TriangleRef {
     /// Index of the Triangle
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
+    #[cfg_attr(feature = "write", xml(attribute))]
     pub index: ResourceIndex,
 }
 
+#[cfg(any(feature = "read", feature = "write"))]
+xml_item! {
+    TriangleRef {
+        tag: "ref",
+        ns: CORE_TRIANGLESET_NS,
+        force_prefix: true,
+        attributes: {
+            index: ResourceIndex => "index",
+        },
+    }
+}
+
 /// A reference to continous Range of Triangles in the Mesh.
-#[cfg_attr(feature = "read", derive(FromXml))]
 #[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(
-    any(feature = "write", feature = "read"),
+    feature = "write",
     xml(ns(CORE_TRIANGLESET_NS), rename = "refrange", force_prefix)
 )]
 pub struct TriangleRefRange {
     /// The start index of the range.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
+    #[cfg_attr(feature = "write", xml(attribute))]
     pub startindex: ResourceIndex,
 
     /// The end idnex of the range.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
+    #[cfg_attr(feature = "write", xml(attribute))]
     pub endindex: ResourceIndex,
+}
+
+#[cfg(any(feature = "read", feature = "write"))]
+xml_item! {
+    TriangleRefRange {
+        tag: "refrange",
+        ns: CORE_TRIANGLESET_NS,
+        force_prefix: true,
+        attributes: {
+            startindex: ResourceIndex => "startindex",
+            endindex: ResourceIndex => "endindex",
+        },
+    }
 }
 
 #[cfg(feature = "write")]
@@ -110,6 +180,8 @@ mod write_tests {
                     Vertex::new(1.0, 1.0, 0.0),
                     Vertex::new(-1.0, 1.0, 0.0),
                 ],
+                any_extensions: Default::default(),
+                vertex_any_extensions: Default::default(),
             },
             triangles: Triangles {
                 triangle: vec![
@@ -132,6 +204,8 @@ mod write_tests {
                         pid: OptionalResourceId::none(),
                     },
                 ],
+                any_extensions: Default::default(),
+                triangle_any_extensions: Default::default(),
             },
             trianglesets: Some(TriangleSets {
                 trianglesets: vec![
@@ -143,6 +217,9 @@ mod write_tests {
                             startindex: 22,
                             endindex: 102,
                         }],
+                        any_extensions: Default::default(),
+                        triangle_refrange_any_extensions: Default::default(),
+                        triangle_ref_any_extensions: Default::default(),
                     },
                     TriangleSet {
                         name: "Triangle Set 2".into(),
@@ -158,10 +235,15 @@ mod write_tests {
                                 endindex: 4566893,
                             },
                         ],
+                        any_extensions: Default::default(),
+                        triangle_refrange_any_extensions: Default::default(),
+                        triangle_ref_any_extensions: Default::default(),
                     },
                 ],
+                any_extensions: Default::default(),
             }),
             beamlattice: None,
+            any_extensions: Default::default(),
         };
         let mesh_string = to_string(&mesh).unwrap();
 
@@ -184,6 +266,9 @@ mod write_tests {
                         startindex: 22,
                         endindex: 102,
                     }],
+                    any_extensions: Default::default(),
+                    triangle_refrange_any_extensions: Default::default(),
+                    triangle_ref_any_extensions: Default::default(),
                 },
                 TriangleSet {
                     name: "Triangle Set 2".into(),
@@ -199,8 +284,12 @@ mod write_tests {
                             endindex: 4566893,
                         },
                     ],
+                    any_extensions: Default::default(),
+                    triangle_refrange_any_extensions: Default::default(),
+                    triangle_ref_any_extensions: Default::default(),
                 },
             ],
+            any_extensions: Default::default(),
         };
 
         let trianglesets_string = to_string(&trianglesets).unwrap();
@@ -243,7 +332,9 @@ mod memory_optimized_read_tests {
                         Vertex::new(1.0, -1.0, 0.0),
                         Vertex::new(1.0, 1.0, 0.0),
                         Vertex::new(-1.0, 1.0, 0.0),
-                    ]
+                    ],
+                    any_extensions: Default::default(),
+                    vertex_any_extensions: Default::default(),
                 },
                 triangles: Triangles {
                     triangle: vec![
@@ -265,7 +356,9 @@ mod memory_optimized_read_tests {
                             p3: OptionalResourceIndex::none(),
                             pid: OptionalResourceId::none(),
                         }
-                    ]
+                    ],
+                    any_extensions: Default::default(),
+                    triangle_any_extensions: Default::default(),
                 },
                 trianglesets: Some(TriangleSets {
                     trianglesets: vec![
@@ -277,6 +370,9 @@ mod memory_optimized_read_tests {
                                 startindex: 22,
                                 endindex: 102,
                             }],
+                            any_extensions: Default::default(),
+                            triangle_refrange_any_extensions: Default::default(),
+                            triangle_ref_any_extensions: Default::default(),
                         },
                         TriangleSet {
                             name: "Triangle Set 2".into(),
@@ -292,10 +388,15 @@ mod memory_optimized_read_tests {
                                     endindex: 4566893,
                                 },
                             ],
+                            any_extensions: Default::default(),
+                            triangle_refrange_any_extensions: Default::default(),
+                            triangle_ref_any_extensions: Default::default(),
                         },
                     ],
+                    any_extensions: Default::default(),
                 }),
                 beamlattice: None,
+                any_extensions: Default::default(),
             }
         )
     }
@@ -320,6 +421,9 @@ mod memory_optimized_read_tests {
                             startindex: 22,
                             endindex: 102,
                         }],
+                        any_extensions: Default::default(),
+                        triangle_refrange_any_extensions: Default::default(),
+                        triangle_ref_any_extensions: Default::default(),
                     },
                     TriangleSet {
                         name: "Triangle Set 2".into(),
@@ -335,8 +439,12 @@ mod memory_optimized_read_tests {
                                 endindex: 4566893,
                             },
                         ],
+                        any_extensions: Default::default(),
+                        triangle_refrange_any_extensions: Default::default(),
+                        triangle_ref_any_extensions: Default::default(),
                     },
                 ],
+                any_extensions: Default::default(),
             }
         );
     }

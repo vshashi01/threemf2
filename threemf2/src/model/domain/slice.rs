@@ -41,6 +41,11 @@
 //! </s:slicestack>
 //! ```
 
+use crate::model::domain::any_extensions::{
+    AnyAttributeExtensions, AnyExtensions, ItemAttributeExtensions,
+};
+#[cfg(any(feature = "read", feature = "write"))]
+use crate::model::domain::xml_struct::xml_struct;
 use crate::{
     model::{
         Double, OptionalResourceId, OptionalResourceIndex, PathResource, ResourceId, ResourceIndex,
@@ -101,21 +106,13 @@ impl From<String> for MeshResolution {
 /// - SliceStacks MUST NOT contain both `<slice>` and `<sliceref>` elements concurrently
 /// - The zbottom attribute indicates the starting level relative to the build platform
 /// - SliceStack IDs must be unique within a single model part
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(
-    any(feature = "write", feature = "read"),
-    xml(ns(SLICE_NS), rename = "slicestack", force_prefix)
-)]
 pub struct SliceStack {
     /// Unique identifier for this slice stack within the model part.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub id: ResourceId,
 
     /// Starting level relative to the build platform in model units.
     /// This allows alignment between mesh vertices and slice data.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub zbottom: Option<Double>,
 
     /// Owned slice data entries.
@@ -123,6 +120,30 @@ pub struct SliceStack {
 
     /// References to external slice data.
     pub sliceref: Vec<SliceRef>,
+
+    /// Foreign attributes (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write"))]
+xml_struct! {
+    SliceStack {
+        tag: "slicestack",
+        ns: SLICE_NS,
+        prefixes: [],
+        force_prefix: true,
+        attributes: {
+            id: ResourceId => ("", "id"),
+            zbottom: Option<Double> => ("", "zbottom"),
+        },
+        elements: {
+            slice: Vec<Slice> => (SLICE_NS, "slice"),
+            sliceref: Vec<SliceRef> => (SLICE_NS, "sliceref"),
+        },
+        any: any_extensions: AnyAttributeExtensions,
+    }
 }
 
 impl SliceStack {
@@ -137,21 +158,35 @@ impl SliceStack {
 ///
 /// This allows slice data to be stored in separate XML files for easier parsing
 /// and better organization of large datasets.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(
-    any(feature = "write", feature = "read"),
-    xml(ns(SLICE_NS), rename = "sliceref", force_prefix)
-)]
 pub struct SliceRef {
     /// Identifies the SliceStack in the referenced file.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub slicestackid: ResourceId,
 
     /// Absolute path to the model file containing the slice data.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub slicepath: PathResource,
+
+    /// Foreign attributes (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write"))]
+xml_struct! {
+    SliceRef {
+        tag: "sliceref",
+        ns: SLICE_NS,
+        prefixes: [],
+        force_prefix: true,
+        attributes: {
+            slicestackid: ResourceId => ("", "slicestackid"),
+            slicepath: PathResource => ("", "slicepath"),
+        },
+        elements: {
+        },
+        any: any_extensions: AnyAttributeExtensions,
+    }
 }
 
 /// Individual 2D slice layer representing a horizontal cross-section.
@@ -159,17 +194,10 @@ pub struct SliceRef {
 /// A slice defines the geometry at a specific z-height. It contains vertices
 /// and polygons that describe the 2D contours. A slice can be empty (containing
 /// only ztop) to represent void space.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(
-    any(feature = "write", feature = "read"),
-    xml(ns(SLICE_NS), rename = "slice", force_prefix)
-)]
 pub struct Slice {
     /// Z-position of the top of this slice relative to the build platform.
     /// Must be monotonically increasing throughout the slice stack.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub ztop: Double,
 
     /// 2D vertices for this slice. Required if slice contains geometry.
@@ -177,69 +205,53 @@ pub struct Slice {
 
     /// Polygons defining the contours of this slice.
     pub polygon: Vec<Polygon>,
+
+    /// Foreign attributes and child elements (`xs:anyAttribute` / `xs:any`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write"))]
+xml_struct! {
+    Slice {
+        tag: "slice",
+        ns: SLICE_NS,
+        prefixes: [],
+        force_prefix: true,
+        attributes: {
+            ztop: Double => ("", "ztop"),
+        },
+        elements: {
+            vertices: Option<Vertices> => (SLICE_NS, "vertices"),
+            polygon: Vec<Polygon> => (SLICE_NS, "polygon"),
+        },
+        any: any_extensions: AnyExtensions,
+    }
 }
 
 /// Container for 2D vertices within a slice.
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(
-    feature = "write",
-    xml(ns(SLICE_NS), rename = "vertices", force_prefix)
-)]
 pub struct Vertices {
     /// 2D vertices within a slice.
     pub vertex: Vec<Vertex>,
+
+    /// Foreign attributes of the individual `vertex` entries, by index in [`Self::vertex`].
+    ///
+    /// Only populated with the `any` feature.
+    pub vertex_any_extensions: ItemAttributeExtensions,
 }
 
-#[cfg(feature = "read")]
-impl<'xml> FromXml<'xml> for Vertices {
-    fn matches(id: instant_xml::Id<'_>, _field: Option<instant_xml::Id<'_>>) -> bool {
-        id == ::instant_xml::Id {
-            ns: SLICE_NS,
-            name: "vertices",
-        }
+#[cfg(any(feature = "read", feature = "write"))]
+crate::model::domain::xml_item::xml_list! {
+    Vertices {
+        tag: "vertices",
+        ns: SLICE_NS,
+        force_prefix: true,
+        attributes: {},
+        items: vertex: Vertex => vertex_any_extensions,
+        capacity: MAX_VERTEX_BUFFER,
     }
-
-    fn deserialize<'cx>(
-        into: &mut Self::Accumulator,
-        field: &'static str,
-        deserializer: &mut instant_xml::Deserializer<'cx, 'xml>,
-    ) -> Result<(), instant_xml::Error> {
-        if into.is_some() {
-            return Err(instant_xml::Error::DuplicateValue(field));
-        }
-
-        let mut vertices: Vec<Vertex> = Vec::with_capacity(MAX_VERTEX_BUFFER);
-
-        while let Some(node) = deserializer.next() {
-            if let Ok(n) = node
-                && let instant_xml::de::Node::Open(element) = n
-            {
-                //println!("This is element value {:?}", element);
-                let mut vertex_value: Option<Vertex> = None;
-                let mut nested = deserializer.nested(element);
-
-                if <Vertex as instant_xml::FromXml>::deserialize(
-                    &mut vertex_value,
-                    "vertex",
-                    &mut nested,
-                )
-                .is_ok()
-                    && let Some(vertex) = vertex_value
-                {
-                    vertices.push(vertex);
-                };
-            }
-        }
-
-        vertices.shrink_to_fit();
-        *into = Some(Vertices { vertex: vertices });
-
-        Ok(())
-    }
-
-    type Accumulator = Option<Self>;
-    const KIND: instant_xml::Kind = instant_xml::Kind::Scalar;
 }
 
 /// 2D vertex representing a point in slice space.
@@ -258,78 +270,44 @@ pub struct Vertex {
     pub y: Double,
 }
 
-#[cfg(feature = "read")]
-impl<'xml> FromXml<'xml> for Vertex {
-    #[inline]
-    fn matches(id: ::instant_xml::Id<'_>, _: Option<::instant_xml::Id<'_>>) -> bool {
-        id == ::instant_xml::Id {
-            ns: SLICE_NS,
-            name: "vertex",
-        }
+#[cfg(any(feature = "read", feature = "write"))]
+crate::model::domain::xml_item::fast_item! {
+    Vertex {
+        tag: "vertex",
+        ns: SLICE_NS,
+        force_prefix: true,
+        attributes: {
+            x: Double = number,
+            y: Double = number,
+        },
     }
-    fn deserialize<'cx>(
-        into: &mut Self::Accumulator,
-        _: &'static str,
-        deserializer: &mut ::instant_xml::Deserializer<'cx, 'xml>,
-    ) -> ::std::result::Result<(), ::instant_xml::Error> {
-        use ::instant_xml::Error;
-        use ::instant_xml::de::Node;
-        let mut x: f64 = 0.0;
-        let mut y: f64 = 0.0;
-
-        while let Some(node) = deserializer.next() {
-            let node = node?;
-            match node {
-                Node::Attribute(attr) => {
-                    let id = deserializer.attribute_id(&attr)?;
-
-                    match id.name.as_bytes().first() {
-                        Some(b'x') => {
-                            x = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default()
-                        }
-                        Some(b'y') => {
-                            y = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default()
-                        }
-                        _ => {}
-                    };
-                }
-                Node::Open(data) => {
-                    let mut nested = deserializer.nested(data);
-                    nested.ignore()?;
-                }
-                Node::Text(_) => {}
-                _ => {
-                    return Err(Error::UnexpectedNode("Unexpected".to_owned()));
-                }
-            }
-        }
-
-        *into = Some(Self {
-            x: Double::new(x),
-            y: Double::new(y),
-        });
-        Ok(())
-    }
-
-    type Accumulator = Option<Self>;
-    const KIND: ::instant_xml::Kind = ::instant_xml::Kind::Element;
 }
 
 /// Closed or open contour defined by a sequence of segments.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(
-    any(feature = "write", feature = "read"),
-    xml(ns(SLICE_NS), rename = "polygon", force_prefix)
-)]
 pub struct Polygon {
     /// Index of the first vertex of the first segment.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub startv: ResourceIndex,
 
     /// Segments defining this polygon.
     pub segment: Vec<Segment>,
+
+    /// Foreign attributes of the individual `segment` entries, by index in [`Self::segment`].
+    ///
+    /// Only populated with the `any` feature.
+    pub segment_any_extensions: ItemAttributeExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write"))]
+crate::model::domain::xml_item::xml_list! {
+    Polygon {
+        tag: "polygon",
+        ns: SLICE_NS,
+        force_prefix: true,
+        attributes: { startv: ResourceIndex = checked },
+        items: segment: Segment => segment_any_extensions,
+        capacity: 0,
+    }
 }
 
 /// Line segment connecting vertices in a slice polygon.
@@ -358,70 +336,19 @@ pub struct Segment {
     pub pid: OptionalResourceId,
 }
 
-#[cfg(feature = "read")]
-impl<'xml> FromXml<'xml> for Segment {
-    #[inline]
-    fn matches(id: ::instant_xml::Id<'_>, _: Option<::instant_xml::Id<'_>>) -> bool {
-        id == ::instant_xml::Id {
-            ns: SLICE_NS,
-            name: "segment",
-        }
+#[cfg(any(feature = "read", feature = "write"))]
+crate::model::domain::xml_item::fast_item! {
+    Segment {
+        tag: "segment",
+        ns: SLICE_NS,
+        force_prefix: true,
+        attributes: {
+            v2: ResourceIndex = index,
+            p1: OptionalResourceIndex = optional,
+            p2: OptionalResourceIndex = optional,
+            pid: OptionalResourceId = optional,
+        },
     }
-    fn deserialize<'cx>(
-        into: &mut Self::Accumulator,
-        _: &'static str,
-        deserializer: &mut ::instant_xml::Deserializer<'cx, 'xml>,
-    ) -> ::std::result::Result<(), ::instant_xml::Error> {
-        use ::instant_xml::Error;
-        use ::instant_xml::de::Node;
-        let mut v2: ResourceIndex = 0;
-        let mut p1: OptionalResourceIndex = OptionalResourceIndex::none();
-        let mut p2: OptionalResourceIndex = OptionalResourceIndex::none();
-        let mut pid: OptionalResourceId = OptionalResourceId::none();
-
-        while let Some(node) = deserializer.next() {
-            let node = node?;
-            match node {
-                Node::Attribute(attr) => {
-                    let id = deserializer.attribute_id(&attr)?;
-
-                    match id.name {
-                        "v2" => v2 = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default(),
-                        "p1" => {
-                            if let Ok(value) = lexical_core::parse(attr.value.as_bytes()) {
-                                p1 = OptionalResourceIndex::new(value);
-                            }
-                        }
-                        "p2" => {
-                            if let Ok(value) = lexical_core::parse(attr.value.as_bytes()) {
-                                p2 = OptionalResourceIndex::new(value);
-                            }
-                        }
-                        "pid" => {
-                            if let Ok(value) = lexical_core::parse(attr.value.as_bytes()) {
-                                pid = OptionalResourceId::new(value);
-                            }
-                        }
-                        _ => {}
-                    };
-                }
-                Node::Open(data) => {
-                    let mut nested = deserializer.nested(data);
-                    nested.ignore()?;
-                }
-                Node::Text(_) => {}
-                _ => {
-                    return Err(Error::UnexpectedNode("Unexpected".to_owned()));
-                }
-            }
-        }
-
-        *into = Some(Self { v2, p1, p2, pid });
-        Ok(())
-    }
-
-    type Accumulator = Option<Self>;
-    const KIND: ::instant_xml::Kind = ::instant_xml::Kind::Element;
 }
 
 #[cfg(feature = "write")]
@@ -509,6 +436,7 @@ mod write_tests {
                         y: 1.0.into(),
                     },
                 ],
+                vertex_any_extensions: Default::default(),
             }),
             polygon: vec![super::Polygon {
                 startv: 0,
@@ -532,7 +460,9 @@ mod write_tests {
                         pid: OptionalResourceId::none(),
                     },
                 ],
+                segment_any_extensions: Default::default(),
             }],
+            any_extensions: Default::default(),
         };
         let slice_string = to_string(&slice).unwrap();
 
@@ -548,6 +478,7 @@ mod write_tests {
         let sliceref = SliceRef {
             slicestackid: 2,
             slicepath: PathResource::try_from("/2D/slices.model").unwrap(),
+            any_extensions: Default::default(),
         };
         let sliceref_string = to_string(&sliceref).unwrap();
 
@@ -577,6 +508,7 @@ mod write_tests {
                             y: 0.0.into(),
                         },
                     ],
+                    vertex_any_extensions: Default::default(),
                 }),
                 polygon: vec![super::Polygon {
                     startv: 0,
@@ -586,8 +518,11 @@ mod write_tests {
                         p2: OptionalResourceIndex::none(),
                         pid: OptionalResourceId::none(),
                     }],
+                    segment_any_extensions: Default::default(),
                 }],
+                any_extensions: Default::default(),
             }],
+            any_extensions: Default::default(),
         };
         let slicestack_string = to_string(&slicestack).unwrap();
 
@@ -608,12 +543,15 @@ mod write_tests {
                 SliceRef {
                     slicestackid: 2,
                     slicepath: PathResource::try_from("/2D/slices1.model").unwrap(),
+                    any_extensions: Default::default(),
                 },
                 SliceRef {
                     slicestackid: 3,
                     slicepath: PathResource::try_from("/2D/slices2.model").unwrap(),
+                    any_extensions: Default::default(),
                 },
             ],
+            any_extensions: Default::default(),
         };
         let slicestack_string = to_string(&slicestack).unwrap();
 
@@ -691,6 +629,7 @@ mod memory_optimized_read_tests {
                             y: 0.0.into()
                         },
                     ],
+                    vertex_any_extensions: Default::default(),
                 }),
                 polygon: vec![super::Polygon {
                     startv: 0,
@@ -700,8 +639,23 @@ mod memory_optimized_read_tests {
                         p2: OptionalResourceIndex::none(),
                         pid: OptionalResourceId::none(),
                     }],
+                    segment_any_extensions: Default::default(),
                 }],
+                any_extensions: Default::default(),
             }
+        );
+    }
+
+    #[test]
+    pub fn fromxml_polygon_skips_other_elements_test() {
+        let xml_string = format!(
+            r#"<polygon xmlns="{SLICE_NS}" xmlns:x="urn:x" startv="0"><segment v2="1" /><vertex x="0" y="0" /><x:segment v2="7" /><segment v2="2" /></polygon>"#
+        );
+        let polygon = from_str::<super::Polygon>(&xml_string).unwrap();
+
+        assert_eq!(
+            polygon.segment.iter().map(|s| s.v2).collect::<Vec<_>>(),
+            vec![1, 2]
         );
     }
 
@@ -718,6 +672,7 @@ mod memory_optimized_read_tests {
             SliceRef {
                 slicestackid: 2,
                 slicepath: PathResource::try_from("/2D/slices.model").unwrap(),
+                any_extensions: Default::default(),
             }
         );
     }

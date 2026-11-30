@@ -1,4 +1,4 @@
-﻿//! Builder API for constructing 3MF models programmatically.
+//! Builder API for constructing 3MF models programmatically.
 //!
 //! This module provides a builder based API to make 3MF Models.
 //! The builder pattern makes it easy to construct complex 3D models with proper validation
@@ -59,7 +59,7 @@ use crate::{
         displacement::{self},
         material::{self},
         mesh::{self},
-        metadata::Metadata,
+        metadata::{Metadata, MetadataGroup},
         model::{self, Model, ThreemfExtensions},
         object::{self},
         resources::{Base, BaseMaterials, Resources},
@@ -77,8 +77,18 @@ pub use object::ObjectType;
 pub use slice::MeshResolution;
 
 use crate::model::{
-    OptionalResourceId, OptionalResourceIndex, PathResource, ResourceId, ResourceIdCollection,
-    ResourceIndex, ResourceIndexCollection, StrResource, UuidResource,
+    OptionalResourceId, OptionalResourceIndex, PathResource, PathResourceError, ResourceId,
+    ResourceIdCollection, ResourceIndex, ResourceIndexCollection, StrResource, UuidResource,
+};
+
+#[cfg(feature = "any")]
+use crate::model::domain::any::{AnyElement, is_foreign_namespace};
+#[cfg(feature = "any")]
+use crate::model::domain::any_extensions::any_extensions_builder_methods;
+use crate::model::domain::any_extensions::foreign_content_accessor;
+use crate::model::domain::any_extensions::{
+    AnyAttributeExtensions, AnyElementExtensions, AnyError, AnyExtensions, ItemAnyExtensions,
+    ItemAttributeExtensions,
 };
 
 use std::ops::{Deref, DerefMut};
@@ -205,7 +215,11 @@ pub struct ModelBuilder {
     // tracks if the model requires production ext
     // ensures UUID is set at the minimum
     is_production_ext_required: bool,
+    any_extensions: AnyExtensions,
 }
+
+#[cfg(feature = "any")]
+any_extensions_builder_methods!(ModelBuilder);
 
 impl ModelBuilder {
     /// Create a new `ModelBuilder` with default values.
@@ -237,6 +251,7 @@ impl ModelBuilder {
             next_normvectorgroup_id: 1,
             next_disp2dgroup_id: 1,
             is_production_ext_required: false,
+            any_extensions: AnyExtensions::default(),
         }
     }
 
@@ -347,8 +362,29 @@ impl ModelBuilder {
             name: name.into(),
             preserve: None,
             value: value.map(Into::into),
+            any_extensions: Default::default(),
         });
         self
+    }
+
+    foreign_content_accessor!(entry metadata_any_extensions_mut => metadata[]: AnyAttributeExtensions, "metadata");
+
+    /// Direct access to the foreign attributes and foreign resources (`xs:any`) of
+    /// `<resources>`. Foreign resources are written after the resources of this library.
+    ///
+    /// Content added here is checked when the model is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn resources_any_extensions_mut(&mut self) -> &mut AnyExtensions {
+        &mut self.resources.any_extensions
+    }
+
+    /// Direct access to the foreign attributes of `<build>`, or `None` before
+    /// [`add_build()`](ModelBuilder::add_build) is called.
+    ///
+    /// Content added here is checked when the model is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn build_any_extensions_mut(&mut self) -> Option<&mut AnyAttributeExtensions> {
+        self.build.as_mut().map(|build| &mut build.any_extensions)
     }
 
     /// Add a mesh object to the model using a builder closure.
@@ -534,6 +570,54 @@ impl ModelBuilder {
         Ok(id)
     }
 
+    /// Add an object whose shape is a foreign element (`xs:any`), as defined by a custom or
+    /// future extension, using a builder closure. Requires the `any` feature.
+    ///
+    /// The object is automatically assigned a unique [`ObjectId`] which is returned. No
+    /// extension is marked as required automatically; register the shape's namespace with
+    /// [`add_required_extension()`](ModelBuilder::add_required_extension) if consumers must
+    /// understand it.
+    ///
+    /// # Parameters
+    ///
+    /// - `f`: A closure that configures the [`AnyShapeObjectBuilder`]
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AnyShapeObjectError`] if the shape is not set or not in a foreign namespace, or
+    /// the UUID is missing when the Production extension is enabled.
+    #[cfg(feature = "any")]
+    pub fn add_any_shape_object<F>(&mut self, f: F) -> Result<ObjectId, AnyShapeObjectError>
+    where
+        F: FnOnce(&mut AnyShapeObjectBuilder) -> Result<(), AnyShapeObjectError>,
+    {
+        let id = self.next_object_id;
+
+        let mut obj_builder = AnyShapeObjectBuilder::new(id, self.is_production_ext_required);
+        f(&mut obj_builder)?;
+
+        self.add_any_shape_object_from_builder(obj_builder)
+    }
+
+    /// Add an object with a foreign shape from a pre-configured [`AnyShapeObjectBuilder`].
+    /// Requires the `any` feature.
+    ///
+    /// This is an advanced method for cases where you need to construct the builder
+    /// separately. Most users should use [`add_any_shape_object()`](ModelBuilder::add_any_shape_object) instead.
+    #[cfg(feature = "any")]
+    pub fn add_any_shape_object_from_builder(
+        &mut self,
+        builder: AnyShapeObjectBuilder,
+    ) -> Result<ObjectId, AnyShapeObjectError> {
+        let id = builder.object_id;
+        let object = builder.build()?;
+
+        self.resources.objects.push(object);
+        self.next_object_id = ObjectId(id.0 + 1);
+
+        Ok(id)
+    }
+
     /// Add a Build section to the model.
     ///
     /// The Build section specifies which objects should be manufactured (printed).
@@ -580,7 +664,7 @@ impl ModelBuilder {
     ///
     /// Returns [`ModelError::BuildItemNotSet`] if [`add_build()`](ModelBuilder::add_build) hasn't been called yet.
     pub fn add_build_item(&mut self, object_id: ObjectId) -> Result<&mut Self, ModelError> {
-        self.add_build_item_advanced(object_id, |_f| {})
+        self.add_build_item_advanced(object_id, |_| Ok(()))
     }
 
     /// Add a build item with advanced configuration.
@@ -596,13 +680,14 @@ impl ModelBuilder {
     /// # Errors
     ///
     /// Returns [`ModelError::BuildItemNotSet`] if [`add_build()`](ModelBuilder::add_build) hasn't been called yet.
+    /// Returns [`ModelError::ItemError`] if the closure returns an error or the item is invalid.
     pub fn add_build_item_advanced<F>(
         &mut self,
         object_id: ObjectId,
         f: F,
     ) -> Result<&mut Self, ModelError>
     where
-        F: FnOnce(&mut ItemBuilder),
+        F: FnOnce(&mut ItemBuilder) -> Result<(), ItemError>,
     {
         match &mut self.build {
             Some(build) => {
@@ -629,12 +714,12 @@ impl ModelBuilder {
     ///
     pub fn add_slice_stack<F>(&mut self, f: F) -> Result<SliceStackId, SliceStackBuilderError>
     where
-        F: FnOnce(&mut SliceStackBuilder),
+        F: FnOnce(&mut SliceStackBuilder) -> Result<(), SliceStackBuilderError>,
     {
         let id = self.next_slicestack_id;
         let mut builder = SliceStackBuilder::new(id);
 
-        f(&mut builder);
+        f(&mut builder)?;
         let slice_stack = builder.build()?;
 
         self.resources.slicestack.push(slice_stack);
@@ -676,11 +761,11 @@ impl ModelBuilder {
     /// Add a texture2d resource.
     pub fn add_texture2d<F>(&mut self, f: F) -> Result<ResourceId, Texture2DError>
     where
-        F: FnOnce(&mut Texture2DBuilder),
+        F: FnOnce(&mut Texture2DBuilder) -> Result<(), Texture2DError>,
     {
         let id = self.next_texture2d_id;
         let mut builder = Texture2DBuilder::new(id);
-        f(&mut builder);
+        f(&mut builder)?;
         let texture = builder.build()?;
         self.resources.texture2d.push(texture);
         self.next_texture2d_id += 1;
@@ -748,11 +833,11 @@ impl ModelBuilder {
     /// Add a displacement2d resource.
     pub fn add_displacement2d<F>(&mut self, f: F) -> Result<ResourceId, Displacement2DError>
     where
-        F: FnOnce(&mut Displacement2DBuilder),
+        F: FnOnce(&mut Displacement2DBuilder) -> Result<(), Displacement2DError>,
     {
         let id = self.next_displacement2d_id;
         let mut builder = Displacement2DBuilder::new(id);
-        f(&mut builder);
+        f(&mut builder)?;
         let displacement = builder.build()?;
         self.resources.displacement2d.push(displacement);
         self.next_displacement2d_id += 1;
@@ -816,6 +901,7 @@ impl ModelBuilder {
             Build {
                 uuid: None,
                 item: vec![],
+                any_extensions: Default::default(),
             }
         };
 
@@ -826,6 +912,7 @@ impl ModelBuilder {
             metadata: self.metadata,
             resources: self.resources.build(),
             build,
+            any_extensions: self.any_extensions,
         })
     }
 
@@ -1058,6 +1145,7 @@ pub struct ResourcesBuilder {
     displacement2d: Vec<displacement::Displacement2D>,
     normvectorgroup: Vec<displacement::NormVectorGroup>,
     disp2dgroup: Vec<displacement::Disp2DGroup>,
+    any_extensions: AnyExtensions,
 }
 
 impl ResourcesBuilder {
@@ -1074,6 +1162,7 @@ impl ResourcesBuilder {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            any_extensions: Default::default(),
         }
     }
 
@@ -1090,6 +1179,7 @@ impl ResourcesBuilder {
             displacement2d: self.displacement2d,
             normvectorgroup: self.normvectorgroup,
             disp2dgroup: self.disp2dgroup,
+            any_extensions: self.any_extensions,
         }
     }
 }
@@ -1112,6 +1202,7 @@ pub enum BuildError {
 pub struct BuildBuilder {
     items: Vec<Item>,
     uuid: Option<UuidResource>,
+    any_extensions: AnyAttributeExtensions,
 }
 
 impl BuildBuilder {
@@ -1119,6 +1210,7 @@ impl BuildBuilder {
         Self {
             items: Vec::new(),
             uuid: None,
+            any_extensions: Default::default(),
         }
     }
 
@@ -1135,10 +1227,10 @@ impl BuildBuilder {
         f: F,
     ) -> Result<&mut Self, ItemError>
     where
-        F: FnOnce(&mut ItemBuilder),
+        F: FnOnce(&mut ItemBuilder) -> Result<(), ItemError>,
     {
         let mut builder = ItemBuilder::new(objectid);
-        f(&mut builder);
+        f(&mut builder)?;
 
         let item = builder.build(is_production_ext_enabled)?;
         self.items.push(item);
@@ -1159,12 +1251,13 @@ impl BuildBuilder {
         Ok(Build {
             uuid: self.uuid,
             item: self.items,
+            any_extensions: self.any_extensions,
         })
     }
 }
 
 /// Errors that can occur when building a build item.
-#[derive(Debug, Error, Clone, Copy, PartialEq)]
+#[derive(Debug, Error, Clone, PartialEq)]
 pub enum ItemError {
     /// Build item has a path set but Production extension is not enabled.
     ///
@@ -1177,10 +1270,21 @@ pub enum ItemError {
     /// Use [`ModelBuilder::add_build_item_advanced()`] with [`ItemBuilder::uuid()`].
     #[error("Production extension is enabled but Uuid is not set!")]
     ItemUuidNotSet,
+
+    /// The path passed to [`ItemBuilder::path()`] is not a valid package path.
+    #[error("Invalid build item path: {0}")]
+    InvalidPath(#[from] PathResourceError),
+
+    /// Foreign content passed to `ItemBuilder::any_attribute` or `ItemBuilder::any_element` is
+    /// invalid: a name is not a valid XML name or a namespace is not foreign.
+    ///
+    /// Only produced with the `any` feature.
+    #[error("Invalid foreign (xs:any) content on the build item: {0}")]
+    InvalidAnyExtension(#[from] AnyError),
 }
 
 /// Errors that can occur when building a Texture2D resource.
-#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum Texture2DError {
     /// Texture2D path is not set.
     #[error("Texture2D path is not set")]
@@ -1188,6 +1292,10 @@ pub enum Texture2DError {
     /// Texture2D content type is not set.
     #[error("Texture2D content type is not set")]
     ContentTypeNotSet,
+
+    /// A path passed to a builder method is not a valid package path.
+    #[error("Invalid path: {0}")]
+    InvalidPath(#[from] PathResourceError),
 }
 
 /// Errors that can occur when building a Texture2DGroup resource.
@@ -1218,11 +1326,15 @@ pub enum MultiPropertiesError {
 }
 
 /// Errors that can occur when building Displacement2D.
-#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum Displacement2DError {
     /// Displacement2D path is not set.
     #[error("Displacement2D path is not set")]
     PathNotSet,
+
+    /// A path passed to a builder method is not a valid package path.
+    #[error("Invalid path: {0}")]
+    InvalidPath(#[from] PathResourceError),
 }
 
 /// Errors that can occur when building Disp2DGroup.
@@ -1248,20 +1360,29 @@ pub enum Disp2DGroupError {
 /// This builder is used via [`ModelBuilder::add_build_item_advanced()`].
 pub struct ItemBuilder {
     objectid: ObjectId,
+    metadata: Vec<Metadata>,
+    metadata_group_any_extensions: AnyAttributeExtensions,
     transform: Option<Transform>,
     partnumber: Option<String>,
     path: Option<PathResource>,
     uuid: Option<UuidResource>,
+    any_extensions: AnyExtensions,
 }
+
+#[cfg(feature = "any")]
+any_extensions_builder_methods!(ItemBuilder);
 
 impl ItemBuilder {
     fn new(objectid: ObjectId) -> Self {
         Self {
             objectid,
+            metadata: Vec::new(),
+            metadata_group_any_extensions: Default::default(),
             transform: None,
             partnumber: None,
             path: None,
             uuid: None,
+            any_extensions: AnyExtensions::default(),
         }
     }
 
@@ -1272,6 +1393,28 @@ impl ItemBuilder {
     pub fn transform(&mut self, transform: &[f64; 16]) -> &mut Self {
         self.transform = Some(Transform::from_column_major_matrix(transform));
         self
+    }
+
+    /// Add a metadata entry to this build item, written in its `<metadatagroup>`.
+    pub fn add_metadata(&mut self, name: &str, value: Option<&str>) -> &mut Self {
+        self.metadata.push(Metadata {
+            name: name.into(),
+            preserve: None,
+            value: value.map(Into::into),
+            any_extensions: Default::default(),
+        });
+        self
+    }
+
+    foreign_content_accessor!(entry metadata_any_extensions_mut => metadata[]: AnyAttributeExtensions, "metadata");
+
+    /// Direct access to the foreign attributes of the item's `<metadatagroup>`.
+    ///
+    /// The group is only written when the item has at least one metadata entry.
+    /// Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn metadata_group_any_extensions_mut(&mut self) -> &mut AnyAttributeExtensions {
+        &mut self.metadata_group_any_extensions
     }
 
     /// Set the part number for this build item.
@@ -1294,14 +1437,13 @@ impl ItemBuilder {
     ///
     /// Only allowed when Production extension is enabled. The path specifies
     /// an alternative model file where the referenced object can be found.
-    pub fn path(&mut self, path: &str) -> &mut Self {
-        match PathResource::try_from(path) {
-            Ok(path) => {
-                self.path = Some(path);
-                self
-            }
-            Err(err) => panic!("{err:?}"),
-        }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathResourceError`] if `path` is not a valid package path.
+    pub fn path(&mut self, path: &str) -> Result<&mut Self, PathResourceError> {
+        self.path = Some(PathResource::try_from(path)?);
+        Ok(self)
     }
 
     fn build(self, is_production_ext_enabled: bool) -> Result<Item, ItemError> {
@@ -1310,12 +1452,18 @@ impl ItemBuilder {
         } else if is_production_ext_enabled && self.uuid.is_none() {
             return Err(ItemError::ItemUuidNotSet);
         }
+
         Ok(Item {
             objectid: self.objectid.0,
             transform: self.transform,
             partnumber: self.partnumber.map(Into::into),
             path: self.path,
             uuid: self.uuid,
+            any_extensions: self.any_extensions,
+            metadatagroup: MetadataGroup::from_parts(
+                self.metadata,
+                self.metadata_group_any_extensions,
+            ),
         })
     }
 }
@@ -1355,6 +1503,8 @@ impl From<SliceStackId> for ResourceId {
 /// Builder for Object
 pub struct ObjectBuilder<T> {
     entity: T,
+    metadata: Vec<Metadata>,
+    metadata_group_any_extensions: AnyAttributeExtensions,
     object_id: ObjectId,
     objecttype: Option<object::ObjectType>,
     thumbnail: Option<PathResource>,
@@ -1366,6 +1516,7 @@ pub struct ObjectBuilder<T> {
     slicestackid: OptionalResourceId,
     slicepath: Option<PathResource>,
     meshresolution: Option<slice::MeshResolution>,
+    any_extensions: AnyExtensions,
 
     // sets if the production ext is required.
     // if yes will ensure UUID is set before building the object
@@ -1380,14 +1531,13 @@ impl<T> ObjectBuilder<T> {
     }
 
     /// Set a thumbnail path for this object.
-    pub fn thumbnail(&mut self, path: &str) -> &mut Self {
-        match PathResource::try_from(path) {
-            Ok(path) => {
-                self.thumbnail = Some(path);
-                self
-            }
-            Err(err) => panic!("{err:?}"),
-        }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathResourceError`] if the path is not a valid package path.
+    pub fn thumbnail(&mut self, path: &str) -> Result<&mut Self, PathResourceError> {
+        self.thumbnail = Some(PathResource::try_from(path)?);
+        Ok(self)
     }
 
     /// Set the object name
@@ -1427,14 +1577,35 @@ impl<T> ObjectBuilder<T> {
     }
 
     /// Set the slice path for this object.
-    pub fn slicepath(&mut self, slicepath: &str) -> &mut Self {
-        match PathResource::try_from(slicepath) {
-            Ok(path) => {
-                self.slicepath = Some(path);
-                self
-            }
-            Err(err) => panic!("{err:?}"),
-        }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathResourceError`] if the path is not a valid package path.
+    pub fn slicepath(&mut self, slicepath: &str) -> Result<&mut Self, PathResourceError> {
+        self.slicepath = Some(PathResource::try_from(slicepath)?);
+        Ok(self)
+    }
+
+    /// Add a metadata entry to this object, written in its `<metadatagroup>`.
+    pub fn add_metadata(&mut self, name: &str, value: Option<&str>) -> &mut Self {
+        self.metadata.push(Metadata {
+            name: name.into(),
+            preserve: None,
+            value: value.map(Into::into),
+            any_extensions: Default::default(),
+        });
+        self
+    }
+
+    foreign_content_accessor!(entry metadata_any_extensions_mut => metadata[]: AnyAttributeExtensions, "metadata");
+
+    /// Direct access to the foreign attributes of the object's `<metadatagroup>`.
+    ///
+    /// The group is only written when the object has at least one metadata entry.
+    /// Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn metadata_group_any_extensions_mut(&mut self) -> &mut AnyAttributeExtensions {
+        &mut self.metadata_group_any_extensions
     }
 
     /// Set the mesh resolution for this object when slice data is present.
@@ -1444,22 +1615,29 @@ impl<T> ObjectBuilder<T> {
     }
 
     /// Configure slice stack attributes together.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathResourceError`] if `slicepath` is not a valid package path.
     pub fn slice_stack(
         &mut self,
         slicestack_id: SliceStackId,
         slicepath: Option<&str>,
         meshresolution: Option<slice::MeshResolution>,
-    ) -> &mut Self {
+    ) -> Result<&mut Self, PathResourceError> {
         self.slice_stack_id(slicestack_id);
         if let Some(path) = slicepath {
-            self.slicepath(path);
+            self.slicepath(path)?;
         }
         if let Some(resolution) = meshresolution {
             self.meshresolution(resolution);
         }
-        self
+        Ok(self)
     }
 }
+
+#[cfg(feature = "any")]
+any_extensions_builder_methods!(ObjectBuilder<T>, T);
 
 impl<T> Deref for ObjectBuilder<T> {
     type Target = T;
@@ -1483,6 +1661,14 @@ pub enum MeshObjectError {
     /// Call [`MeshObjectBuilder::uuid()`] to set the UUID.
     #[error("Production extension is enabled but Uuid is not set!")]
     ObjectUuidNotSet,
+
+    /// A path passed to a builder method is not a valid package path.
+    #[error("Invalid path: {0}")]
+    InvalidPath(#[from] PathResourceError),
+
+    /// Foreign content passed to an `any_attribute` / `any_element` builder method is invalid.
+    #[error("Invalid foreign (xs:any) content: {0}")]
+    InvalidAnyExtension(#[from] AnyError),
 }
 
 /// Errors that can occur when building a displacement mesh object.
@@ -1493,6 +1679,14 @@ pub enum DisplacementMeshObjectError {
     /// Call [`DisplacementMeshObjectBuilder::uuid()`] to set the UUID.
     #[error("Production extension is enabled but Uuid is not set!")]
     ObjectUuidNotSet,
+
+    /// A path passed to a builder method is not a valid package path.
+    #[error("Invalid path: {0}")]
+    InvalidPath(#[from] PathResourceError),
+
+    /// Foreign content passed to an `any_attribute` / `any_element` builder method is invalid.
+    #[error("Invalid foreign (xs:any) content: {0}")]
+    InvalidAnyExtension(#[from] AnyError),
 }
 
 /// Builder for creating mesh objects with triangle geometry.
@@ -1505,6 +1699,8 @@ impl MeshObjectBuilder {
     fn new(object_id: ObjectId, is_production_ext_required: bool) -> Self {
         Self {
             entity: MeshBuilder::new(),
+            metadata: Vec::new(),
+            metadata_group_any_extensions: Default::default(),
             object_id,
             objecttype: Some(object::ObjectType::Model),
             thumbnail: None,
@@ -1516,12 +1712,13 @@ impl MeshObjectBuilder {
             slicestackid: OptionalResourceId::none(),
             slicepath: None,
             meshresolution: None,
+            any_extensions: AnyExtensions::default(),
             is_production_ext_required,
         }
     }
 
     fn build(self) -> Result<object::Object, MeshObjectError> {
-        let mesh = self.entity.build_mesh().unwrap();
+        let mesh = self.entity.build_mesh()?;
 
         if self.is_production_ext_required && self.uuid.is_none() {
             return Err(MeshObjectError::ObjectUuidNotSet);
@@ -1541,6 +1738,11 @@ impl MeshObjectBuilder {
             meshresolution: self.meshresolution,
             kind: Some(object::ObjectKind::Mesh(mesh)),
             // mesh: Some(mesh),
+            any_extensions: self.any_extensions,
+            metadatagroup: MetadataGroup::from_parts(
+                self.metadata,
+                self.metadata_group_any_extensions,
+            ),
         })
     }
 }
@@ -1552,6 +1754,8 @@ impl DisplacementMeshObjectBuilder {
     fn new(object_id: ObjectId, is_production_ext_required: bool) -> Self {
         Self {
             entity: DisplacementMeshBuilder::new(),
+            metadata: Vec::new(),
+            metadata_group_any_extensions: Default::default(),
             object_id,
             objecttype: Some(object::ObjectType::Model),
             thumbnail: None,
@@ -1563,6 +1767,7 @@ impl DisplacementMeshObjectBuilder {
             slicestackid: OptionalResourceId::none(),
             slicepath: None,
             meshresolution: None,
+            any_extensions: AnyExtensions::default(),
             is_production_ext_required,
         }
     }
@@ -1587,6 +1792,11 @@ impl DisplacementMeshObjectBuilder {
             slicepath: self.slicepath,
             meshresolution: self.meshresolution,
             kind: Some(object::ObjectKind::DisplacementMesh(mesh)),
+            any_extensions: self.any_extensions,
+            metadatagroup: MetadataGroup::from_parts(
+                self.metadata,
+                self.metadata_group_any_extensions,
+            ),
         })
     }
 }
@@ -1599,6 +1809,11 @@ impl DisplacementMeshObjectBuilder {
 /// Vertices are referenced by their 0-based index in the order they were added.
 /// Triangles reference vertices by index.
 pub struct MeshBuilder {
+    triangle_any_extensions: ItemAttributeExtensions,
+    vertex_any_extensions: ItemAttributeExtensions,
+    vertices_any_extensions: AnyAttributeExtensions,
+    triangles_any_extensions: AnyAttributeExtensions,
+    any_extensions: AnyExtensions,
     vertices: Vec<mesh::Vertex>,
     triangles: Vec<mesh::Triangle>,
     triangle_sets: Option<TriangleSetsBuilder>,
@@ -1608,6 +1823,11 @@ pub struct MeshBuilder {
 impl MeshBuilder {
     fn new() -> Self {
         Self {
+            triangle_any_extensions: Default::default(),
+            vertex_any_extensions: Default::default(),
+            vertices_any_extensions: Default::default(),
+            triangles_any_extensions: Default::default(),
+            any_extensions: Default::default(),
             vertices: Vec::new(),
             triangles: Vec::new(),
             triangle_sets: None,
@@ -1790,14 +2010,29 @@ impl MeshBuilder {
         Ok(mesh::Mesh {
             vertices: mesh::Vertices {
                 vertex: self.vertices,
+                any_extensions: self.vertices_any_extensions,
+                vertex_any_extensions: self.vertex_any_extensions,
             },
             triangles: mesh::Triangles {
                 triangle: self.triangles,
+                any_extensions: self.triangles_any_extensions,
+                triangle_any_extensions: self.triangle_any_extensions,
             },
             trianglesets,
             beamlattice,
+            any_extensions: self.any_extensions,
         })
     }
+
+    foreign_content_accessor!(content mesh_any_extensions_mut => any_extensions: AnyExtensions, "mesh");
+
+    foreign_content_accessor!(content vertices_any_extensions_mut => vertices_any_extensions: AnyAttributeExtensions, "vertices");
+
+    foreign_content_accessor!(content triangles_any_extensions_mut => triangles_any_extensions: AnyAttributeExtensions, "triangles");
+
+    foreign_content_accessor!(entries vertex_any_extensions_mut => vertex_any_extensions: ItemAttributeExtensions, "vertex");
+
+    foreign_content_accessor!(entries triangle_any_extensions_mut => triangle_any_extensions: ItemAttributeExtensions, "triangle");
 }
 
 /// Builder for triangle properties in a mesh.
@@ -1863,6 +2098,9 @@ impl TriangleBuilder {
 
 /// Builder for constructing displacement mesh geometry.
 pub struct DisplacementMeshBuilder {
+    any_extensions: AnyExtensions,
+    vertices_any_extensions: AnyAttributeExtensions,
+    triangles_any_extensions: AnyAttributeExtensions,
     vertices: Vec<displacement::Vertex>,
     triangles: Vec<displacement::Triangle>,
     triangle_sets: Option<TriangleSetsBuilder>,
@@ -1873,6 +2111,9 @@ pub struct DisplacementMeshBuilder {
 impl DisplacementMeshBuilder {
     fn new() -> Self {
         Self {
+            any_extensions: Default::default(),
+            vertices_any_extensions: Default::default(),
+            triangles_any_extensions: Default::default(),
             vertices: Vec::new(),
             triangles: Vec::new(),
             triangle_sets: None,
@@ -2043,15 +2284,24 @@ impl DisplacementMeshBuilder {
         displacement::DisplacementMesh {
             vertices: crate::model::domain::displacement::Vertices {
                 vertex: self.vertices,
+                any_extensions: self.vertices_any_extensions,
             },
             triangles: crate::model::domain::displacement::Triangles {
                 did: self.triangles_did,
                 triangle: self.triangles,
+                any_extensions: self.triangles_any_extensions,
             },
             trianglesets,
             beamlattice,
+            any_extensions: self.any_extensions,
         }
     }
+
+    foreign_content_accessor!(content mesh_any_extensions_mut => any_extensions: AnyExtensions, "d:displacementmesh");
+
+    foreign_content_accessor!(content vertices_any_extensions_mut => vertices_any_extensions: AnyAttributeExtensions, "d:vertices");
+
+    foreign_content_accessor!(content triangles_any_extensions_mut => triangles_any_extensions: AnyAttributeExtensions, "d:triangles");
 }
 
 /// Builder for displacement mesh triangles.
@@ -2178,6 +2428,14 @@ pub enum ComponentsObjectError {
     /// Call [`ComponentsObjectBuilder::uuid()`] to set the UUID.
     #[error("Production extension is enabled but Uuid is not set")]
     ObjectUuidNotSet,
+
+    /// The path passed to [`ComponentBuilder::path()`] is not a valid package path.
+    #[error("Invalid component path: {0}")]
+    InvalidPath(#[from] PathResourceError),
+
+    /// Foreign content passed to an `any_attribute` / `any_element` builder method is invalid.
+    #[error("Invalid foreign (xs:any) content: {0}")]
+    InvalidAnyExtension(#[from] AnyError),
 }
 
 /// Builder for creating assembly objects that reference other objects.
@@ -2232,6 +2490,8 @@ impl ComponentsObjectBuilder {
     ) -> Self {
         Self {
             entity: ComponentsBuilder::new(all_existing_object_ids),
+            metadata: Vec::new(),
+            metadata_group_any_extensions: Default::default(),
             object_id,
             objecttype: Some(object::ObjectType::Model),
             thumbnail: None,
@@ -2243,6 +2503,7 @@ impl ComponentsObjectBuilder {
             slicestackid: OptionalResourceId::none(),
             slicepath: None,
             meshresolution: None,
+            any_extensions: AnyExtensions::default(),
             is_production_ext_required,
         }
     }
@@ -2270,6 +2531,11 @@ impl ComponentsObjectBuilder {
             meshresolution: self.meshresolution,
             kind: Some(object::ObjectKind::Components(components)),
             // components: Some(components),
+            any_extensions: self.any_extensions,
+            metadatagroup: MetadataGroup::from_parts(
+                self.metadata,
+                self.metadata_group_any_extensions,
+            ),
         })
     }
 }
@@ -2280,6 +2546,7 @@ impl ComponentsObjectBuilder {
 /// The builder validates that referenced objects exist in the model.
 pub struct ComponentsBuilder {
     components: Vec<Component>,
+    any_extensions: AnyAttributeExtensions,
 
     all_existing_object_ids: Vec<ObjectId>,
 }
@@ -2288,9 +2555,12 @@ impl ComponentsBuilder {
     fn new(all_existing_object_ids: &[ObjectId]) -> Self {
         ComponentsBuilder {
             components: vec![],
+            any_extensions: Default::default(),
             all_existing_object_ids: all_existing_object_ids.to_vec(),
         }
     }
+
+    foreign_content_accessor!(content components_any_extensions_mut => any_extensions: AnyAttributeExtensions, "components");
 
     /// Add a simple component referencing an object by ID.
     ///
@@ -2307,7 +2577,8 @@ impl ComponentsBuilder {
     /// obj.add_component(part_id);
     /// ```
     pub fn add_component(&mut self, object_id: ObjectId) -> &mut Self {
-        self.add_component_advanced(object_id, |_| {});
+        self.components
+            .push(ComponentBuilder::new(object_id).build());
         self
     }
 
@@ -2327,20 +2598,29 @@ impl ComponentsBuilder {
     /// obj.add_component_advanced(part_id, |comp| {
     ///     comp.transform(Transform([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 10.0, 0.0, 0.0]));
     ///     comp.uuid("component-uuid");
-    ///     comp.path("/path/to/model.model");
-    /// });
+    ///     comp.path("/path/to/model.model")?;
+    ///     Ok(())
+    /// })?;
     /// ```
-    pub fn add_component_advanced<F>(&mut self, object_id: ObjectId, f: F) -> &mut Self
+    ///
+    /// # Errors
+    ///
+    /// Returns the error returned by the closure.
+    pub fn add_component_advanced<F>(
+        &mut self,
+        object_id: ObjectId,
+        f: F,
+    ) -> Result<&mut Self, ComponentsObjectError>
     where
-        F: FnOnce(&mut ComponentBuilder),
+        F: FnOnce(&mut ComponentBuilder) -> Result<(), ComponentsObjectError>,
     {
         let mut builder = ComponentBuilder::new(object_id);
-        f(&mut builder);
+        f(&mut builder)?;
 
         let component = builder.build();
         self.components.push(component);
 
-        self
+        Ok(self)
     }
 
     fn build_components(
@@ -2370,6 +2650,7 @@ impl ComponentsBuilder {
 
         Ok(Components {
             component: self.components,
+            any_extensions: self.any_extensions,
         })
     }
 }
@@ -2383,7 +2664,11 @@ pub struct ComponentBuilder {
     transform: Option<Transform>,
     path: Option<PathResource>,
     uuid: Option<UuidResource>,
+    any_extensions: AnyExtensions,
 }
+
+#[cfg(feature = "any")]
+any_extensions_builder_methods!(ComponentBuilder);
 
 impl ComponentBuilder {
     /// Creates a new ComponentBuilder for the given object ID.
@@ -2393,6 +2678,7 @@ impl ComponentBuilder {
             transform: None,
             path: None,
             uuid: None,
+            any_extensions: AnyExtensions::default(),
         }
     }
 
@@ -2414,14 +2700,13 @@ impl ComponentBuilder {
     ///
     /// Only allowed when Production extension is enabled. The path specifies
     /// an alternative model file where the referenced object can be found.
-    pub fn path(&mut self, path: &str) -> &mut Self {
-        match PathResource::try_from(path) {
-            Ok(path) => {
-                self.path = Some(path);
-                self
-            }
-            Err(err) => panic!("{err:?}"),
-        }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathResourceError`] if `path` is not a valid package path.
+    pub fn path(&mut self, path: &str) -> Result<&mut Self, PathResourceError> {
+        self.path = Some(PathResource::try_from(path)?);
+        Ok(self)
     }
 
     fn build(self) -> Component {
@@ -2430,12 +2715,13 @@ impl ComponentBuilder {
             transform: self.transform,
             path: self.path,
             uuid: self.uuid,
+            any_extensions: self.any_extensions,
         }
     }
 }
 
 /// Errors that can occur when building a boolean shape object.
-#[derive(Debug, Error, Clone, Copy, PartialEq)]
+#[derive(Debug, Error, Clone, PartialEq)]
 pub enum BooleanShapeError {
     /// Base object ID is not set.
     ///
@@ -2454,6 +2740,14 @@ pub enum BooleanShapeError {
     /// Call [`BooleanObjectBuilder::uuid()`] to set the UUID.
     #[error("Production extension is enabled but Uuid is not set")]
     ObjectUuidNotSet,
+
+    /// The path passed to [`BooleanBuilder::path()`] is not a valid package path.
+    #[error("Invalid boolean operand path: {0}")]
+    InvalidPath(#[from] PathResourceError),
+
+    /// Foreign content passed to an `any_attribute` / `any_element` builder method is invalid.
+    #[error("Invalid foreign (xs:any) content: {0}")]
+    InvalidAnyExtension(#[from] AnyError),
 }
 
 /// Builder for creating boolean shape objects for CSG operations.
@@ -2494,6 +2788,8 @@ impl BooleanObjectBuilder {
     fn new(object_id: ObjectId, is_production_ext_required: bool) -> Self {
         Self {
             entity: BooleanShapeBuilder::new(),
+            metadata: Vec::new(),
+            metadata_group_any_extensions: Default::default(),
             object_id,
             objecttype: Some(object::ObjectType::Model),
             thumbnail: None,
@@ -2505,6 +2801,7 @@ impl BooleanObjectBuilder {
             slicestackid: OptionalResourceId::none(),
             slicepath: None,
             meshresolution: None,
+            any_extensions: AnyExtensions::default(),
             is_production_ext_required,
         }
     }
@@ -2529,6 +2826,11 @@ impl BooleanObjectBuilder {
             slicepath: self.slicepath,
             meshresolution: self.meshresolution,
             kind: Some(object::ObjectKind::BooleanShape(boolean_shape)),
+            any_extensions: self.any_extensions,
+            metadatagroup: MetadataGroup::from_parts(
+                self.metadata,
+                self.metadata_group_any_extensions,
+            ),
         })
     }
 }
@@ -2538,6 +2840,7 @@ impl BooleanObjectBuilder {
 /// `BooleanShapeBuilder` manages the base object reference, boolean operation type,
 /// and the list of operand objects for CSG operations.
 pub struct BooleanShapeBuilder {
+    any_extensions: AnyExtensions,
     base_object_id: Option<ObjectId>,
     operation: boolean::BooleanOperation,
     base_transform: Option<Transform>,
@@ -2548,6 +2851,7 @@ pub struct BooleanShapeBuilder {
 impl BooleanShapeBuilder {
     fn new() -> Self {
         Self {
+            any_extensions: Default::default(),
             base_object_id: None,
             operation: boolean::BooleanOperation::Union,
             base_transform: None,
@@ -2598,14 +2902,13 @@ impl BooleanShapeBuilder {
     /// # Parameters
     ///
     /// - `path`: Path to the model file containing the base object
-    pub fn base_path(&mut self, path: &str) -> &mut Self {
-        match PathResource::try_from(path) {
-            Ok(path) => {
-                self.base_path = Some(path);
-                self
-            }
-            Err(err) => panic!("{err:?}"),
-        }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathResourceError`] if the path is not a valid package path.
+    pub fn base_path(&mut self, path: &str) -> Result<&mut Self, PathResourceError> {
+        self.base_path = Some(PathResource::try_from(path)?);
+        Ok(self)
     }
 
     /// Add a boolean operand with the default configuration.
@@ -2616,7 +2919,7 @@ impl BooleanShapeBuilder {
     ///
     /// - `object_id`: The ID of the operand object
     pub fn add_boolean(&mut self, object_id: ObjectId) -> &mut Self {
-        self.add_boolean_advanced(object_id, |_| {});
+        self.booleans.push(BooleanBuilder::new(object_id).build());
         self
     }
 
@@ -2629,14 +2932,22 @@ impl BooleanShapeBuilder {
     ///
     /// - `object_id`: The ID of the operand object
     /// - `f`: A closure that configures the [`BooleanBuilder`]
-    pub fn add_boolean_advanced<F>(&mut self, object_id: ObjectId, f: F) -> &mut Self
+    ///
+    /// # Errors
+    ///
+    /// Returns the error returned by the closure.
+    pub fn add_boolean_advanced<F>(
+        &mut self,
+        object_id: ObjectId,
+        f: F,
+    ) -> Result<&mut Self, BooleanShapeError>
     where
-        F: FnOnce(&mut BooleanBuilder),
+        F: FnOnce(&mut BooleanBuilder) -> Result<(), BooleanShapeError>,
     {
         let mut builder = BooleanBuilder::new(object_id);
-        f(&mut builder);
+        f(&mut builder)?;
         self.booleans.push(builder.build());
-        self
+        Ok(self)
     }
 
     fn build_boolean_shape(self) -> Result<boolean::BooleanShape, BooleanShapeError> {
@@ -2654,14 +2965,18 @@ impl BooleanShapeBuilder {
             transform: self.base_transform,
             path: self.base_path,
             booleans: self.booleans,
+            any_extensions: self.any_extensions,
         })
     }
+
+    foreign_content_accessor!(content shape_any_extensions_mut => any_extensions: AnyExtensions, "bo:booleanshape");
 }
 
 /// Builder for configuring individual boolean operands.
 ///
 /// `BooleanBuilder` allows you to set transforms and paths for boolean operands.
 pub struct BooleanBuilder {
+    any_extensions: AnyAttributeExtensions,
     objectid: ObjectId,
     transform: Option<Transform>,
     path: Option<PathResource>,
@@ -2670,6 +2985,7 @@ pub struct BooleanBuilder {
 impl BooleanBuilder {
     fn new(objectid: ObjectId) -> Self {
         Self {
+            any_extensions: Default::default(),
             objectid,
             transform: None,
             path: None,
@@ -2693,14 +3009,13 @@ impl BooleanBuilder {
     /// # Parameters
     ///
     /// - `path`: Path to the model file containing the operand object
-    pub fn path(&mut self, path: &str) -> &mut Self {
-        match PathResource::try_from(path) {
-            Ok(path) => {
-                self.path = Some(path);
-                self
-            }
-            Err(err) => panic!("{err:?}"),
-        }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathResourceError`] if `path` is not a valid package path.
+    pub fn path(&mut self, path: &str) -> Result<&mut Self, PathResourceError> {
+        self.path = Some(PathResource::try_from(path)?);
+        Ok(self)
     }
 
     fn build(self) -> boolean::Boolean {
@@ -2708,7 +3023,133 @@ impl BooleanBuilder {
             objectid: self.objectid.0,
             transform: self.transform,
             path: self.path,
+            any_extensions: self.any_extensions,
         }
+    }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyAttributeExtensions, "bo:boolean");
+}
+
+/// Errors that can occur when building an object whose shape is a foreign element.
+/// Requires the `any` feature.
+#[cfg(feature = "any")]
+#[derive(Debug, Error)]
+pub enum AnyShapeObjectError {
+    /// The shape element is not set.
+    ///
+    /// Call [`AnyShapeBuilder::shape()`] before building.
+    #[error("Shape element is not set")]
+    ShapeNotSet,
+
+    /// Object is missing a UUID when Production extension is required.
+    ///
+    /// Call [`AnyShapeObjectBuilder::uuid()`] to set the UUID.
+    #[error("Production extension is enabled but Uuid is not set")]
+    ObjectUuidNotSet,
+
+    /// The shape element or foreign content passed to an `any_attribute` / `any_element` builder
+    /// method is invalid.
+    #[error("Invalid foreign (xs:any) content: {0}")]
+    InvalidAnyExtension(#[from] AnyError),
+}
+
+/// Builder for objects whose shape is a foreign element (`xs:any`) instead of a mesh,
+/// components, boolean shape or displacement mesh, as defined by a custom or future extension.
+/// Requires the `any` feature.
+///
+/// Access the shape configuration via [`Deref`] to [`AnyShapeBuilder`].
+///
+/// A consumer has to understand the shape to use the object, so consider also registering its
+/// namespace with [`ModelBuilder::add_required_extension`]; the shape then uses that prefix.
+///
+/// # Examples
+///
+/// ```rust,ignore
+/// let id = builder.add_any_shape_object(|obj| {
+///     obj.name("Sphere");
+///     obj.shape(AnyElement::new(ACME_NS, "sphere")?.with_attribute("", "radius", "5")?)?;
+///     Ok(())
+/// })?;
+/// ```
+#[cfg(feature = "any")]
+pub type AnyShapeObjectBuilder = ObjectBuilder<AnyShapeBuilder>;
+
+#[cfg(feature = "any")]
+impl AnyShapeObjectBuilder {
+    fn new(object_id: ObjectId, is_production_ext_required: bool) -> Self {
+        Self {
+            entity: AnyShapeBuilder { shape: None },
+            metadata: Vec::new(),
+            metadata_group_any_extensions: Default::default(),
+            object_id,
+            objecttype: Some(object::ObjectType::Model),
+            thumbnail: None,
+            partnumber: None,
+            name: None,
+            pid: OptionalResourceId::none(),
+            pindex: OptionalResourceIndex::none(),
+            uuid: None,
+            slicestackid: OptionalResourceId::none(),
+            slicepath: None,
+            meshresolution: None,
+            any_extensions: AnyExtensions::default(),
+            is_production_ext_required,
+        }
+    }
+
+    fn build(self) -> Result<object::Object, AnyShapeObjectError> {
+        let shape = self.entity.shape.ok_or(AnyShapeObjectError::ShapeNotSet)?;
+
+        if self.is_production_ext_required && self.uuid.is_none() {
+            return Err(AnyShapeObjectError::ObjectUuidNotSet);
+        }
+
+        Ok(object::Object {
+            id: self.object_id.0,
+            objecttype: self.objecttype,
+            thumbnail: self.thumbnail,
+            partnumber: self.partnumber.map(Into::into),
+            name: self.name.map(Into::into),
+            pid: self.pid,
+            pindex: self.pindex,
+            uuid: self.uuid,
+            slicestackid: self.slicestackid,
+            slicepath: self.slicepath,
+            meshresolution: self.meshresolution,
+            kind: Some(object::ObjectKind::Any(shape)),
+            any_extensions: self.any_extensions,
+            metadatagroup: MetadataGroup::from_parts(
+                self.metadata,
+                self.metadata_group_any_extensions,
+            ),
+        })
+    }
+}
+
+/// Builder for the foreign element that defines the shape of an [`AnyShapeObjectBuilder`].
+/// Requires the `any` feature.
+#[cfg(feature = "any")]
+pub struct AnyShapeBuilder {
+    shape: Option<AnyElement>,
+}
+
+#[cfg(feature = "any")]
+impl AnyShapeBuilder {
+    /// Set the element that defines the shape, replacing an earlier one.
+    ///
+    /// The element keeps its full subtree. Use [`AnyElement::encode`] to create it from a type
+    /// modelling the extension.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AnyShapeObjectError::InvalidAnyExtension`] if the element is not in a foreign
+    /// namespace (empty or the 3MF core namespace).
+    pub fn shape(&mut self, element: AnyElement) -> Result<&mut Self, AnyShapeObjectError> {
+        if !is_foreign_namespace(element.ns()) {
+            return Err(AnyError::NotForeignNamespace(element.ns().to_owned()).into());
+        }
+        self.shape = Some(element);
+        Ok(self)
     }
 }
 
@@ -2720,12 +3161,16 @@ impl BooleanBuilder {
 ///
 /// Triangle sets are added as a recommended extension (not required).
 pub struct TriangleSetsBuilder {
+    any_extensions: AnyAttributeExtensions,
     sets: Vec<triangle_set::TriangleSet>,
 }
 
 impl TriangleSetsBuilder {
     fn new() -> Self {
-        Self { sets: Vec::new() }
+        Self {
+            any_extensions: Default::default(),
+            sets: Vec::new(),
+        }
     }
 
     /// Add a triangle set with a name, identifier, and triangle references.
@@ -2762,15 +3207,115 @@ impl TriangleSetsBuilder {
             identifier: identifier.into(),
             triangle_ref,
             triangle_refrange,
+            any_extensions: Default::default(),
+            triangle_ref_any_extensions: Default::default(),
+            triangle_refrange_any_extensions: Default::default(),
         });
+        self
+    }
+
+    /// Add a triangle set configured with a [`TriangleSetBuilder`] closure, for example to add
+    /// foreign content to the set or its references.
+    ///
+    /// # Parameters
+    ///
+    /// - `name`: Human-readable name for the set
+    /// - `identifier`: Unique identifier for the set
+    /// - `f`: A closure that configures the [`TriangleSetBuilder`]
+    pub fn add_set_advanced<F>(&mut self, name: &str, identifier: &str, f: F) -> &mut Self
+    where
+        F: FnOnce(&mut TriangleSetBuilder),
+    {
+        let mut builder = TriangleSetBuilder::new(name, identifier);
+        f(&mut builder);
+        self.sets.push(builder.build());
         self
     }
 
     fn build(self) -> crate::model::domain::triangle_set::TriangleSets {
         crate::model::domain::triangle_set::TriangleSets {
             trianglesets: self.sets,
+            any_extensions: self.any_extensions,
         }
     }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyAttributeExtensions, "t:trianglesets");
+}
+
+/// Builder for a single triangle set, used by [`TriangleSetsBuilder::add_set_advanced()`].
+pub struct TriangleSetBuilder {
+    name: StrResource,
+    identifier: StrResource,
+    refs: Vec<triangle_set::TriangleRef>,
+    ranges: Vec<triangle_set::TriangleRefRange>,
+    any_extensions: AnyExtensions,
+    ref_any_extensions: ItemAnyExtensions,
+    refrange_any_extensions: ItemAnyExtensions,
+}
+
+impl TriangleSetBuilder {
+    fn new(name: &str, identifier: &str) -> Self {
+        Self {
+            name: name.into(),
+            identifier: identifier.into(),
+            refs: Vec::new(),
+            ranges: Vec::new(),
+            any_extensions: Default::default(),
+            ref_any_extensions: Default::default(),
+            refrange_any_extensions: Default::default(),
+        }
+    }
+
+    /// Add a reference to a triangle by index.
+    pub fn add_ref(&mut self, index: ResourceIndex) -> &mut Self {
+        self.refs.push(triangle_set::TriangleRef { index });
+        self
+    }
+
+    /// Add references to several triangles by index.
+    pub fn add_refs(&mut self, indices: &[ResourceIndex]) -> &mut Self {
+        self.refs.extend(
+            indices
+                .iter()
+                .map(|&index| triangle_set::TriangleRef { index }),
+        );
+        self
+    }
+
+    /// Add a range of triangle indices (inclusive start, inclusive end).
+    pub fn add_range(&mut self, start: ResourceIndex, end: ResourceIndex) -> &mut Self {
+        self.ranges.push(triangle_set::TriangleRefRange {
+            startindex: start,
+            endindex: end,
+        });
+        self
+    }
+
+    /// Add several ranges of triangle indices (inclusive start, inclusive end).
+    pub fn add_ranges(&mut self, ranges: &[(ResourceIndex, ResourceIndex)]) -> &mut Self {
+        for &(start, end) in ranges {
+            self.add_range(start, end);
+        }
+        self
+    }
+
+    fn build(self) -> triangle_set::TriangleSet {
+        triangle_set::TriangleSet {
+            name: self.name,
+            identifier: self.identifier,
+            triangle_ref: self.refs,
+            triangle_refrange: self.ranges,
+            any_extensions: self.any_extensions,
+            triangle_ref_any_extensions: self.ref_any_extensions,
+            triangle_refrange_any_extensions: self.refrange_any_extensions,
+        }
+    }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyExtensions, "t:triangleset");
+
+    foreign_content_accessor!(entries ref_any_extensions_mut => ref_any_extensions: ItemAnyExtensions, "t:ref");
+
+    foreign_content_accessor!(entries refrange_any_extensions_mut => refrange_any_extensions: ItemAnyExtensions, "t:refrange");
 }
 
 /// Builder for constructing beam lattice structures.
@@ -2787,6 +3332,12 @@ impl TriangleSetsBuilder {
 ///
 /// The Beam Lattice extension namespace is automatically added when beams are present.
 pub struct BeamLatticeBuilder {
+    ball_any_extensions: ItemAnyExtensions,
+    beam_any_extensions: ItemAnyExtensions,
+    beams_any_extensions: AnyElementExtensions,
+    balls_any_extensions: AnyElementExtensions,
+    beamsets_any_extensions: AnyElementExtensions,
+    any_extensions: AnyExtensions,
     minlength: Option<f64>,
     radius: Option<f64>,
     ballmode: Option<beamlattice::BallMode>,
@@ -2805,6 +3356,12 @@ pub struct BeamLatticeBuilder {
 impl BeamLatticeBuilder {
     fn new() -> Self {
         Self {
+            ball_any_extensions: Default::default(),
+            beam_any_extensions: Default::default(),
+            beams_any_extensions: Default::default(),
+            balls_any_extensions: Default::default(),
+            beamsets_any_extensions: Default::default(),
+            any_extensions: Default::default(),
             minlength: None,
             radius: None,
             ballmode: None,
@@ -3001,12 +3558,20 @@ impl BeamLatticeBuilder {
     }
 
     fn build(self) -> beamlattice::BeamLattice {
-        let beams = beamlattice::Beams { beam: self.beams };
+        let beams = beamlattice::Beams {
+            beam: self.beams,
+            any_extensions: self.beams_any_extensions,
+            beam_any_extensions: self.beam_any_extensions,
+        };
 
         let balls = if self.balls.is_empty() {
             None
         } else {
-            Some(beamlattice::Balls { ball: self.balls })
+            Some(beamlattice::Balls {
+                ball: self.balls,
+                any_extensions: self.balls_any_extensions,
+                ball_any_extensions: self.ball_any_extensions,
+            })
         };
 
         let beamsets = if self.beamsets.is_empty() {
@@ -3014,6 +3579,7 @@ impl BeamLatticeBuilder {
         } else {
             Some(beamlattice::BeamSets {
                 beamset: self.beamsets,
+                any_extensions: self.beamsets_any_extensions,
             })
         };
 
@@ -3031,7 +3597,34 @@ impl BeamLatticeBuilder {
             beams,
             balls,
             beamsets,
+            any_extensions: self.any_extensions,
         }
+    }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyExtensions, "b:beamlattice");
+
+    foreign_content_accessor!(entries beam_any_extensions_mut => beam_any_extensions: ItemAnyExtensions, "b:beam");
+
+    foreign_content_accessor!(entries ball_any_extensions_mut => ball_any_extensions: ItemAnyExtensions, "b2:ball");
+
+    foreign_content_accessor!(content beams_any_extensions_mut => beams_any_extensions: AnyElementExtensions, "b:beams");
+
+    /// Direct access to the foreign child elements of `<b2:balls>`.
+    ///
+    /// The element is only written when at least one ball is added. Content added here is
+    /// checked when the model is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn balls_any_extensions_mut(&mut self) -> &mut AnyElementExtensions {
+        &mut self.balls_any_extensions
+    }
+
+    /// Direct access to the foreign child elements of `<b:beamsets>`.
+    ///
+    /// The element is only written when at least one beam set is added. Content added here is
+    /// checked when the model is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn beamsets_any_extensions_mut(&mut self) -> &mut AnyElementExtensions {
+        &mut self.beamsets_any_extensions
     }
 }
 
@@ -3170,6 +3763,9 @@ impl BallBuilder {
 
 /// Builder for beam sets in a beam lattice
 pub struct BeamSetBuilder {
+    ballref_any_extensions: ItemAnyExtensions,
+    refs_any_extensions: ItemAnyExtensions,
+    any_extensions: AnyExtensions,
     name: Option<String>,
     identifier: Option<String>,
     beam_refs: Vec<ResourceIndex>,
@@ -3179,6 +3775,9 @@ pub struct BeamSetBuilder {
 impl BeamSetBuilder {
     fn new() -> Self {
         Self {
+            ballref_any_extensions: Default::default(),
+            refs_any_extensions: Default::default(),
+            any_extensions: Default::default(),
             name: None,
             identifier: None,
             beam_refs: Vec::new(),
@@ -3236,12 +3835,22 @@ impl BeamSetBuilder {
                 .into_iter()
                 .map(|index| beamlattice::BallRef { index })
                 .collect(),
+            any_extensions: self.any_extensions,
+            refs_any_extensions: self.refs_any_extensions,
+            ballref_any_extensions: self.ballref_any_extensions,
         }
     }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyExtensions, "b:beamset");
+
+    foreign_content_accessor!(entries refs_any_extensions_mut => refs_any_extensions: ItemAnyExtensions, "b:ref");
+
+    foreign_content_accessor!(entries ballref_any_extensions_mut => ballref_any_extensions: ItemAnyExtensions, "b2:ballref");
 }
 
 /// Builder for a color group resource.
 pub struct ColorGroupBuilder {
+    any_extensions: AnyAttributeExtensions,
     id: ResourceId,
     colors: Vec<material::ColorElement>,
 }
@@ -3249,6 +3858,7 @@ pub struct ColorGroupBuilder {
 impl ColorGroupBuilder {
     fn new(id: ResourceId) -> Self {
         Self {
+            any_extensions: Default::default(),
             id,
             colors: Vec::new(),
         }
@@ -3272,12 +3882,16 @@ impl ColorGroupBuilder {
         material::ColorGroup {
             id: self.id,
             color: self.colors,
+            any_extensions: self.any_extensions,
         }
     }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyAttributeExtensions, "m:colorgroup");
 }
 
 /// Builder for a texture2d resource.
 pub struct Texture2DBuilder {
+    any_extensions: AnyAttributeExtensions,
     id: ResourceId,
     path: Option<PathResource>,
     contenttype: Option<material::TextureContentType>,
@@ -3289,6 +3903,7 @@ pub struct Texture2DBuilder {
 impl Texture2DBuilder {
     fn new(id: ResourceId) -> Self {
         Self {
+            any_extensions: Default::default(),
             id,
             path: None,
             contenttype: None,
@@ -3299,14 +3914,13 @@ impl Texture2DBuilder {
     }
 
     /// Sets the path to the texture image file.
-    pub fn path(&mut self, path: &str) -> &mut Self {
-        match PathResource::try_from(path) {
-            Ok(path) => {
-                self.path = Some(path);
-                self
-            }
-            Err(err) => panic!("{err:?}"),
-        }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathResourceError`] if the path is not a valid package path.
+    pub fn path(&mut self, path: &str) -> Result<&mut Self, PathResourceError> {
+        self.path = Some(PathResource::try_from(path)?);
+        Ok(self)
     }
 
     /// Sets the content type of the texture.
@@ -3341,12 +3955,17 @@ impl Texture2DBuilder {
             tilestyleu: self.tilestyleu,
             tilestylev: self.tilestylev,
             filter: self.filter,
+            any_extensions: self.any_extensions,
         })
     }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyAttributeExtensions, "m:texture2d");
 }
 
 /// Builder for a texture2d group resource.
 pub struct Texture2DGroupBuilder {
+    tex2coord_any_extensions: ItemAttributeExtensions,
+    any_extensions: AnyAttributeExtensions,
     id: ResourceId,
     texid: Option<ResourceId>,
     tex2coord: Vec<material::Tex2Coord>,
@@ -3355,6 +3974,8 @@ pub struct Texture2DGroupBuilder {
 impl Texture2DGroupBuilder {
     fn new(id: ResourceId) -> Self {
         Self {
+            tex2coord_any_extensions: Default::default(),
+            any_extensions: Default::default(),
             id,
             texid: None,
             tex2coord: Vec::new(),
@@ -3389,12 +4010,19 @@ impl Texture2DGroupBuilder {
             id: self.id,
             texid: self.texid.ok_or(Texture2DGroupError::TexIdNotSet)?,
             tex2coord: self.tex2coord,
+            any_extensions: self.any_extensions,
+            tex2coord_any_extensions: self.tex2coord_any_extensions,
         })
     }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyAttributeExtensions, "m:texture2dgroup");
+
+    foreign_content_accessor!(entries tex2coord_any_extensions_mut => tex2coord_any_extensions: ItemAttributeExtensions, "m:tex2coord");
 }
 
 /// Builder for composite materials.
 pub struct CompositeMaterialsBuilder {
+    any_extensions: AnyAttributeExtensions,
     id: ResourceId,
     matid: Option<ResourceId>,
     matindices: Vec<ResourceIndex>,
@@ -3404,6 +4032,7 @@ pub struct CompositeMaterialsBuilder {
 impl CompositeMaterialsBuilder {
     fn new(id: ResourceId) -> Self {
         Self {
+            any_extensions: Default::default(),
             id,
             matid: None,
             matindices: Vec::new(),
@@ -3454,12 +4083,17 @@ impl CompositeMaterialsBuilder {
             matid: self.matid.ok_or(CompositeMaterialsError::MatIdNotSet)?,
             matindices: ResourceIndexCollection::from(self.matindices),
             composite: self.composite,
+            any_extensions: self.any_extensions,
         })
     }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyAttributeExtensions, "m:compositematerials");
 }
 
 /// Builder for multi-properties.
 pub struct MultiPropertiesBuilder {
+    multi_any_extensions: ItemAttributeExtensions,
+    any_extensions: AnyAttributeExtensions,
     id: ResourceId,
     pids: Vec<ResourceId>,
     blendmethods: Option<StrResource>,
@@ -3469,6 +4103,8 @@ pub struct MultiPropertiesBuilder {
 impl MultiPropertiesBuilder {
     fn new(id: ResourceId) -> Self {
         Self {
+            multi_any_extensions: Default::default(),
+            any_extensions: Default::default(),
             id,
             pids: Vec::new(),
             blendmethods: None,
@@ -3525,12 +4161,19 @@ impl MultiPropertiesBuilder {
             pids: ResourceIdCollection::from(self.pids),
             blendmethods: self.blendmethods,
             multi: self.multi,
+            any_extensions: self.any_extensions,
+            multi_any_extensions: self.multi_any_extensions,
         })
     }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyAttributeExtensions, "m:multiproperties");
+
+    foreign_content_accessor!(entries multi_any_extensions_mut => multi_any_extensions: ItemAttributeExtensions, "m:multi");
 }
 
 /// Builder for base materials.
 pub struct BaseMaterialsBuilder {
+    any_extensions: AnyAttributeExtensions,
     id: ResourceId,
     bases: Vec<Base>,
 }
@@ -3538,16 +4181,22 @@ pub struct BaseMaterialsBuilder {
 impl BaseMaterialsBuilder {
     fn new(id: ResourceId) -> Self {
         Self {
+            any_extensions: Default::default(),
             id,
             bases: Vec::new(),
         }
     }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyAttributeExtensions, "basematerials");
+
+    foreign_content_accessor!(entry base_any_extensions_mut => bases[]: AnyAttributeExtensions, "base");
 
     /// Adds a base material with a display color string.
     pub fn add_base(&mut self, name: &str, displaycolor: &str) -> &mut Self {
         self.bases.push(Base {
             name: StrResource::new(name),
             displaycolor: StrResource::new(displaycolor),
+            any_extensions: Default::default(),
         });
         self
     }
@@ -3557,6 +4206,7 @@ impl BaseMaterialsBuilder {
         self.bases.push(Base {
             name: StrResource::new(name),
             displaycolor: StrResource::new(displaycolor.to_hex_compact()),
+            any_extensions: Default::default(),
         });
         self
     }
@@ -3565,12 +4215,14 @@ impl BaseMaterialsBuilder {
         BaseMaterials {
             id: self.id,
             base: self.bases,
+            any_extensions: self.any_extensions,
         }
     }
 }
 
 /// Builder for displacement2d resources.
 pub struct Displacement2DBuilder {
+    any_extensions: AnyAttributeExtensions,
     id: ResourceId,
     path: Option<PathResource>,
     channel: Option<displacement::ChannelName>,
@@ -3582,6 +4234,7 @@ pub struct Displacement2DBuilder {
 impl Displacement2DBuilder {
     fn new(id: ResourceId) -> Self {
         Self {
+            any_extensions: Default::default(),
             id,
             path: None,
             channel: None,
@@ -3592,14 +4245,13 @@ impl Displacement2DBuilder {
     }
 
     /// Sets the path to the displacement map image file.
-    pub fn path(&mut self, path: &str) -> &mut Self {
-        match PathResource::try_from(path) {
-            Ok(path) => {
-                self.path = Some(path);
-                self
-            }
-            Err(err) => panic!("{err:?}"),
-        }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathResourceError`] if the path is not a valid package path.
+    pub fn path(&mut self, path: &str) -> Result<&mut Self, PathResourceError> {
+        self.path = Some(PathResource::try_from(path)?);
+        Ok(self)
     }
 
     /// Sets the channel name for this displacement map.
@@ -3634,12 +4286,17 @@ impl Displacement2DBuilder {
             tilestyleu: self.tilestyleu,
             tilestylev: self.tilestylev,
             filter: self.filter,
+            any_extensions: self.any_extensions,
         })
     }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyAttributeExtensions, "d:displacement2d");
 }
 
 /// Builder for norm vector groups.
 pub struct NormVectorGroupBuilder {
+    normvector_any_extensions: ItemAttributeExtensions,
+    any_extensions: AnyExtensions,
     id: ResourceId,
     vectors: Vec<displacement::NormVector>,
 }
@@ -3647,6 +4304,8 @@ pub struct NormVectorGroupBuilder {
 impl NormVectorGroupBuilder {
     fn new(id: ResourceId) -> Self {
         Self {
+            normvector_any_extensions: Default::default(),
+            any_extensions: Default::default(),
             id,
             vectors: Vec::new(),
         }
@@ -3674,12 +4333,20 @@ impl NormVectorGroupBuilder {
         displacement::NormVectorGroup {
             id: self.id,
             normvector: self.vectors,
+            any_extensions: self.any_extensions,
+            normvector_any_extensions: self.normvector_any_extensions,
         }
     }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyExtensions, "d:normvectorgroup");
+
+    foreign_content_accessor!(entries normvector_any_extensions_mut => normvector_any_extensions: ItemAttributeExtensions, "d:normvector");
 }
 
 /// Builder for displacement 2d groups.
 pub struct Disp2DGroupBuilder {
+    disp2dcoord_any_extensions: ItemAttributeExtensions,
+    any_extensions: AnyExtensions,
     id: ResourceId,
     dispid: Option<ResourceId>,
     nid: Option<ResourceId>,
@@ -3691,6 +4358,8 @@ pub struct Disp2DGroupBuilder {
 impl Disp2DGroupBuilder {
     fn new(id: ResourceId) -> Self {
         Self {
+            disp2dcoord_any_extensions: Default::default(),
+            any_extensions: Default::default(),
             id,
             dispid: None,
             nid: None,
@@ -3751,16 +4420,26 @@ impl Disp2DGroupBuilder {
             height: self.height.ok_or(Disp2DGroupError::HeightNotSet)?.into(),
             offset: self.offset.map(Into::into),
             disp2dcoord: self.coords,
+            any_extensions: self.any_extensions,
+            disp2dcoord_any_extensions: self.disp2dcoord_any_extensions,
         })
     }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyExtensions, "d:disp2dgroup");
+
+    foreign_content_accessor!(entries disp2dcoord_any_extensions_mut => disp2dcoord_any_extensions: ItemAttributeExtensions, "d:disp2dcoord");
 }
 
 /// Errors that can occur when SliceStack is built.
-#[derive(Debug, Error, Clone, Copy, PartialEq)]
+#[derive(Debug, Error, Clone, PartialEq)]
 pub enum SliceStackBuilderError {
     /// Both Slice and Slice ref is set.
     #[error("Slice stack cannot contain both Slices and SliceRefs")]
     BothSliceAndSliceRefCannotBeSet,
+
+    /// A path passed to a builder method is not a valid package path.
+    #[error("Invalid path: {0}")]
+    InvalidPath(#[from] PathResourceError),
 }
 
 /// Builder for constructing a slice stack with 2D slice data.
@@ -3799,17 +4478,19 @@ pub enum SliceStackBuilderError {
 ///             poly.add_segment(3);
 ///         });
 ///     });
-/// });
+///     Ok(())
+/// })?;
 ///
 /// // Create an object that references the slice stack
 /// let obj_id = builder.add_mesh_object(|obj| {
 ///     obj.name("SlicedObject");
-///     obj.slice_stack(stack_id, None, None); // slicestack_id, slicepath, meshresolution
+///     obj.slice_stack(stack_id, None, None)?; // slicestack_id, slicepath, meshresolution
 ///     // ... add mesh data
 ///     Ok(())
 /// }).unwrap();
 /// ```
 pub struct SliceStackBuilder {
+    any_extensions: AnyAttributeExtensions,
     id: SliceStackId,
     zbottom: Option<f64>,
     slices: Vec<slice::Slice>,
@@ -3819,6 +4500,7 @@ pub struct SliceStackBuilder {
 impl SliceStackBuilder {
     fn new(id: SliceStackId) -> Self {
         Self {
+            any_extensions: Default::default(),
             id,
             zbottom: None,
             slices: Vec::new(),
@@ -3861,13 +4543,24 @@ impl SliceStackBuilder {
     ///
     /// - `slicestackid`: The ID of the slice stack in the external file
     /// - `slicepath`: Path to the model file containing the slice stack
-    pub fn add_sliceref(&mut self, slicestackid: ResourceId, slicepath: &str) -> &mut Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathResourceError`] if the path is not a valid package path.
+    pub fn add_sliceref(
+        &mut self,
+        slicestackid: ResourceId,
+        slicepath: &str,
+    ) -> Result<&mut Self, PathResourceError> {
         self.slicerefs.push(slice::SliceRef {
             slicestackid,
-            slicepath: PathResource::try_from(slicepath).expect("Invalid PathResource"),
+            slicepath: PathResource::try_from(slicepath)?,
+            any_extensions: Default::default(),
         });
-        self
+        Ok(self)
     }
+
+    foreign_content_accessor!(entry sliceref_any_extensions_mut => slicerefs[]: AnyAttributeExtensions, "s:sliceref");
 
     fn build(self) -> Result<slice::SliceStack, SliceStackBuilderError> {
         if !self.slicerefs.is_empty() && !self.slices.is_empty() {
@@ -3878,15 +4571,20 @@ impl SliceStackBuilder {
                 zbottom: self.zbottom.map(|zbot| zbot.into()),
                 slice: self.slices,
                 sliceref: self.slicerefs,
+                any_extensions: self.any_extensions,
             })
         }
     }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyAttributeExtensions, "s:slicestack");
 }
 
 /// Builder for constructing individual 2D slices within a slice stack.
 ///
 /// Each slice represents a horizontal cross-section at a specific z-height.
 pub struct SliceBuilder {
+    vertex_any_extensions: ItemAttributeExtensions,
+    any_extensions: AnyExtensions,
     ztop: Option<f64>,
     vertices: Vec<slice::Vertex>,
     polygons: Vec<slice::Polygon>,
@@ -3895,6 +4593,8 @@ pub struct SliceBuilder {
 impl SliceBuilder {
     fn new() -> Self {
         Self {
+            vertex_any_extensions: Default::default(),
+            any_extensions: Default::default(),
             ztop: None,
             vertices: Vec::new(),
             polygons: Vec::new(),
@@ -3963,6 +4663,7 @@ impl SliceBuilder {
         } else {
             Some(slice::Vertices {
                 vertex: self.vertices,
+                vertex_any_extensions: self.vertex_any_extensions,
             })
         };
 
@@ -3970,14 +4671,20 @@ impl SliceBuilder {
             ztop: self.ztop.unwrap_or(0.0).into(),
             vertices,
             polygon: self.polygons,
+            any_extensions: self.any_extensions,
         }
     }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyExtensions, "s:slice");
+
+    foreign_content_accessor!(entries vertex_any_extensions_mut => vertex_any_extensions: ItemAttributeExtensions, "s:vertex");
 }
 
 /// Builder for constructing polygons within a slice.
 ///
 /// Polygons define closed or open contours made of line segments.
 pub struct PolygonBuilder {
+    segment_any_extensions: ItemAttributeExtensions,
     startv: Option<ResourceIndex>,
     segments: Vec<slice::Segment>,
 }
@@ -3985,6 +4692,7 @@ pub struct PolygonBuilder {
 impl PolygonBuilder {
     fn new() -> Self {
         Self {
+            segment_any_extensions: Default::default(),
             startv: None,
             segments: Vec::new(),
         }
@@ -4058,8 +4766,11 @@ impl PolygonBuilder {
         slice::Polygon {
             startv: self.startv.unwrap_or(0),
             segment: self.segments,
+            segment_any_extensions: self.segment_any_extensions,
         }
     }
+
+    foreign_content_accessor!(entries segment_any_extensions_mut => segment_any_extensions: ItemAttributeExtensions, "s:segment");
 }
 
 #[cfg(test)]
@@ -4196,6 +4907,7 @@ mod tests {
         builder
             .add_build_item_advanced(obj_id, |i| {
                 i.uuid("item-uuid");
+                Ok(())
             })
             .unwrap();
         let model = builder.build().unwrap();
@@ -4260,7 +4972,8 @@ mod tests {
         builder.add_build(None).unwrap();
         let obj_id = builder.add_mesh_object(|_obj| Ok(())).unwrap();
         let result = builder.add_build_item_advanced(obj_id, |i| {
-            i.path("some-path");
+            i.path("some-path")?;
+            Ok(())
         });
         assert!(matches!(
             result,
@@ -4286,8 +4999,9 @@ mod tests {
         if let Err(err) = builder.add_components_object(|obj| {
             obj.uuid("obj-uuid");
             obj.add_component_advanced(mesh_obj_id, |c| {
-                c.uuid("comp-uuid").path("comp-path");
-            });
+                c.uuid("comp-uuid").path("comp-path")?;
+                Ok(())
+            })?;
 
             Ok(())
         }) {
@@ -4298,7 +5012,8 @@ mod tests {
             .add_build(Some(UuidResource::from("build-uuid")))
             .unwrap();
         if let Err(err) = builder.add_build_item_advanced(mesh_obj_id, |i| {
-            i.uuid("some-uuid").path("some-path");
+            i.uuid("some-uuid").path("some-path")?;
+            Ok(())
         }) {
             panic!("{err:?}");
         }
@@ -4352,7 +5067,8 @@ mod tests {
 
         builder
             .add_displacement2d(|disp| {
-                disp.path("/3D/Textures/disp.png");
+                disp.path("/3D/Textures/disp.png")?;
+                Ok(())
             })
             .unwrap();
 
@@ -4408,8 +5124,9 @@ mod tests {
             .add_build_item_advanced(obj_id, |i| {
                 i.transform(&transform)
                     .partnumber("part")
-                    .path("/path/path.model")
+                    .path("/path/path.model")?
                     .uuid("uuid");
+                Ok(())
             })
             .unwrap();
 
@@ -4532,8 +5249,9 @@ mod tests {
         // Path set without Production extension
         let result = builder.add_components_object(|obj| {
             obj.add_component_advanced(obj1_id, |c| {
-                c.path("some-path");
-            });
+                c.path("some-path")?;
+                Ok(())
+            })?;
 
             Ok(())
         });
@@ -4560,8 +5278,9 @@ mod tests {
         //Test missing Object Uuid
         let result = builder.add_components_object(|obj| {
             obj.add_component_advanced(obj1_id, |c| {
-                c.uuid("some-component-uuid").path("some-component-path");
-            });
+                c.uuid("some-component-uuid").path("some-component-path")?;
+                Ok(())
+            })?;
             Ok(())
         });
 
@@ -4574,8 +5293,9 @@ mod tests {
         let result = builder.add_components_object(|obj| {
             obj.uuid("some-obj-uuid");
             obj.add_component_advanced(obj1_id, |c| {
-                c.path("some-component-path");
-            });
+                c.path("some-component-path")?;
+                Ok(())
+            })?;
             Ok(())
         });
 
@@ -5029,5 +5749,117 @@ mod tests {
                 ThreemfNamespace::BeamLattice,
             ])
         )
+    }
+    #[test]
+    fn invalid_paths_return_errors_instead_of_panicking() {
+        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+
+        let mesh = builder.add_mesh_object(|obj| {
+            obj.thumbnail("")?;
+            Ok(())
+        });
+        assert!(matches!(mesh, Err(MeshObjectError::InvalidPath(_))));
+
+        let mesh = builder.add_mesh_object(|obj| {
+            obj.slice_stack(SliceStackId(1), Some(""), None)?;
+            Ok(())
+        });
+        assert!(matches!(mesh, Err(MeshObjectError::InvalidPath(_))));
+
+        let texture = builder.add_texture2d(|texture| {
+            texture.path("")?;
+            Ok(())
+        });
+        assert!(matches!(texture, Err(Texture2DError::InvalidPath(_))));
+
+        let displacement = builder.add_displacement2d(|displacement| {
+            displacement.path("")?;
+            Ok(())
+        });
+        assert!(matches!(
+            displacement,
+            Err(Displacement2DError::InvalidPath(_))
+        ));
+
+        let stack = builder.add_slice_stack(|stack| {
+            stack.add_sliceref(1, "")?;
+            Ok(())
+        });
+        assert!(matches!(stack, Err(SliceStackBuilderError::InvalidPath(_))));
+
+        let boolean = builder.add_booleanshape_object(|obj| {
+            obj.base_path("")?;
+            Ok(())
+        });
+        assert!(matches!(boolean, Err(BooleanShapeError::InvalidPath(_))));
+
+        let components = builder.add_components_object(|obj| {
+            obj.add_component_advanced(ObjectId(1), |component| {
+                component.path("")?;
+                Ok(())
+            })?;
+            Ok(())
+        });
+        assert!(matches!(
+            components,
+            Err(ComponentsObjectError::InvalidPath(_))
+        ));
+    }
+    #[cfg(all(feature = "read", feature = "write"))]
+    #[test]
+    fn metadata_on_objects_and_items_roundtrips() {
+        use crate::model::query::{get_items_from_model, get_mesh_objects_from_model};
+
+        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+        let object_id = builder
+            .add_mesh_object(|obj| {
+                obj.add_metadata("Title", Some("Cube"))
+                    .add_metadata("Empty", None);
+                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+                    .add_triangle(&[0, 1, 2]);
+                Ok(())
+            })
+            .unwrap();
+        builder.add_build(None).unwrap();
+        builder
+            .add_build_item_advanced(object_id, |item| {
+                item.add_metadata("Batch", Some("42"));
+                Ok(())
+            })
+            .unwrap();
+        builder.add_build_item(object_id).unwrap();
+        let model = builder.build().unwrap();
+
+        let xml = instant_xml::to_string(&model).unwrap();
+        let group = xml.find("<metadatagroup").expect("object metadata group");
+        assert!(
+            group < xml.find("<mesh").unwrap(),
+            "metadatagroup must precede the shape"
+        );
+        assert!(
+            xml.contains(r#"<item objectid="1" />"#),
+            "item without metadata stays self-closing"
+        );
+
+        let read = instant_xml::from_str::<Model>(&xml).unwrap();
+        assert_eq!(read, model);
+
+        let object = get_mesh_objects_from_model(&read).next().unwrap();
+        let entries = object
+            .metadata_iter()
+            .map(|m| (m.name().to_owned(), m.value().map(str::to_owned)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            entries,
+            [
+                ("Title".to_owned(), Some("Cube".to_owned())),
+                ("Empty".to_owned(), None)
+            ]
+        );
+
+        let items = get_items_from_model(&read).collect::<Vec<_>>();
+        assert_eq!(items[0].metadata_count(), 1);
+        assert_eq!(items[0].metadata_iter().next().unwrap().value(), Some("42"));
+        assert_eq!(items[1].metadata_count(), 0);
     }
 }

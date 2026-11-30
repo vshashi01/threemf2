@@ -28,6 +28,8 @@ mod tests {
                 Vertex::new(0.0, 2.0, 0.0),
                 Vertex::new(0.0, 1.0, 1.0),
             ],
+            any_extensions: Default::default(),
+            vertex_any_extensions: Default::default(),
         };
 
         let triangles = Triangles {
@@ -40,6 +42,8 @@ mod tests {
                 p3: OptionalResourceIndex::none(),
                 pid: OptionalResourceId::none(),
             }],
+            any_extensions: Default::default(),
+            triangle_any_extensions: Default::default(),
         };
 
         let mesh = Mesh {
@@ -47,6 +51,7 @@ mod tests {
             vertices,
             trianglesets: None,
             beamlattice: None,
+            any_extensions: Default::default(),
         };
 
         let model = Model {
@@ -68,6 +73,8 @@ mod tests {
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
                     meshresolution: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 }],
                 basematerials: vec![],
                 slicestack: vec![],
@@ -79,6 +86,7 @@ mod tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
@@ -88,8 +96,11 @@ mod tests {
                     partnumber: None,
                     path: None,
                     uuid: None,
+                    ..Default::default()
                 }],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
 
         let mut builder = ThreemfPackageBuilder::new();
@@ -138,5 +149,100 @@ mod tests {
             assert_eq!(obj.name.as_deref(), Some("Mesh"));
             assert!(obj.get_mesh().is_some());
         }
+    }
+
+    #[test]
+    fn text_with_xml_special_characters_roundtrips() {
+        use threemf2::model::builder::ModelBuilder;
+
+        const TEXT: &str = r#"a & b < c > d "e" 'f'"#;
+
+        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+        builder.add_metadata(TEXT, Some(TEXT));
+        builder.add_base_materials(|materials| {
+            materials.add_base(TEXT, "#FF0000");
+        });
+        let object = builder
+            .add_mesh_object(|obj| {
+                obj.name(TEXT)
+                    .part_number(TEXT)
+                    // Not a UUID, so it is kept as free text.
+                    .uuid(TEXT)
+                    .thumbnail("/Metadata/a&b's.png")
+                    .unwrap();
+                obj.add_metadata(TEXT, Some(TEXT));
+                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+                    .add_triangle(&[0, 1, 2]);
+                obj.add_triangle_sets(|sets| {
+                    sets.add_set(TEXT, TEXT, &[0], &[]);
+                });
+                Ok(())
+            })
+            .unwrap();
+        builder.add_build(None).unwrap();
+        builder
+            .add_build_item_advanced(object, |item| {
+                item.partnumber(TEXT);
+                Ok(())
+            })
+            .unwrap();
+        let model = builder.build().unwrap();
+
+        // Every special character is written escaped.
+        let xml = instant_xml::to_string(&model).expect("write model");
+        assert!(!xml.contains(TEXT), "{xml}");
+        assert!(
+            xml.contains("a &amp; b &lt; c &gt; d &quot;e&quot; &apos;f&apos;"),
+            "{xml}"
+        );
+
+        let mut package_builder = ThreemfPackageBuilder::new();
+        package_builder.set_root_model(model.clone());
+        let package = package_builder.build().expect("package");
+        let mut buf = Cursor::new(Vec::new());
+        package.write(&mut buf).expect("write package");
+        buf.set_position(0);
+
+        let read = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        assert_eq!(read.root, model);
+    }
+
+    #[test]
+    fn listed_extensions_are_declared() {
+        use threemf2::model::builder::ModelBuilder;
+
+        // Base materials are core elements, but the builder lists the material extension as
+        // required, so its prefix must be declared.
+        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+        builder.add_base_materials(|materials| {
+            materials.add_base("Red", "#FF0000");
+        });
+        builder.add_build(None).unwrap();
+        let model = builder.build().unwrap();
+        assert!(
+            model
+                .requiredextensions
+                .get()
+                .contains(&threemf2::threemf_namespaces::ThreemfNamespace::Material)
+        );
+
+        let xml = instant_xml::to_string(&model).expect("write model");
+        assert!(xml.contains(r#"requiredextensions="m""#), "{xml}");
+        assert!(
+            xml.contains(
+                r#"xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02""#
+            ),
+            "{xml}"
+        );
+
+        let mut package_builder = ThreemfPackageBuilder::new();
+        package_builder.set_root_model(model.clone());
+        let package = package_builder.build().expect("package");
+        let mut buf = Cursor::new(Vec::new());
+        package.write(&mut buf).expect("write package");
+        buf.set_position(0);
+
+        let read = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        assert_eq!(read.root.requiredextensions, model.requiredextensions);
     }
 }

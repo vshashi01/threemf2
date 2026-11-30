@@ -62,6 +62,8 @@ fn create_cube_mesh() -> Mesh {
             Vertex::new(10.0, 10.0, 10.0), // 6
             Vertex::new(0.0, 10.0, 10.0),  // 7
         ],
+        any_extensions: Default::default(),
+        vertex_any_extensions: Default::default(),
     };
 
     let triangles = Triangles {
@@ -181,6 +183,8 @@ fn create_cube_mesh() -> Mesh {
                 pid: OptionalResourceId::none(),
             },
         ],
+        any_extensions: Default::default(),
+        triangle_any_extensions: Default::default(),
     };
 
     Mesh {
@@ -188,6 +192,7 @@ fn create_cube_mesh() -> Mesh {
         triangles,
         trianglesets: None,
         beamlattice: None,
+        any_extensions: Default::default(),
     }
 }
 
@@ -209,6 +214,8 @@ fn create_sphere_mesh() -> Mesh {
             Vertex::new(cx + r, cy + r, cz + r), // 6
             Vertex::new(cx - r, cy + r, cz + r), // 7
         ],
+        any_extensions: Default::default(),
+        vertex_any_extensions: Default::default(),
     };
 
     let triangles = Triangles {
@@ -323,6 +330,8 @@ fn create_sphere_mesh() -> Mesh {
                 pid: OptionalResourceId::none(),
             },
         ],
+        any_extensions: Default::default(),
+        triangle_any_extensions: Default::default(),
     };
 
     Mesh {
@@ -330,6 +339,7 @@ fn create_sphere_mesh() -> Mesh {
         triangles,
         trianglesets: None,
         beamlattice: None,
+        any_extensions: Default::default(),
     }
 }
 
@@ -341,8 +351,16 @@ fn create_cylinder_mesh() -> Mesh {
     let cy = 5.0_f64;
     let cz = 1.0_f64;
 
-    let mut vertices = Vertices { vertex: vec![] };
-    let mut triangles = Triangles { triangle: vec![] };
+    let mut vertices = Vertices {
+        vertex: vec![],
+        any_extensions: Default::default(),
+        vertex_any_extensions: Default::default(),
+    };
+    let mut triangles = Triangles {
+        triangle: vec![],
+        any_extensions: Default::default(),
+        triangle_any_extensions: Default::default(),
+    };
 
     // Top and bottom center vertices
     vertices.vertex.push(Vertex::new(cx, cy, cz)); // 0 - bottom center
@@ -413,6 +431,7 @@ fn create_cylinder_mesh() -> Mesh {
         triangles,
         trianglesets: None,
         beamlattice: None,
+        any_extensions: Default::default(),
     }
 }
 
@@ -431,7 +450,9 @@ fn validate_simple_boolean_difference() {
             objectid: 2u32,
             transform: None,
             path: None,
+            any_extensions: Default::default(),
         }],
+        any_extensions: Default::default(),
     };
 
     let write_package = build_package(Model {
@@ -454,6 +475,8 @@ fn validate_simple_boolean_difference() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
                 Object {
                     id: 2,
@@ -468,6 +491,8 @@ fn validate_simple_boolean_difference() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
                 Object {
                     id: 3,
@@ -482,6 +507,8 @@ fn validate_simple_boolean_difference() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
             ],
             basematerials: vec![],
@@ -494,6 +521,7 @@ fn validate_simple_boolean_difference() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            any_extensions: Default::default(),
         },
         build: Build {
             uuid: None,
@@ -503,8 +531,11 @@ fn validate_simple_boolean_difference() {
                 partnumber: None,
                 path: None,
                 uuid: None,
+                ..Default::default()
             }],
+            any_extensions: Default::default(),
         },
+        any_extensions: Default::default(),
     });
 
     let mut buf = Cursor::new(Vec::new());
@@ -535,7 +566,9 @@ fn validate_simple_boolean_intersection() {
             objectid: 2u32,
             transform: None,
             path: None,
+            any_extensions: Default::default(),
         }],
+        any_extensions: Default::default(),
     };
 
     let write_package = build_package(Model {
@@ -558,6 +591,8 @@ fn validate_simple_boolean_intersection() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
                 Object {
                     id: 2,
@@ -572,6 +607,8 @@ fn validate_simple_boolean_intersection() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
                 Object {
                     id: 3,
@@ -586,6 +623,8 @@ fn validate_simple_boolean_intersection() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
             ],
             basematerials: vec![],
@@ -598,6 +637,7 @@ fn validate_simple_boolean_intersection() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            any_extensions: Default::default(),
         },
         build: Build {
             uuid: None,
@@ -607,8 +647,11 @@ fn validate_simple_boolean_intersection() {
                 partnumber: None,
                 path: None,
                 uuid: None,
+                ..Default::default()
             }],
+            any_extensions: Default::default(),
         },
+        any_extensions: Default::default(),
     });
 
     let mut buf = Cursor::new(Vec::new());
@@ -640,6 +683,7 @@ fn validate_boolean_with_multiple_operands() {
                     0.1, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.1, 79.0, 206.0, 43.0,
                 ])),
                 path: None,
+                any_extensions: Default::default(),
             },
             Boolean {
                 objectid: 2u32,
@@ -647,6 +691,7 @@ fn validate_boolean_with_multiple_operands() {
                     0.1, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.1, 79.0, 129.0, 0.0,
                 ])),
                 path: None,
+                any_extensions: Default::default(),
             },
             Boolean {
                 objectid: 2u32,
@@ -654,8 +699,10 @@ fn validate_boolean_with_multiple_operands() {
                     0.0, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.1, 42.0, 129.0, 82.0,
                 ])),
                 path: None,
+                any_extensions: Default::default(),
             },
         ],
+        any_extensions: Default::default(),
     };
 
     let write_package = build_package(Model {
@@ -678,6 +725,8 @@ fn validate_boolean_with_multiple_operands() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
                 Object {
                     id: 2,
@@ -692,6 +741,8 @@ fn validate_boolean_with_multiple_operands() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
                 Object {
                     id: 3,
@@ -706,6 +757,8 @@ fn validate_boolean_with_multiple_operands() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
             ],
             basematerials: vec![],
@@ -718,6 +771,7 @@ fn validate_boolean_with_multiple_operands() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            any_extensions: Default::default(),
         },
         build: Build {
             uuid: None,
@@ -727,8 +781,11 @@ fn validate_boolean_with_multiple_operands() {
                 partnumber: None,
                 path: None,
                 uuid: None,
+                ..Default::default()
             }],
+            any_extensions: Default::default(),
         },
+        any_extensions: Default::default(),
     });
 
     let mut buf = Cursor::new(Vec::new());
@@ -762,7 +819,9 @@ fn validate_nested_boolean_shapes() {
                 0.87, 0.0, 0.0, 0.0, 0.87, 0.0, 0.0, 0.0, 0.87, -86.0, -2.0, -36.0,
             ])),
             path: None,
+            any_extensions: Default::default(),
         }],
+        any_extensions: Default::default(),
     };
 
     // Create second boolean shape using first as base: Intersected - Cylinder
@@ -775,7 +834,9 @@ fn validate_nested_boolean_shapes() {
             objectid: 4u32,
             transform: None,
             path: None,
+            any_extensions: Default::default(),
         }],
+        any_extensions: Default::default(),
     };
 
     let write_package = build_package(Model {
@@ -798,6 +859,8 @@ fn validate_nested_boolean_shapes() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
                 Object {
                     id: 2,
@@ -812,6 +875,8 @@ fn validate_nested_boolean_shapes() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
                 Object {
                     id: 3,
@@ -826,6 +891,8 @@ fn validate_nested_boolean_shapes() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
                 Object {
                     id: 4,
@@ -840,6 +907,8 @@ fn validate_nested_boolean_shapes() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
                 Object {
                     id: 5,
@@ -854,6 +923,8 @@ fn validate_nested_boolean_shapes() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
             ],
             basematerials: vec![],
@@ -866,6 +937,7 @@ fn validate_nested_boolean_shapes() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            any_extensions: Default::default(),
         },
         build: Build {
             uuid: None,
@@ -875,8 +947,11 @@ fn validate_nested_boolean_shapes() {
                 partnumber: None,
                 path: None,
                 uuid: None,
+                ..Default::default()
             }],
+            any_extensions: Default::default(),
         },
+        any_extensions: Default::default(),
     });
 
     let mut buf = Cursor::new(Vec::new());
@@ -906,7 +981,9 @@ fn validate_boolean_with_production_extension() {
             objectid: 2u32,
             transform: None,
             path: None,
+            any_extensions: Default::default(),
         }],
+        any_extensions: Default::default(),
     };
 
     let write_package = build_package(Model {
@@ -931,6 +1008,8 @@ fn validate_boolean_with_production_extension() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
                 Object {
                     id: 2,
@@ -947,6 +1026,8 @@ fn validate_boolean_with_production_extension() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
                 Object {
                     id: 3,
@@ -963,6 +1044,8 @@ fn validate_boolean_with_production_extension() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 },
             ],
             basematerials: vec![],
@@ -975,6 +1058,7 @@ fn validate_boolean_with_production_extension() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            any_extensions: Default::default(),
         },
         build: Build {
             uuid: Some(UuidResource::NotUuid(
@@ -988,8 +1072,11 @@ fn validate_boolean_with_production_extension() {
                 uuid: Some(UuidResource::NotUuid(
                     "55555555-5555-5555-5555-555555555555".into(),
                 )),
+                ..Default::default()
             }],
+            any_extensions: Default::default(),
         },
+        any_extensions: Default::default(),
     });
 
     let mut buf = Cursor::new(Vec::new());

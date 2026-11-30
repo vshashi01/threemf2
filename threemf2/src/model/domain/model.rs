@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 #[cfg(feature = "write")]
 use instant_xml::ToXml;
 
@@ -7,32 +5,36 @@ use instant_xml::ToXml;
 use instant_xml::FromXml;
 
 use crate::{
-    model::domain::{build::Build, metadata::Metadata, object::ObjectKind, resources::Resources},
-    threemf_namespaces::{
-        BEAM_LATTICE_NS, BOOLEAN_NS, CORE_NS, CORE_TRIANGLESET_NS, DISPLACEMENT_NS, MATERIAL_NS,
-        PROD_NS, SLICE_NS, ThreemfNamespace,
+    model::domain::{
+        any_extensions::AnyExtensions, build::Build, metadata::Metadata, object::ObjectKind,
+        resources::Resources,
     },
+    threemf_namespaces::ThreemfNamespace,
+};
+
+#[cfg(any(feature = "read", feature = "write"))]
+use crate::model::domain::xml_struct::xml_struct;
+#[cfg(any(feature = "read", feature = "write"))]
+use crate::threemf_namespaces::CORE_NS;
+#[cfg(feature = "write")]
+use crate::threemf_namespaces::{
+    BEAM_LATTICE_NS, BEAM_LATTICE_PREFIX, BOOLEAN_NS, BOOLEAN_PREFIX, CORE_TRIANGLESET_NS,
+    CORE_TRIANGLESET_PREFIX, DISPLACEMENT_NS, DISPLACEMENT_PREFIX, MATERIAL_NS, MATERIAL_PREFIX,
+    PROD_NS, PROD_PREFIX, SLICE_NS, SLICE_PREFIX,
 };
 
 /// Represents a 3MF model, the root element containing resources and build configuration.
 ///
 /// A model defines the 3D objects, materials, and build instructions for a 3MF package.
 /// It serves as the primary container for all 3MF data structures.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(any(feature="write", feature="read"), 
-xml(ns(CORE_NS, p = PROD_NS, t = CORE_TRIANGLESET_NS, b = BEAM_LATTICE_NS, bo = BOOLEAN_NS, s = SLICE_NS, m = MATERIAL_NS, d = DISPLACEMENT_NS), rename = "model"))]
 pub struct Model {
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     /// Measurement unit for the model.
     pub unit: Option<Unit>,
 
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     /// Required extension namespaces for this model.
     pub requiredextensions: ThreemfExtensions,
 
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     /// Recommended extension namespaces for this model.
     pub recommendedextensions: ThreemfExtensions,
 
@@ -44,6 +46,68 @@ pub struct Model {
 
     /// Build configuration specifying which objects to print.
     pub build: Build,
+
+    /// Foreign attributes and trailing child elements of the model (`xs:anyAttribute` /
+    /// `xs:any`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write"))]
+xml_struct! {
+    Model {
+        tag: "model",
+        ns: CORE_NS,
+        prefixes: [
+            (BEAM_LATTICE_PREFIX, BEAM_LATTICE_NS),
+            (BOOLEAN_PREFIX, BOOLEAN_NS),
+            (DISPLACEMENT_PREFIX, DISPLACEMENT_NS),
+            (MATERIAL_PREFIX, MATERIAL_NS),
+            (PROD_PREFIX, PROD_NS),
+            (SLICE_PREFIX, SLICE_NS),
+            (CORE_TRIANGLESET_PREFIX, CORE_TRIANGLESET_NS),
+        ],
+        force_prefix: false,
+        attributes: {
+            unit: Option<Unit> => ("", "unit"),
+            requiredextensions: ThreemfExtensions => ("", "requiredextensions"),
+            recommendedextensions: ThreemfExtensions => ("", "recommendedextensions"),
+        },
+        elements: {
+            metadata: Vec<Metadata> => (CORE_NS, "metadata"),
+            resources: Resources => (CORE_NS, "resources"),
+            build: Build => (CORE_NS, "build"),
+        },
+        any: any_extensions: AnyExtensions,
+        document_namespaces: Model::used_namespaces,
+        start_hook: declare_unknown_namespaces,
+    }
+}
+
+/// Declares the namespaces of unknown extensions listed in `requiredextensions` and
+/// `recommendedextensions`, which the static namespace context of [`Model`] cannot know.
+#[cfg(feature = "write")]
+fn declare_unknown_namespaces<W: std::fmt::Write + ?Sized>(
+    model: &Model,
+    serializer: &mut instant_xml::Serializer<W>,
+) -> Result<Vec<(String, String)>, instant_xml::Error> {
+    let mut declared: Vec<(String, String)> = Vec::new();
+    let extensions = model
+        .requiredextensions
+        .get()
+        .iter()
+        .chain(model.recommendedextensions.get());
+    for extension in extensions {
+        if let ThreemfNamespace::Unknown { prefix, uri } = extension
+            && !uri.is_empty()
+            && !declared.iter().any(|(p, _)| p == &**prefix)
+        {
+            serializer.write_attr(&format!("xmlns:{prefix}"), "", &**uri)?;
+            declared.push((prefix.to_string(), uri.to_string()));
+        }
+    }
+    Ok(declared)
 }
 
 /// Model measurement unit, default is millimeter
@@ -260,11 +324,34 @@ impl Model {
             used.push(ThreemfNamespace::Displacement);
         }
 
-        for ns in self.used_unknown_namespaces() {
-            used.push(ns);
+        // A prefix listed in `requiredextensions` or `recommendedextensions` must be declared.
+        for ns in self.listed_extensions() {
+            if !used.contains(ns) {
+                used.push(ns.clone());
+            }
+        }
+
+        #[cfg(feature = "any")]
+        for ns in self.used_extension_namespaces() {
+            if !used.contains(&ns) {
+                used.push(ns);
+            }
         }
 
         used
+    }
+
+    /// Returns the 3MF namespaces known to this library that are used by the foreign content
+    /// (`xs:any` / `xs:anyAttribute`) anywhere in the model, including nested foreign elements and
+    /// foreign object shapes.
+    ///
+    /// Foreign content in another namespace declares that namespace itself when written, so only
+    /// these namespaces have to be declared on `<model>`.
+    #[cfg(feature = "any")]
+    fn used_extension_namespaces(&self) -> Vec<ThreemfNamespace> {
+        let mut collector = foreign_namespaces::Collector::default();
+        collector.model(self);
+        collector.into_namespaces()
     }
 
     fn uses_prod_ns(&self) -> bool {
@@ -399,26 +486,260 @@ impl Model {
             })
     }
 
-    fn used_unknown_namespaces(&self) -> HashSet<ThreemfNamespace> {
-        let mut unknown_set = HashSet::new();
-
+    fn listed_extensions(&self) -> impl Iterator<Item = &ThreemfNamespace> {
         self.requiredextensions
             .0
             .iter()
-            .filter(|ns| matches!(ns, ThreemfNamespace::Unknown { prefix: _, uri: _ }))
-            .for_each(|ns| {
-                unknown_set.insert(ns.clone());
-            });
+            .chain(self.recommendedextensions.0.iter())
+    }
+}
 
-        self.recommendedextensions
-            .0
-            .iter()
-            .filter(|ns| matches!(ns, ThreemfNamespace::Unknown { prefix: _, uri: _ }))
-            .for_each(|ns| {
-                unknown_set.insert(ns.clone());
-            });
+/// Walk over all foreign content of a model, collecting the namespaces it uses.
+#[cfg(feature = "any")]
+mod foreign_namespaces {
+    use std::collections::HashSet;
 
-        unknown_set
+    use crate::{
+        model::domain::{
+            any::{AnyAttributes, AnyElement},
+            any_extensions::{AnySlot, ItemTable},
+            beamlattice::BeamLattice,
+            build::Build,
+            component::Components,
+            displacement::DisplacementMesh,
+            mesh::Mesh,
+            metadata::{Metadata, MetadataGroup},
+            object::{Object, ObjectKind},
+            resources::Resources,
+            slice::SliceStack,
+            triangle_set::TriangleSets,
+        },
+        threemf_namespaces::ThreemfNamespace,
+    };
+
+    use super::Model;
+
+    /// Namespace URIs seen in foreign content, borrowed from the model.
+    #[derive(Default)]
+    pub(super) struct Collector<'a> {
+        uris: HashSet<&'a str>,
+    }
+
+    impl<'a> Collector<'a> {
+        /// The collected namespaces that are 3MF namespaces known to this library.
+        pub(super) fn into_namespaces(self) -> Vec<ThreemfNamespace> {
+            let mut namespaces: Vec<_> = self
+                .uris
+                .into_iter()
+                .filter_map(|uri| ThreemfNamespace::try_from_uri(uri, None))
+                .collect();
+            // Deterministic order for callers that compare lists.
+            namespaces.sort_by(|a, b| a.uri().cmp(b.uri()));
+            namespaces
+        }
+
+        fn attributes(&mut self, attributes: &'a AnyAttributes) {
+            self.uris.extend(
+                attributes
+                    .iter()
+                    .map(|a| a.ns())
+                    .filter(|ns| !ns.is_empty()),
+            );
+        }
+
+        fn element(&mut self, element: &'a AnyElement) {
+            if !element.ns().is_empty() {
+                self.uris.insert(element.ns());
+            }
+            self.uris.extend(
+                element
+                    .attributes()
+                    .iter()
+                    .map(|a| a.ns())
+                    .filter(|ns| !ns.is_empty()),
+            );
+            for child in element.child_elements() {
+                self.element(child);
+            }
+        }
+
+        fn elements(&mut self, elements: &'a [AnyElement]) {
+            for element in elements {
+                self.element(element);
+            }
+        }
+
+        fn slot(&mut self, slot: &'a impl AnySlot) {
+            self.attributes(slot.slot_attributes());
+            self.elements(slot.slot_elements());
+        }
+
+        fn table(&mut self, table: &'a impl ItemTable) {
+            for (_, attributes, elements) in table.entry_parts() {
+                self.attributes(attributes);
+                self.elements(elements);
+            }
+        }
+
+        pub(super) fn model(&mut self, model: &'a Model) {
+            self.slot(&model.any_extensions);
+            self.metadata(&model.metadata);
+            self.resources(&model.resources);
+            self.build(&model.build);
+        }
+
+        fn metadata(&mut self, metadata: &'a [Metadata]) {
+            for entry in metadata {
+                self.slot(&entry.any_extensions);
+            }
+        }
+
+        fn metadata_group(&mut self, group: &'a Option<MetadataGroup>) {
+            if let Some(group) = group {
+                self.slot(&group.any_extensions);
+                self.metadata(&group.metadata);
+            }
+        }
+
+        fn resources(&mut self, resources: &'a Resources) {
+            self.slot(&resources.any_extensions);
+            for object in &resources.object {
+                self.object(object);
+            }
+            for group in &resources.basematerials {
+                self.slot(&group.any_extensions);
+                for base in &group.base {
+                    self.slot(&base.any_extensions);
+                }
+            }
+            for stack in &resources.slicestack {
+                self.slice_stack(stack);
+            }
+            for group in &resources.colorgroup {
+                self.slot(&group.any_extensions);
+            }
+            for group in &resources.texture2dgroup {
+                self.slot(&group.any_extensions);
+                self.table(&group.tex2coord_any_extensions);
+            }
+            for group in &resources.compositematerials {
+                self.slot(&group.any_extensions);
+            }
+            for group in &resources.multiproperties {
+                self.slot(&group.any_extensions);
+                self.table(&group.multi_any_extensions);
+            }
+            for texture in &resources.texture2d {
+                self.slot(&texture.any_extensions);
+            }
+            for texture in &resources.displacement2d {
+                self.slot(&texture.any_extensions);
+            }
+            for group in &resources.normvectorgroup {
+                self.slot(&group.any_extensions);
+                self.table(&group.normvector_any_extensions);
+            }
+            for group in &resources.disp2dgroup {
+                self.slot(&group.any_extensions);
+                self.table(&group.disp2dcoord_any_extensions);
+            }
+        }
+
+        fn object(&mut self, object: &'a Object) {
+            self.slot(&object.any_extensions);
+            self.metadata_group(&object.metadatagroup);
+            match &object.kind {
+                Some(ObjectKind::Mesh(mesh)) => self.mesh(mesh),
+                Some(ObjectKind::Components(components)) => self.components(components),
+                Some(ObjectKind::BooleanShape(shape)) => {
+                    self.slot(&shape.any_extensions);
+                    for boolean in &shape.booleans {
+                        self.slot(&boolean.any_extensions);
+                    }
+                }
+                Some(ObjectKind::DisplacementMesh(mesh)) => self.displacement_mesh(mesh),
+                Some(ObjectKind::Any(element)) => self.element(element),
+                None => {}
+            }
+        }
+
+        fn mesh(&mut self, mesh: &'a Mesh) {
+            self.slot(&mesh.any_extensions);
+            self.slot(&mesh.vertices.any_extensions);
+            self.table(&mesh.vertices.vertex_any_extensions);
+            self.slot(&mesh.triangles.any_extensions);
+            self.table(&mesh.triangles.triangle_any_extensions);
+            self.triangle_sets(&mesh.trianglesets);
+            self.beam_lattice(&mesh.beamlattice);
+        }
+
+        fn displacement_mesh(&mut self, mesh: &'a DisplacementMesh) {
+            self.slot(&mesh.any_extensions);
+            self.slot(&mesh.vertices.any_extensions);
+            self.slot(&mesh.triangles.any_extensions);
+            self.triangle_sets(&mesh.trianglesets);
+            self.beam_lattice(&mesh.beamlattice);
+        }
+
+        fn components(&mut self, components: &'a Components) {
+            self.slot(&components.any_extensions);
+            for component in &components.component {
+                self.slot(&component.any_extensions);
+            }
+        }
+
+        fn triangle_sets(&mut self, sets: &'a Option<TriangleSets>) {
+            let Some(sets) = sets else { return };
+            self.slot(&sets.any_extensions);
+            for set in &sets.trianglesets {
+                self.slot(&set.any_extensions);
+                self.table(&set.triangle_ref_any_extensions);
+                self.table(&set.triangle_refrange_any_extensions);
+            }
+        }
+
+        fn beam_lattice(&mut self, lattice: &'a Option<BeamLattice>) {
+            let Some(lattice) = lattice else { return };
+            self.slot(&lattice.any_extensions);
+            self.slot(&lattice.beams.any_extensions);
+            self.table(&lattice.beams.beam_any_extensions);
+            if let Some(balls) = &lattice.balls {
+                self.slot(&balls.any_extensions);
+                self.table(&balls.ball_any_extensions);
+            }
+            if let Some(beamsets) = &lattice.beamsets {
+                self.slot(&beamsets.any_extensions);
+                for set in &beamsets.beamset {
+                    self.slot(&set.any_extensions);
+                    self.table(&set.refs_any_extensions);
+                    self.table(&set.ballref_any_extensions);
+                }
+            }
+        }
+
+        fn slice_stack(&mut self, stack: &'a SliceStack) {
+            self.slot(&stack.any_extensions);
+            for slice_ref in &stack.sliceref {
+                self.slot(&slice_ref.any_extensions);
+            }
+            for slice in &stack.slice {
+                self.slot(&slice.any_extensions);
+                if let Some(vertices) = &slice.vertices {
+                    self.table(&vertices.vertex_any_extensions);
+                }
+                for polygon in &slice.polygon {
+                    self.table(&polygon.segment_any_extensions);
+                }
+            }
+        }
+
+        fn build(&mut self, build: &'a Build) {
+            self.slot(&build.any_extensions);
+            for item in &build.item {
+                self.slot(&item.any_extensions);
+                self.metadata_group(&item.metadatagroup);
+            }
+        }
     }
 }
 
@@ -451,35 +772,17 @@ mod write_tests {
                 triangle_set,
             },
         },
-        threemf_namespaces::{
-            BEAM_LATTICE_NS, BEAM_LATTICE_PREFIX, BOOLEAN_NS, BOOLEAN_PREFIX, CORE_NS,
-            CORE_TRIANGLESET_NS, CORE_TRIANGLESET_PREFIX, DISPLACEMENT_NS, DISPLACEMENT_PREFIX,
-            MATERIAL_NS, MATERIAL_PREFIX, PROD_NS, PROD_PREFIX, SLICE_NS, SLICE_PREFIX,
-            ThreemfNamespace,
-        },
+        threemf_namespaces::{CORE_NS, MATERIAL_NS, MATERIAL_PREFIX, ThreemfNamespace},
     };
 
     use super::{Model, Unit};
 
     #[test]
     pub fn toxml_simple_model_test() {
+        // Only the namespaces the model uses are declared.
         let xml_string = format!(
-            r#"<model xmlns="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" unit="millimeter"><metadata name="Trial Metadata" /><resources><object id="346" type="model" name="test part"></object></resources><build><item objectid="346" /></build></model>"#,
+            r#"<model xmlns="{}" unit="millimeter"><metadata name="Trial Metadata" /><resources><object id="346" type="model" name="test part"></object></resources><build><item objectid="346" /></build></model>"#,
             CORE_NS,
-            BEAM_LATTICE_PREFIX,
-            BEAM_LATTICE_NS,
-            BOOLEAN_PREFIX,
-            BOOLEAN_NS,
-            DISPLACEMENT_PREFIX,
-            DISPLACEMENT_NS,
-            MATERIAL_PREFIX,
-            MATERIAL_NS,
-            PROD_PREFIX,
-            PROD_NS,
-            SLICE_PREFIX,
-            SLICE_NS,
-            CORE_TRIANGLESET_PREFIX,
-            CORE_TRIANGLESET_NS
         );
         let model = Model {
             unit: Some(Unit::Millimeter),
@@ -489,6 +792,7 @@ mod write_tests {
                 name: "Trial Metadata".into(),
                 preserve: None,
                 value: None,
+                any_extensions: Default::default(),
             }],
             resources: Resources {
                 basematerials: vec![],
@@ -506,6 +810,8 @@ mod write_tests {
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
                     meshresolution: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 }],
                 colorgroup: Vec::new(),
                 texture2dgroup: Vec::new(),
@@ -515,6 +821,7 @@ mod write_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
@@ -524,8 +831,11 @@ mod write_tests {
                     partnumber: None,
                     path: None,
                     uuid: None,
+                    ..Default::default()
                 }],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
         let model_string = to_string(&model).unwrap();
 
@@ -573,14 +883,25 @@ mod write_tests {
                     pindex: OptionalResourceIndex::none(),
                     uuid: None,
                     kind: Some(ObjectKind::Mesh(Mesh {
-                        vertices: Vertices { vertex: vec![] },
-                        triangles: Triangles { triangle: vec![] },
+                        vertices: Vertices {
+                            vertex: vec![],
+                            any_extensions: Default::default(),
+                            vertex_any_extensions: Default::default(),
+                        },
+                        triangles: Triangles {
+                            triangle: vec![],
+                            any_extensions: Default::default(),
+                            triangle_any_extensions: Default::default(),
+                        },
                         trianglesets: None,
                         beamlattice: None,
+                        any_extensions: Default::default(),
                     })),
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
                     meshresolution: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 }],
                 basematerials: vec![],
                 slicestack: vec![],
@@ -592,6 +913,7 @@ mod write_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
@@ -601,8 +923,11 @@ mod write_tests {
                     partnumber: None,
                     path: None,
                     uuid: None,
+                    ..Default::default()
                 }],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
 
         let namespaces = model.used_namespaces();
@@ -629,14 +954,25 @@ mod write_tests {
                     pindex: OptionalResourceIndex::none(),
                     uuid: Some(UuidResource::from("test-uuid")),
                     kind: Some(ObjectKind::Mesh(Mesh {
-                        vertices: Vertices { vertex: vec![] },
-                        triangles: Triangles { triangle: vec![] },
+                        vertices: Vertices {
+                            vertex: vec![],
+                            any_extensions: Default::default(),
+                            vertex_any_extensions: Default::default(),
+                        },
+                        triangles: Triangles {
+                            triangle: vec![],
+                            any_extensions: Default::default(),
+                            triangle_any_extensions: Default::default(),
+                        },
                         trianglesets: None,
                         beamlattice: None,
+                        any_extensions: Default::default(),
                     })),
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
                     meshresolution: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 }],
                 colorgroup: Vec::new(),
                 texture2dgroup: Vec::new(),
@@ -646,6 +982,7 @@ mod write_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
@@ -655,8 +992,11 @@ mod write_tests {
                     partnumber: None,
                     path: None,
                     uuid: None,
+                    ..Default::default()
                 }],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
 
         let namespaces = model.used_namespaces();
@@ -686,8 +1026,16 @@ mod write_tests {
                     pindex: OptionalResourceIndex::none(),
                     uuid: None,
                     kind: Some(ObjectKind::Mesh(Mesh {
-                        vertices: Vertices { vertex: vec![] },
-                        triangles: Triangles { triangle: vec![] },
+                        vertices: Vertices {
+                            vertex: vec![],
+                            any_extensions: Default::default(),
+                            vertex_any_extensions: Default::default(),
+                        },
+                        triangles: Triangles {
+                            triangle: vec![],
+                            any_extensions: Default::default(),
+                            triangle_any_extensions: Default::default(),
+                        },
                         trianglesets: None,
                         beamlattice: Some(beamlattice::BeamLattice {
                             minlength: 0.1,
@@ -700,14 +1048,22 @@ mod write_tests {
                             pid: OptionalResourceId::none(),
                             pindex: OptionalResourceIndex::none(),
                             cap: None,
-                            beams: beamlattice::Beams { beam: vec![] },
+                            beams: beamlattice::Beams {
+                                beam: vec![],
+                                any_extensions: Default::default(),
+                                beam_any_extensions: Default::default(),
+                            },
                             balls: None,
                             beamsets: None,
+                            any_extensions: Default::default(),
                         }),
+                        any_extensions: Default::default(),
                     })),
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
                     meshresolution: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 }],
                 colorgroup: Vec::new(),
                 texture2dgroup: Vec::new(),
@@ -717,6 +1073,7 @@ mod write_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
@@ -726,8 +1083,11 @@ mod write_tests {
                     partnumber: None,
                     path: None,
                     uuid: None,
+                    ..Default::default()
                 }],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
 
         let namespaces = model.used_namespaces();
@@ -757,8 +1117,16 @@ mod write_tests {
                     pindex: OptionalResourceIndex::none(),
                     uuid: None,
                     kind: Some(ObjectKind::Mesh(Mesh {
-                        vertices: Vertices { vertex: vec![] },
-                        triangles: Triangles { triangle: vec![] },
+                        vertices: Vertices {
+                            vertex: vec![],
+                            any_extensions: Default::default(),
+                            vertex_any_extensions: Default::default(),
+                        },
+                        triangles: Triangles {
+                            triangle: vec![],
+                            any_extensions: Default::default(),
+                            triangle_any_extensions: Default::default(),
+                        },
                         trianglesets: None,
                         beamlattice: Some(beamlattice::BeamLattice {
                             minlength: 0.1,
@@ -771,14 +1139,26 @@ mod write_tests {
                             pid: OptionalResourceId::none(),
                             pindex: OptionalResourceIndex::none(),
                             cap: None,
-                            beams: beamlattice::Beams { beam: vec![] },
-                            balls: Some(beamlattice::Balls { ball: vec![] }),
+                            beams: beamlattice::Beams {
+                                beam: vec![],
+                                any_extensions: Default::default(),
+                                beam_any_extensions: Default::default(),
+                            },
+                            balls: Some(beamlattice::Balls {
+                                ball: vec![],
+                                any_extensions: Default::default(),
+                                ball_any_extensions: Default::default(),
+                            }),
                             beamsets: None,
+                            any_extensions: Default::default(),
                         }),
+                        any_extensions: Default::default(),
                     })),
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
                     meshresolution: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 }],
                 colorgroup: Vec::new(),
                 texture2dgroup: Vec::new(),
@@ -788,6 +1168,7 @@ mod write_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
@@ -797,8 +1178,11 @@ mod write_tests {
                     partnumber: None,
                     path: None,
                     uuid: None,
+                    ..Default::default()
                 }],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
 
         let namespaces = model.used_namespaces();
@@ -832,16 +1216,28 @@ mod write_tests {
                     pindex: OptionalResourceIndex::none(),
                     uuid: None,
                     kind: Some(ObjectKind::Mesh(Mesh {
-                        vertices: Vertices { vertex: vec![] },
-                        triangles: Triangles { triangle: vec![] },
+                        vertices: Vertices {
+                            vertex: vec![],
+                            any_extensions: Default::default(),
+                            vertex_any_extensions: Default::default(),
+                        },
+                        triangles: Triangles {
+                            triangle: vec![],
+                            any_extensions: Default::default(),
+                            triangle_any_extensions: Default::default(),
+                        },
                         trianglesets: Some(triangle_set::TriangleSets {
                             trianglesets: vec![],
+                            any_extensions: Default::default(),
                         }),
                         beamlattice: None,
+                        any_extensions: Default::default(),
                     })),
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
                     meshresolution: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 }],
                 colorgroup: Vec::new(),
                 texture2dgroup: Vec::new(),
@@ -851,6 +1247,7 @@ mod write_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
@@ -860,8 +1257,11 @@ mod write_tests {
                     partnumber: None,
                     path: None,
                     uuid: None,
+                    ..Default::default()
                 }],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
 
         let namespaces = model.used_namespaces();
@@ -894,10 +1294,13 @@ mod write_tests {
                         transform: None,
                         path: None,
                         booleans: vec![],
+                        any_extensions: Default::default(),
                     })),
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
                     meshresolution: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 }],
                 basematerials: vec![],
                 slicestack: vec![],
@@ -909,6 +1312,7 @@ mod write_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
@@ -918,8 +1322,11 @@ mod write_tests {
                     partnumber: None,
                     path: None,
                     uuid: None,
+                    ..Default::default()
                 }],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
 
         let namespaces = model.used_namespaces();
@@ -945,7 +1352,10 @@ mod write_tests {
                     sliceref: vec![],
                     slice: vec![slice::Slice {
                         ztop: 1.0.into(),
-                        vertices: Some(slice::Vertices { vertex: vec![] }),
+                        vertices: Some(slice::Vertices {
+                            vertex: vec![],
+                            vertex_any_extensions: Default::default(),
+                        }),
                         polygon: vec![slice::Polygon {
                             startv: 0,
                             segment: vec![slice::Segment {
@@ -954,8 +1364,11 @@ mod write_tests {
                                 p2: OptionalResourceIndex::none(),
                                 pid: OptionalResourceId::none(),
                             }],
+                            segment_any_extensions: Default::default(),
                         }],
+                        any_extensions: Default::default(),
                     }],
+                    any_extensions: Default::default(),
                 }],
                 colorgroup: Vec::new(),
                 texture2dgroup: Vec::new(),
@@ -965,11 +1378,14 @@ mod write_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
                 item: vec![],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
 
         let namespaces = model.used_namespaces();
@@ -1000,10 +1416,19 @@ mod write_tests {
                         pindex: OptionalResourceIndex::none(),
                         uuid: Some(UuidResource::from("test-uuid")),
                         kind: Some(ObjectKind::Mesh(Mesh {
-                            vertices: Vertices { vertex: vec![] },
-                            triangles: Triangles { triangle: vec![] },
+                            vertices: Vertices {
+                                vertex: vec![],
+                                any_extensions: Default::default(),
+                                vertex_any_extensions: Default::default(),
+                            },
+                            triangles: Triangles {
+                                triangle: vec![],
+                                any_extensions: Default::default(),
+                                triangle_any_extensions: Default::default(),
+                            },
                             trianglesets: Some(triangle_set::TriangleSets {
                                 trianglesets: vec![],
+                                any_extensions: Default::default(),
                             }),
                             beamlattice: Some(beamlattice::BeamLattice {
                                 minlength: 0.1,
@@ -1016,14 +1441,22 @@ mod write_tests {
                                 pid: OptionalResourceId::none(),
                                 pindex: OptionalResourceIndex::none(),
                                 cap: None,
-                                beams: beamlattice::Beams { beam: vec![] },
+                                beams: beamlattice::Beams {
+                                    beam: vec![],
+                                    any_extensions: Default::default(),
+                                    beam_any_extensions: Default::default(),
+                                },
                                 balls: None,
                                 beamsets: None,
+                                any_extensions: Default::default(),
                             }),
+                            any_extensions: Default::default(),
                         })),
                         slicestackid: OptionalResourceId::new(236),
                         slicepath: Some(PathResource::try_from("/2D/stack_model.model").unwrap()),
                         meshresolution: Some(slice::MeshResolution::LowRes),
+                        any_extensions: Default::default(),
+                        metadatagroup: Default::default(),
                     },
                     Object {
                         id: 2,
@@ -1043,7 +1476,10 @@ mod write_tests {
                             transform: None,
                             path: None,
                             booleans: vec![],
+                            any_extensions: Default::default(),
                         })),
+                        any_extensions: Default::default(),
+                        metadatagroup: Default::default(),
                     },
                 ],
                 colorgroup: Vec::new(),
@@ -1054,6 +1490,7 @@ mod write_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
@@ -1063,8 +1500,11 @@ mod write_tests {
                     partnumber: None,
                     path: None,
                     uuid: None,
+                    ..Default::default()
                 }],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
 
         let namespaces = model.used_namespaces();
@@ -1098,6 +1538,7 @@ mod write_tests {
                     color: vec![ColorElement {
                         color: Color::from_hex("#FF0000").unwrap(),
                     }],
+                    any_extensions: Default::default(),
                 }],
                 texture2dgroup: vec![Texture2DGroup {
                     id: 2,
@@ -1106,6 +1547,8 @@ mod write_tests {
                         u: 0.0.into(),
                         v: 0.0.into(),
                     }],
+                    any_extensions: Default::default(),
+                    tex2coord_any_extensions: Default::default(),
                 }],
                 compositematerials: vec![CompositeMaterials {
                     id: 3,
@@ -1114,6 +1557,7 @@ mod write_tests {
                     composite: vec![Composite {
                         values: vec![Double::new(1.0), Double::new(0.0)],
                     }],
+                    any_extensions: Default::default(),
                 }],
                 multiproperties: vec![MultiProperties {
                     id: 4,
@@ -1122,6 +1566,8 @@ mod write_tests {
                     multi: vec![Multi {
                         pindices: ResourceIndexCollection::from(vec![0, 0]),
                     }],
+                    any_extensions: Default::default(),
+                    multi_any_extensions: Default::default(),
                 }],
                 texture2d: vec![Texture2D {
                     id: 5,
@@ -1130,15 +1576,19 @@ mod write_tests {
                     tilestyleu: Some(TileStyle::Wrap),
                     tilestylev: Some(TileStyle::Mirror),
                     filter: Some(Filter::Linear),
+                    any_extensions: Default::default(),
                 }],
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
                 item: vec![],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
 
         let namespaces = model.used_namespaces();
@@ -1171,14 +1621,18 @@ mod write_tests {
                     tilestyleu: None,
                     tilestylev: None,
                     filter: None,
+                    any_extensions: Default::default(),
                 }],
                 normvectorgroup: vec![],
                 disp2dgroup: vec![],
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
                 item: vec![],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
 
         let namespaces = model.used_namespaces();
@@ -1190,25 +1644,12 @@ mod write_tests {
 
     #[test]
     pub fn toxml_model_with_material_resources_test() {
-        // Note: The serializer always includes all namespace declarations
-        // The actual order is: core, b, bo, d, m, p, s, t (alphabetical by prefix)
+        // Only the namespaces the model uses are declared: core and material.
         let xml_string = format!(
-            r##"<model xmlns="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" unit="millimeter"><resources><{}:colorgroup id="1"><{}:color color="#FF0000FF" /></{}:colorgroup><{}:texture2d id="2" path="/3D/texture.png" contenttype="image/png" /></resources><build></build></model>"##,
+            r##"<model xmlns="{}" xmlns:{}="{}" unit="millimeter"><resources><{}:colorgroup id="1"><{}:color color="#FF0000FF" /></{}:colorgroup><{}:texture2d id="2" path="/3D/texture.png" contenttype="image/png" /></resources><build></build></model>"##,
             CORE_NS,
-            BEAM_LATTICE_PREFIX,
-            BEAM_LATTICE_NS,
-            BOOLEAN_PREFIX,
-            BOOLEAN_NS,
-            DISPLACEMENT_PREFIX,
-            DISPLACEMENT_NS,
             MATERIAL_PREFIX,
             MATERIAL_NS,
-            PROD_PREFIX,
-            PROD_NS,
-            SLICE_PREFIX,
-            SLICE_NS,
-            CORE_TRIANGLESET_PREFIX,
-            CORE_TRIANGLESET_NS,
             MATERIAL_PREFIX,
             MATERIAL_PREFIX,
             MATERIAL_PREFIX,
@@ -1228,6 +1669,7 @@ mod write_tests {
                     color: vec![ColorElement {
                         color: Color::from_hex("#FF0000").unwrap(),
                     }],
+                    any_extensions: Default::default(),
                 }],
                 texture2dgroup: Vec::new(),
                 compositematerials: Vec::new(),
@@ -1239,15 +1681,19 @@ mod write_tests {
                     tilestyleu: None,
                     tilestylev: None,
                     filter: None,
+                    any_extensions: Default::default(),
                 }],
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
                 item: vec![],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
         let model_string = to_string(&model).unwrap();
 
@@ -1297,6 +1743,7 @@ mod memory_optimized_read_tests {
                     name: "Trial Metadata".into(),
                     preserve: None,
                     value: None,
+                    any_extensions: Default::default(),
                 }],
                 resources: Resources {
                     basematerials: vec![],
@@ -1314,6 +1761,8 @@ mod memory_optimized_read_tests {
                         slicepath: None,
                         meshresolution: None,
                         kind: None,
+                        any_extensions: Default::default(),
+                        metadatagroup: Default::default(),
                     }],
                     colorgroup: Vec::new(),
                     texture2dgroup: Vec::new(),
@@ -1323,6 +1772,7 @@ mod memory_optimized_read_tests {
                     displacement2d: Vec::new(),
                     normvectorgroup: Vec::new(),
                     disp2dgroup: Vec::new(),
+                    any_extensions: Default::default(),
                 },
                 build: Build {
                     uuid: None,
@@ -1332,8 +1782,11 @@ mod memory_optimized_read_tests {
                         partnumber: None,
                         path: None,
                         uuid: None,
+                        ..Default::default()
                     }],
+                    any_extensions: Default::default(),
                 },
+                any_extensions: Default::default(),
             }
         );
     }
@@ -1365,6 +1818,7 @@ mod memory_optimized_read_tests {
                     name: "Trial Metadata".into(),
                     preserve: None,
                     value: None,
+                    any_extensions: Default::default(),
                 }],
                 resources: Resources {
                     basematerials: vec![],
@@ -1386,11 +1840,15 @@ mod memory_optimized_read_tests {
                                     PathResource::try_from("//somePath//Component").unwrap()
                                 ),
                                 uuid: Some(UuidResource::from("someComponentUUID")),
-                            }]
+                                any_extensions: Default::default(),
+                            }],
+                            any_extensions: Default::default(),
                         })),
                         slicestackid: OptionalResourceId::none(),
                         slicepath: None,
                         meshresolution: None,
+                        any_extensions: Default::default(),
+                        metadatagroup: Default::default(),
                     }],
                     colorgroup: Vec::new(),
                     texture2dgroup: Vec::new(),
@@ -1400,6 +1858,7 @@ mod memory_optimized_read_tests {
                     displacement2d: Vec::new(),
                     normvectorgroup: Vec::new(),
                     disp2dgroup: Vec::new(),
+                    any_extensions: Default::default(),
                 },
                 build: Build {
                     uuid: Some(UuidResource::from("someBuildUUID")),
@@ -1409,10 +1868,25 @@ mod memory_optimized_read_tests {
                         partnumber: None,
                         path: None,
                         uuid: Some(UuidResource::from("someItemUUID")),
+                        ..Default::default()
                     }],
+                    any_extensions: Default::default(),
                 },
+                any_extensions: xml_lang_extensions(),
             }
         );
+    }
+
+    /// `xml:lang` is foreign (`##other`) content of `<model>`: kept with the `any` feature.
+    fn xml_lang_extensions() -> crate::model::domain::any_extensions::AnyExtensions {
+        #[allow(unused_mut)]
+        let mut extensions = crate::model::domain::any_extensions::AnyExtensions::default();
+        #[cfg(feature = "any")]
+        extensions
+            .attributes_mut()
+            .set(crate::model::domain::any::XML_NS, "lang", "en-us")
+            .unwrap();
+        extensions
     }
 
     #[derive(FromXml, Debug, PartialEq, Eq)]
@@ -1473,6 +1947,7 @@ mod memory_optimized_read_tests {
                         color: vec![ColorElement {
                             color: Color::from_hex("#FF0000").unwrap()
                         }],
+                        any_extensions: Default::default(),
                     }],
                     texture2dgroup: Vec::new(),
                     compositematerials: Vec::new(),
@@ -1484,15 +1959,19 @@ mod memory_optimized_read_tests {
                         tilestyleu: None,
                         tilestylev: None,
                         filter: None,
+                        any_extensions: Default::default(),
                     }],
                     displacement2d: Vec::new(),
                     normvectorgroup: Vec::new(),
                     disp2dgroup: Vec::new(),
+                    any_extensions: Default::default(),
                 },
                 build: Build {
                     uuid: None,
                     item: vec![],
+                    any_extensions: Default::default(),
                 },
+                any_extensions: Default::default(),
             }
         );
     }

@@ -54,6 +54,8 @@ fn validate_simple_beamlattice() {
             Vertex::new(0.5, 1.0, 0.0),
             Vertex::new(0.5, 0.5, 1.0),
         ],
+        any_extensions: Default::default(),
+        vertex_any_extensions: Default::default(),
     };
 
     let triangles = Triangles {
@@ -95,6 +97,8 @@ fn validate_simple_beamlattice() {
                 pid: OptionalResourceId::none(),
             },
         ],
+        any_extensions: Default::default(),
+        triangle_any_extensions: Default::default(),
     };
 
     let beamlattice = BeamLattice {
@@ -137,6 +141,8 @@ fn validate_simple_beamlattice() {
                     pid: OptionalResourceId::none(),
                 },
             ],
+            any_extensions: Default::default(),
+            beam_any_extensions: Default::default(),
         },
         balls: None,
         ballmode: None,
@@ -147,6 +153,7 @@ fn validate_simple_beamlattice() {
         representationmesh: OptionalResourceId::none(),
         pid: OptionalResourceId::none(),
         pindex: OptionalResourceIndex::none(),
+        any_extensions: Default::default(),
     };
 
     let mesh = Mesh {
@@ -154,6 +161,7 @@ fn validate_simple_beamlattice() {
         vertices,
         trianglesets: None,
         beamlattice: Some(beamlattice),
+        any_extensions: Default::default(),
     };
 
     let model = Model {
@@ -175,6 +183,8 @@ fn validate_simple_beamlattice() {
                 meshresolution: None,
                 slicestackid: OptionalResourceId::none(),
                 slicepath: None,
+                any_extensions: Default::default(),
+                metadatagroup: Default::default(),
             }],
             basematerials: vec![],
             slicestack: vec![],
@@ -186,6 +196,7 @@ fn validate_simple_beamlattice() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            any_extensions: Default::default(),
         },
         build: Build {
             uuid: None,
@@ -195,8 +206,11 @@ fn validate_simple_beamlattice() {
                 partnumber: None,
                 path: None,
                 uuid: None,
+                ..Default::default()
             }],
+            any_extensions: Default::default(),
         },
+        any_extensions: Default::default(),
     };
 
     let mut builder = ThreemfPackageBuilder::new();
@@ -223,6 +237,8 @@ fn validate_beamlattice_with_balls() {
             Vertex::new(0.5, 1.0, 0.0),
             Vertex::new(0.5, 0.5, 1.0),
         ],
+        any_extensions: Default::default(),
+        vertex_any_extensions: Default::default(),
     };
 
     let triangles = Triangles {
@@ -238,6 +254,8 @@ fn validate_beamlattice_with_balls() {
             };
             4
         ],
+        any_extensions: Default::default(),
+        triangle_any_extensions: Default::default(),
     };
 
     let beamlattice = BeamLattice {
@@ -269,6 +287,8 @@ fn validate_beamlattice_with_balls() {
                     pid: OptionalResourceId::none(),
                 },
             ],
+            any_extensions: Default::default(),
+            beam_any_extensions: Default::default(),
         },
         ballmode: Some(BallMode::Mixed),
         ballradius: Some(1.0),
@@ -287,6 +307,8 @@ fn validate_beamlattice_with_balls() {
                     pid: OptionalResourceId::none(),
                 },
             ],
+            any_extensions: Default::default(),
+            ball_any_extensions: Default::default(),
         }),
         beamsets: None,
         clippingmode: None,
@@ -294,6 +316,7 @@ fn validate_beamlattice_with_balls() {
         representationmesh: OptionalResourceId::none(),
         pid: OptionalResourceId::none(),
         pindex: OptionalResourceIndex::none(),
+        any_extensions: Default::default(),
     };
 
     let mesh = Mesh {
@@ -301,6 +324,7 @@ fn validate_beamlattice_with_balls() {
         vertices,
         trianglesets: None,
         beamlattice: Some(beamlattice),
+        any_extensions: Default::default(),
     };
 
     let model = Model {
@@ -325,6 +349,8 @@ fn validate_beamlattice_with_balls() {
                 meshresolution: None,
                 slicestackid: OptionalResourceId::none(),
                 slicepath: None,
+                any_extensions: Default::default(),
+                metadatagroup: Default::default(),
             }],
             basematerials: vec![],
             slicestack: vec![],
@@ -336,6 +362,7 @@ fn validate_beamlattice_with_balls() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            any_extensions: Default::default(),
         },
         build: Build {
             uuid: None,
@@ -345,8 +372,11 @@ fn validate_beamlattice_with_balls() {
                 partnumber: None,
                 path: None,
                 uuid: None,
+                ..Default::default()
             }],
+            any_extensions: Default::default(),
         },
+        any_extensions: Default::default(),
     };
 
     let mut builder = ThreemfPackageBuilder::new();
