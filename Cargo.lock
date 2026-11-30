@@ -466,9 +466,9 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fastxml"
-version = "0.11.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fbba62209096429b32662fb66ed1595e726b3ee398d2abd16af80be3d3cde6a"
+checksum = "88351705a2e1f8371923945c845522a0a9b9cfd3bd01224cfde5f9c70c36b373"
 dependencies = [
  "compact_str 0.8.2",
  "dashmap",
@@ -1512,7 +1512,7 @@ version = "0.1.0"
 dependencies = [
  "fastxml",
  "threemf2",
- "zip 8.6.0",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -1939,7 +1939,6 @@ dependencies = [
  "indexmap",
  "memchr",
  "typed-path 0.12.3",
- "zopfli",
 ]
 
 [[package]]
