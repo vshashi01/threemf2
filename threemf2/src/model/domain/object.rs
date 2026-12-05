@@ -841,6 +841,23 @@ mod any_shape_tests {
     }
 
     #[test]
+    fn fromxml_foreign_element_before_mesh_is_kept_test() {
+        let xml = format!(
+            r#"<object xmlns="{CORE_NS}" xmlns:acme="{ACME_NS}" id="1"><acme:extra/><mesh><vertices></vertices><triangles></triangles></mesh></object>"#
+        );
+        let object = from_str::<Object>(&xml).unwrap();
+
+        assert!(matches!(object.kind, Some(ObjectKind::Mesh(_))));
+        let elements = object.any_extensions.elements();
+        assert_eq!(elements.len(), 1);
+        assert!(elements[0].is(ACME_NS, "extra"));
+
+        // Written back after the mesh, and read back the same.
+        let written = to_string(&object).unwrap();
+        assert_eq!(from_str::<Object>(&written).unwrap(), object);
+    }
+
+    #[test]
     fn toxml_foreign_shape_test() {
         let object = object(Some(ObjectKind::Any(shape())));
         let xml = to_string(&object).unwrap();

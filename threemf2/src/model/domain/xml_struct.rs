@@ -166,12 +166,6 @@ macro_rules! xml_struct {
                             if $crate::model::domain::any::is_foreign_for(id.ns, $ns) {
                                 let element =
                                     $crate::model::domain::any::read::read_element(&mut nested, id)?;
-                                $(
-                                    if $shape.get_mut().is_none() {
-                                        *$shape.get_mut() = Some($variant(element));
-                                        continue;
-                                    }
-                                )?
                                 if let Some(elements) =
                                     $crate::model::domain::any_extensions::AnySlot::slot_elements_mut(
                                         &mut $any,
@@ -187,6 +181,22 @@ macro_rules! xml_struct {
                         _ => {}
                     }
                 }
+
+                $(
+                    // With no known shape, the first foreign element is the shape. Deciding this
+                    // after all children are read keeps a foreign element that precedes a known
+                    // shape from being overwritten by it.
+                    #[cfg(feature = "any")]
+                    if $shape.get_mut().is_none()
+                        && let Some(elements) =
+                            $crate::model::domain::any_extensions::AnySlot::slot_elements_mut(
+                                &mut $any,
+                            )
+                        && !elements.is_empty()
+                    {
+                        *$shape.get_mut() = Some($variant(elements.remove(0)));
+                    }
+                )?
 
                 *into = Some(Self {
                     $($afield: $afield.try_done(stringify!($afield))?,)*
