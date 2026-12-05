@@ -753,3 +753,124 @@ mod from_string_tests {
         assert_eq!(ObjectType::from("unknown".to_string()), ObjectType::Model);
     }
 }
+
+#[cfg(all(feature = "read", feature = "write", feature = "any"))]
+#[cfg(test)]
+mod any_shape_tests {
+    use instant_xml::{from_str, to_string};
+    use pretty_assertions::assert_eq;
+
+    use crate::{
+        model::domain::any::AnyElement,
+        model::{OptionalResourceId, OptionalResourceIndex},
+        threemf_namespaces::{BOOLEAN_NS, CORE_NS, PROD_NS, SLICE_NS},
+    };
+
+    use super::{Object, ObjectKind};
+
+    const ACME_NS: &str = "urn:acme";
+
+    fn object(kind: Option<ObjectKind>) -> Object {
+        Object {
+            id: 1,
+            objecttype: None,
+            thumbnail: None,
+            partnumber: None,
+            name: None,
+            pid: OptionalResourceId::none(),
+            pindex: OptionalResourceIndex::none(),
+            uuid: None,
+            slicestackid: OptionalResourceId::none(),
+            slicepath: None,
+            meshresolution: None,
+            kind,
+            any_extensions: Default::default(),
+            metadatagroup: None,
+        }
+    }
+
+    fn shape() -> AnyElement {
+        AnyElement::new(ACME_NS, "shape")
+            .unwrap()
+            .with_prefix_hint("acme")
+            .with_attribute("", "kind", "sphere")
+            .unwrap()
+    }
+
+    #[test]
+    fn fromxml_foreign_shape_becomes_kind_test() {
+        let xml = format!(
+            r#"<object xmlns="{CORE_NS}" xmlns:acme="{ACME_NS}" id="1"><acme:shape kind="sphere"/></object>"#
+        );
+        let object = from_str::<Object>(&xml).unwrap();
+
+        match &object.kind {
+            Some(ObjectKind::Any(shape)) => {
+                assert!(shape.is(ACME_NS, "shape"));
+                assert_eq!(shape.attribute("", "kind"), Some("sphere"));
+            }
+            other => panic!("expected a foreign shape, got {other:?}"),
+        }
+        assert!(object.any_extensions.is_empty());
+    }
+
+    #[test]
+    fn fromxml_only_first_foreign_element_is_shape_test() {
+        let xml = format!(
+            r#"<object xmlns="{CORE_NS}" xmlns:acme="{ACME_NS}" id="1"><acme:shape kind="sphere"/><acme:extra/></object>"#
+        );
+        let object = from_str::<Object>(&xml).unwrap();
+
+        assert!(matches!(&object.kind, Some(ObjectKind::Any(shape)) if shape.is(ACME_NS, "shape")));
+        let elements = object.any_extensions.elements();
+        assert_eq!(elements.len(), 1);
+        assert!(elements[0].is(ACME_NS, "extra"));
+    }
+
+    #[test]
+    fn fromxml_foreign_element_after_mesh_is_not_shape_test() {
+        let xml = format!(
+            r#"<object xmlns="{CORE_NS}" xmlns:acme="{ACME_NS}" id="1"><mesh><vertices></vertices><triangles></triangles></mesh><acme:extra/></object>"#
+        );
+        let object = from_str::<Object>(&xml).unwrap();
+
+        assert!(matches!(object.kind, Some(ObjectKind::Mesh(_))));
+        let elements = object.any_extensions.elements();
+        assert_eq!(elements.len(), 1);
+        assert!(elements[0].is(ACME_NS, "extra"));
+    }
+
+    #[test]
+    fn toxml_foreign_shape_test() {
+        let object = object(Some(ObjectKind::Any(shape())));
+        let xml = to_string(&object).unwrap();
+
+        assert_eq!(
+            xml,
+            format!(
+                r#"<object xmlns="{CORE_NS}" xmlns:bo="{BOOLEAN_NS}" xmlns:p="{PROD_NS}" xmlns:s="{SLICE_NS}" id="1"><acme:shape xmlns:acme="{ACME_NS}" kind="sphere" /></object>"#
+            )
+        );
+        assert_eq!(from_str::<Object>(&xml).unwrap(), object);
+    }
+}
+
+#[cfg(all(feature = "read", not(feature = "any")))]
+#[cfg(test)]
+mod without_any_tests {
+    use instant_xml::from_str;
+
+    use crate::threemf_namespaces::CORE_NS;
+
+    use super::Object;
+
+    #[test]
+    fn fromxml_foreign_shape_is_ignored_test() {
+        let xml = format!(
+            r#"<object xmlns="{CORE_NS}" xmlns:acme="urn:acme" id="1"><acme:shape kind="sphere"/></object>"#
+        );
+        let object = from_str::<Object>(&xml).unwrap();
+
+        assert!(object.kind.is_none());
+    }
+}
