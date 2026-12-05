@@ -21,7 +21,7 @@
 //! ```
 //!
 //! - `attributes`: `field: Type => (namespace, name)`; use `""` for attributes without namespace.
-//! - `elements`: child element fields, written in the listed order.
+//! - `elements` (optional): child element fields, written in the listed order.
 //! - `items` (optional): list entry fields as `field: Type => table`, where `Type` implements
 //!   [`XmlItem`](crate::model::domain::xml_item::XmlItem) and `table` is the
 //!   `ItemAttributeExtensions` field holding the foreign attributes of the entries. Written after
@@ -57,7 +57,7 @@ macro_rules! xml_struct {
             prefixes: $prefixes:expr,
             force_prefix: $force:literal,
             attributes: { $($afield:ident: $aty:ty => ($ans:expr, $aname:literal)),* $(,)? },
-            elements: { $($efield:ident: $ety:ty => ($ens:expr, $ename:literal)),* $(,)? },
+            $(elements: { $($efield:ident: $ety:ty => ($ens:expr, $ename:literal)),* $(,)? },)?
             $(items: { $($ifield:ident: $ity:ty => $itable:ident),* $(,)? },)?
             any: $any:ident: $anyty:ty,
             $(shape: $shape:ident => $variant:path,)?
@@ -86,7 +86,7 @@ macro_rules! xml_struct {
                 }
 
                 $(let mut $afield = <$aty as FromXml<'xml>>::Accumulator::default();)*
-                $(let mut $efield = <$ety as FromXml<'xml>>::Accumulator::default();)*
+                $($(let mut $efield = <$ety as FromXml<'xml>>::Accumulator::default();)*)?
                 $($(
                     let mut $ifield: ::std::vec::Vec<$ity> = ::std::vec::Vec::new();
                     let mut $itable = ::std::default::Default::default();
@@ -146,7 +146,7 @@ macro_rules! xml_struct {
                                     continue;
                                 }
                             )*)?
-                            $(
+                            $($(
                                 if <$ety as FromXml<'xml>>::matches(
                                     id,
                                     Some(::instant_xml::Id { ns: $ens, name: $ename }),
@@ -159,7 +159,7 @@ macro_rules! xml_struct {
                                     )?;
                                     continue;
                                 }
-                            )*
+                            )*)?
                             let mut nested = deserializer.nested(element);
 
                             #[cfg(feature = "any")]
@@ -190,7 +190,7 @@ macro_rules! xml_struct {
 
                 *into = Some(Self {
                     $($afield: $afield.try_done(stringify!($afield))?,)*
-                    $($efield: $efield.try_done(stringify!($efield))?,)*
+                    $($($efield: $efield.try_done(stringify!($efield))?,)*)?
                     $($($ifield, $itable,)*)?
                     $any,
                 });
@@ -270,21 +270,21 @@ macro_rules! xml_struct {
                 // With `self_closing: true`, absent optional children (`None`) do not count.
                 let self_closing = $crate::model::domain::xml_struct::xml_struct!(@self_closing $($self_closing)?);
                 let has_elements = match self_closing {
-                    true => false $(|| ToXml::present(&self.$efield))* $($(|| !self.$ifield.is_empty())*)?,
-                    false => <[&str]>::len(&[$(stringify!($efield),)* $($(stringify!($ifield),)*)?]) > 0,
+                    true => false $($(|| ToXml::present(&self.$efield))*)? $($(|| !self.$ifield.is_empty())*)?,
+                    false => <[&str]>::len(&[$($(stringify!($efield),)*)? $($(stringify!($ifield),)*)?]) > 0,
                 };
                 if !has_elements && !has_foreign_elements {
                     return serializer.end_empty();
                 }
 
                 serializer.end_start()?;
-                $(
+                $($(
                     ToXml::serialize(
                         &self.$efield,
                         Some(::instant_xml::Id { ns: $ens, name: $ename }),
                         serializer,
                     )?;
-                )*
+                )*)?
                 $($(
                     #[cfg(feature = "any")]
                     $crate::model::domain::xml_item::write_items(

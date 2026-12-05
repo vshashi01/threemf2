@@ -230,8 +230,6 @@ xml_struct! {
             id: ResourceId => ("", "id"),
             texid: ResourceId => ("", "texid"),
         },
-        elements: {
-        },
         items: {
             tex2coord: Tex2Coord => tex2coord_any_extensions,
         },
@@ -465,8 +463,6 @@ xml_struct! {
             pids: ResourceIdCollection => ("", "pids"),
             blendmethods: Option<StrResource> => ("", "blendmethods"),
         },
-        elements: {
-        },
         items: {
             multi: Multi => multi_any_extensions,
         },
@@ -637,8 +633,6 @@ xml_struct! {
             tilestyleu: Option<TileStyle> => ("", "tilestyleu"),
             tilestylev: Option<TileStyle> => ("", "tilestylev"),
             filter: Option<Filter> => ("", "filter"),
-        },
-        elements: {
         },
         any: any_extensions: AnyAttributeExtensions,
     }

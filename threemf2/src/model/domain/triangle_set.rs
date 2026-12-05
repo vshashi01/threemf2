@@ -85,7 +85,6 @@ xml_struct! {
             name: StrResource => ("", "name"),
             identifier: StrResource => ("", "identifier"),
         },
-        elements: {},
         items: {
             triangle_ref: TriangleRef => triangle_ref_any_extensions,
             triangle_refrange: TriangleRefRange => triangle_refrange_any_extensions,

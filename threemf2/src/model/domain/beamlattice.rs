@@ -219,8 +219,6 @@ xml_struct! {
         force_prefix: false,
         attributes: {
         },
-        elements: {
-        },
         items: {
             beam: Beam => beam_any_extensions,
         },
@@ -318,8 +316,6 @@ xml_struct! {
         prefixes: [],
         force_prefix: true,
         attributes: {
-        },
-        elements: {
         },
         items: {
             ball: Ball => ball_any_extensions,
@@ -438,8 +434,6 @@ xml_struct! {
         attributes: {
             name: Option<StrResource> => ("", "name"),
             identifier: Option<StrResource> => ("", "identifier"),
-        },
-        elements: {
         },
         items: {
             refs: BeamRef => refs_any_extensions,

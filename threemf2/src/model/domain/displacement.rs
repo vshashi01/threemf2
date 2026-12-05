@@ -64,8 +64,6 @@ xml_struct! {
             tilestylev: Option<TileStyle> => ("", "tilestylev"),
             filter: Option<Filter> => ("", "filter"),
         },
-        elements: {
-        },
         any: any_extensions: AnyAttributeExtensions,
     }
 }
@@ -273,8 +271,6 @@ xml_struct! {
             nid: ResourceId => ("", "nid"),
             height: Double => ("", "height"),
             offset: Option<Double> => ("", "offset"),
-        },
-        elements: {
         },
         items: {
             disp2dcoord: Disp2DCoord => disp2dcoord_any_extensions,
