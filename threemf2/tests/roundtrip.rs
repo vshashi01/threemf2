@@ -245,4 +245,37 @@ mod tests {
         let read = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
         assert_eq!(read.root.requiredextensions, model.requiredextensions);
     }
+
+    #[test]
+    fn beam_lattice_balls_prefix_is_declared_on_model() {
+        use threemf2::model::builder::{BallMode, ModelBuilder};
+
+        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+        let id = builder
+            .add_mesh_object(|obj| {
+                obj.add_vertices(&[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]]);
+                obj.add_beam_lattice(|bl| {
+                    bl.minlength(0.001)
+                        .radius(1.0)
+                        .ballmode(BallMode::Mixed)
+                        .ballradius(0.5);
+                    bl.add_beam(0, 1).add_ball(0);
+                });
+                Ok(())
+            })
+            .unwrap();
+        builder.add_build(None).unwrap();
+        builder.add_build_item(id).unwrap();
+        let model = builder.build().unwrap();
+
+        let xml = instant_xml::to_string(&model).expect("write model");
+        let b2 =
+            r#"xmlns:b2="http://schemas.microsoft.com/3dmanufacturing/beamlattice/balls/2020/07""#;
+        let model_start = &xml[..xml.find('>').unwrap()];
+        assert!(model_start.contains(b2), "{xml}");
+        assert_eq!(xml.matches("xmlns:b2=").count(), 1, "{xml}");
+
+        let read: Model = instant_xml::from_str(&xml).expect("read model");
+        assert_eq!(read, model);
+    }
 }

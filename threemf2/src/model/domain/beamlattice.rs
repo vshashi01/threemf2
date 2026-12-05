@@ -11,6 +11,8 @@ use crate::{
 };
 
 #[cfg(feature = "write")]
+use crate::threemf_namespaces::BEAM_LATTICE_BALLS_PREFIX;
+#[cfg(feature = "write")]
 use instant_xml::ToXml;
 
 #[cfg(feature = "read")]
@@ -73,7 +75,7 @@ xml_struct! {
     BeamLattice {
         tag: "beamlattice",
         ns: BEAM_LATTICE_NS,
-        prefixes: [("b2", BEAM_LATTICE_BALLS_NS)],
+        prefixes: [(BEAM_LATTICE_BALLS_PREFIX, BEAM_LATTICE_BALLS_NS)],
         force_prefix: false,
         attributes: {
             minlength: f64 => ("", "minlength"),

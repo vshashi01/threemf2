@@ -556,24 +556,15 @@ pub(crate) mod write {
         AnyAttribute, AnyAttributes, AnyElement, AnyNode, XML_NS, is_foreign_for,
         is_foreign_namespace, is_ncname,
     };
-    use crate::threemf_namespaces::{
-        BEAM_LATTICE_BALLS_PREFIX, BEAM_LATTICE_PREFIX, BOOLEAN_PREFIX, CORE_TRIANGLESET_PREFIX,
-        DISPLACEMENT_PREFIX, MATERIAL_PREFIX, PROD_PREFIX, SLICE_PREFIX,
-    };
+    use crate::threemf_namespaces::KNOWN_EXTENSIONS;
 
-    /// Prefixes used by threemf2 for the extensions it models; never assigned to foreign namespaces.
-    const RESERVED_PREFIXES: &[&str] = &[
-        "xml",
-        "xmlns",
-        PROD_PREFIX,
-        CORE_TRIANGLESET_PREFIX,
-        BEAM_LATTICE_PREFIX,
-        BEAM_LATTICE_BALLS_PREFIX,
-        BOOLEAN_PREFIX,
-        SLICE_PREFIX,
-        MATERIAL_PREFIX,
-        DISPLACEMENT_PREFIX,
-    ];
+    /// Whether `prefix` is reserved by XML or by threemf2 for the extensions it models; never
+    /// assigned to foreign namespaces.
+    fn is_reserved_prefix(prefix: &str) -> bool {
+        prefix == "xml"
+            || prefix == "xmlns"
+            || KNOWN_EXTENSIONS.iter().any(|n| n.prefix() == Some(prefix))
+    }
 
     thread_local! {
         static DOCUMENT_PREFIXES: std::cell::RefCell<Vec<(String, String)>> =
@@ -658,7 +649,7 @@ pub(crate) mod write {
             }
 
             let taken = |p: &str| {
-                RESERVED_PREFIXES.contains(&p)
+                is_reserved_prefix(p)
                     || self.prefixes.iter().any(|(q, _)| q == p)
                     || DocumentPrefixes::is_declared(p)
             };

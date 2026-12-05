@@ -17,11 +17,7 @@ use crate::model::domain::xml_struct::xml_struct;
 #[cfg(any(feature = "read", feature = "write"))]
 use crate::threemf_namespaces::CORE_NS;
 #[cfg(feature = "write")]
-use crate::threemf_namespaces::{
-    BEAM_LATTICE_NS, BEAM_LATTICE_PREFIX, BOOLEAN_NS, BOOLEAN_PREFIX, CORE_TRIANGLESET_NS,
-    CORE_TRIANGLESET_PREFIX, DISPLACEMENT_NS, DISPLACEMENT_PREFIX, MATERIAL_NS, MATERIAL_PREFIX,
-    PROD_NS, PROD_PREFIX, SLICE_NS, SLICE_PREFIX,
-};
+use crate::threemf_namespaces::known_extension_prefixes;
 
 /// Represents a 3MF model, the root element containing resources and build configuration.
 ///
@@ -59,15 +55,7 @@ xml_struct! {
     Model {
         tag: "model",
         ns: CORE_NS,
-        prefixes: [
-            (BEAM_LATTICE_PREFIX, BEAM_LATTICE_NS),
-            (BOOLEAN_PREFIX, BOOLEAN_NS),
-            (DISPLACEMENT_PREFIX, DISPLACEMENT_NS),
-            (MATERIAL_PREFIX, MATERIAL_NS),
-            (PROD_PREFIX, PROD_NS),
-            (SLICE_PREFIX, SLICE_NS),
-            (CORE_TRIANGLESET_PREFIX, CORE_TRIANGLESET_NS),
-        ],
+        prefixes: known_extension_prefixes(),
         force_prefix: false,
         attributes: {
             unit: Option<Unit> => ("", "unit"),

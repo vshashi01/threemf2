@@ -30,8 +30,8 @@
 //! - `shape: field => Variant` (optional): an `Option<Enum>` element field whose foreign
 //!   alternative (`Variant(AnyElement)`) takes the first foreign element when no other value was
 //!   read, as for the shape of a 3MF object.
-//! - `prefixes`: the `(prefix, namespace)` pairs declared on the start tag unless already in
-//!   scope. Inside a document (see `document_namespaces`) only the namespaces the document uses
+//! - `prefixes`: an array of the `(prefix, namespace)` pairs declared on the start tag unless
+//!   already in scope. Inside a document (see `document_namespaces`) only the namespaces the document uses
 //!   are declared; written on its own, a type declares all of them.
 //! - `document_namespaces: path` (optional): marks the type as the root of a document. Called
 //!   with `&self` before the start tag is written; returns the namespaces the whole document
@@ -54,7 +54,7 @@ macro_rules! xml_struct {
         $ty:ident {
             tag: $tag:literal,
             ns: $ns:expr,
-            prefixes: [$(($pfx:expr, $pns:expr)),* $(,)?],
+            prefixes: $prefixes:expr,
             force_prefix: $force:literal,
             attributes: { $($afield:ident: $aty:ty => ($ans:expr, $aname:literal)),* $(,)? },
             elements: { $($efield:ident: $ety:ty => ($ens:expr, $ename:literal)),* $(,)? },
@@ -211,24 +211,13 @@ macro_rules! xml_struct {
                 #[allow(unused_imports)]
                 use ::instant_xml::ToXml;
 
-                let mut context = ::instant_xml::ser::Context::<
-                    { <[&str]>::len(&[$(stringify!($pfx)),*]) },
-                >::default();
-                context.default_ns = $ns;
-                context.force_prefix = $force;
-                context.prefixes = [$(::instant_xml::ser::Prefix { prefix: $pfx, ns: $pns }),*];
                 $(
                     #[allow(unused_variables)]
                     let _document_namespaces =
                         $crate::model::domain::xml_struct::DocumentNamespaces::enter(&$doc(self));
                 )?
-                // Inside a document, only the namespaces it uses are declared. Blank entries are
-                // skipped by the serializer.
-                for prefix in context.prefixes.iter_mut() {
-                    if $crate::model::domain::xml_struct::DocumentNamespaces::is_unused(prefix.ns) {
-                        *prefix = ::instant_xml::ser::Prefix::default();
-                    }
-                }
+                let context =
+                    $crate::model::domain::xml_struct::prefix_context($ns, $force, $prefixes);
                 let element = serializer.write_start($tag, $ns, Some(context))?;
 
                 #[allow(unused_variables)]
@@ -324,6 +313,27 @@ macro_rules! xml_struct {
 }
 
 pub(crate) use xml_struct;
+
+/// Builds the start tag context of an element with default namespace `ns` that declares
+/// `prefixes`.
+///
+/// Inside a document, the namespaces the document does not use are left out. Blank entries are
+/// skipped by the serializer.
+#[cfg(feature = "write")]
+pub(crate) fn prefix_context<const N: usize>(
+    ns: &'static str,
+    force_prefix: bool,
+    prefixes: [(&'static str, &'static str); N],
+) -> instant_xml::ser::Context<N> {
+    let mut context = instant_xml::ser::Context::<N>::default();
+    context.default_ns = ns;
+    context.force_prefix = force_prefix;
+    context.prefixes = prefixes.map(|(prefix, ns)| match DocumentNamespaces::is_unused(ns) {
+        true => instant_xml::ser::Prefix::default(),
+        false => instant_xml::ser::Prefix { prefix, ns },
+    });
+    context
+}
 
 #[cfg(feature = "write")]
 thread_local! {

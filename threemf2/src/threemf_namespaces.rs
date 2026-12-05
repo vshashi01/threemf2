@@ -60,6 +60,27 @@ pub const DISPLACEMENT_NS: &str = "http://schemas.3mf.io/3dmanufacturing/displac
 /// Displacement extension XML prefix.
 pub const DISPLACEMENT_PREFIX: &str = "d";
 
+/// The extensions modeled by this library. Their prefixes are declared on `<model>` and are
+/// never assigned to foreign namespaces.
+pub(crate) static KNOWN_EXTENSIONS: [ThreemfNamespace; 8] = [
+    ThreemfNamespace::BeamLattice,
+    ThreemfNamespace::BeamLatticeBalls,
+    ThreemfNamespace::Boolean,
+    ThreemfNamespace::Displacement,
+    ThreemfNamespace::Material,
+    ThreemfNamespace::Prod,
+    ThreemfNamespace::Slice,
+    ThreemfNamespace::CoreTriangleSet,
+];
+
+/// `(prefix, namespace)` pairs of [`KNOWN_EXTENSIONS`].
+#[cfg(feature = "write")]
+pub(crate) fn known_extension_prefixes() -> [(&'static str, &'static str); 8] {
+    KNOWN_EXTENSIONS
+        .each_ref()
+        .map(|n| (n.prefix().unwrap_or_default(), n.uri()))
+}
+
 /// Enum representing the different 3MF specifications supported by this library
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ThreemfNamespace {
@@ -136,17 +157,12 @@ impl ThreemfNamespace {
 
     /// Attempts to create a ThreemfNamespace from a URI.
     pub fn try_from_uri(uri: &str, assigned_prefix: Option<&str>) -> Option<Self> {
-        match uri {
-            CORE_NS => Some(Self::Core),
-            CORE_TRIANGLESET_NS => Some(Self::CoreTriangleSet),
-            PROD_NS => Some(Self::Prod),
-            BEAM_LATTICE_NS => Some(Self::BeamLattice),
-            BEAM_LATTICE_BALLS_NS => Some(Self::BeamLatticeBalls),
-            SLICE_NS => Some(Self::Slice),
-            BOOLEAN_NS => Some(Self::Boolean),
-            MATERIAL_NS => Some(Self::Material),
-            DISPLACEMENT_NS => Some(Self::Displacement),
-            _ => assigned_prefix.map(|prefix| Self::Unknown {
+        if uri == CORE_NS {
+            return Some(Self::Core);
+        }
+        match KNOWN_EXTENSIONS.iter().find(|n| n.uri() == uri) {
+            Some(known) => Some(known.clone()),
+            None => assigned_prefix.map(|prefix| Self::Unknown {
                 prefix: prefix.into(),
                 uri: uri.into(),
             }),
@@ -155,26 +171,12 @@ impl ThreemfNamespace {
 
     /// Attempts to create a ThreemfNamespace from a prefix.
     pub fn try_from_prefix(prefix: &str, specified_uri: Option<&str>) -> Option<Self> {
-        match prefix {
-            //CORE_NS => Some(Self::Core),
-            CORE_TRIANGLESET_PREFIX => Some(Self::CoreTriangleSet),
-            PROD_PREFIX => Some(Self::Prod),
-            BEAM_LATTICE_PREFIX => Some(Self::BeamLattice),
-            BEAM_LATTICE_BALLS_PREFIX => Some(Self::BeamLatticeBalls),
-            SLICE_PREFIX => Some(Self::Slice),
-            BOOLEAN_PREFIX => Some(Self::Boolean),
-            MATERIAL_PREFIX => Some(Self::Material),
-            DISPLACEMENT_PREFIX => Some(Self::Displacement),
-            _ => match specified_uri {
-                Some(uri) => Some(Self::Unknown {
-                    prefix: prefix.into(),
-                    uri: uri.into(),
-                }),
-                None => Some(Self::Unknown {
-                    prefix: prefix.into(),
-                    uri: "".into(),
-                }),
-            },
+        match KNOWN_EXTENSIONS.iter().find(|n| n.prefix() == Some(prefix)) {
+            Some(known) => Some(known.clone()),
+            None => Some(Self::Unknown {
+                prefix: prefix.into(),
+                uri: specified_uri.unwrap_or_default().into(),
+            }),
         }
     }
 
