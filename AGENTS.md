@@ -17,13 +17,17 @@
 
 - **Imports**: Group external crates, internal modules, and then std; use feature-gated imports (`#[cfg(feature = "...")]`)
 - **Features**: Feature flags gate reading, writing and package I/O; gate code with `#[cfg(feature = "...")]`
-- **3MF Extensions**: Current and future 3MF extensions are not gated as features - they are always available
+- **3MF Extensions**: Current and future 3MF extensions are not gated as features - they are always available. When adding an extension:
+  - In [threemf_namespaces.rs](threemf2/src/threemf_namespaces.rs), add its `_NS` and `_PREFIX` constants and a `ThreemfNamespace` variant with arms in `uri()` and `prefix()`
+  - Add the variant to `KNOWN_EXTENSIONS`, so that `<model>` declares its prefix, the namespace lookups find it, and the prefix is never assigned to foreign content
+  - Add a `uses_<ext>_ns` check to `Model::used_namespaces` in [model.rs](threemf2/src/model/domain/model.rs), so that the prefix is declared only when the document uses the extension
+  - Give each new type a foreign content slot wherever the schema allows `xs:any` / `xs:anyAttribute` (see Foreign content below)
 - **Derive macros**: Feature-gate serialization derives (`#[cfg_attr(feature = "write", derive(ToXml))]`, etc.)
 - **XML macros**: Types with foreign content slots implement their XML with the crate's macros instead of derives:
   - `xml_struct!` ([xml_struct.rs](threemf2/src/model/domain/xml_struct.rs)) for elements with attributes and child elements
   - `xml_list!` ([xml_item.rs](threemf2/src/model/domain/xml_item.rs)) for numerous list elements such as `<vertices>`
   - `fast_item!` / `xml_item!` ([xml_item.rs](threemf2/src/model/domain/xml_item.rs)) for their entries
-- **Foreign content (`any` feature)**: Wherever the 3MF schemas allow `xs:any` / `xs:anyAttribute`, the type has an `any_extensions` field (`AnyExtensions` or `AnyAttributeExtensions`) and list types keep per-entry content in an `ItemAttributeExtensions` table. These fields always exist and stay empty without the `any` feature. When adding a slot:
+- **Foreign content (`any` feature)**: Wherever the 3MF schemas allow `xs:any` / `xs:anyAttribute`, the type has an `any_extensions` field (`AnyExtensions`, `AnyAttributeExtensions` or `AnyElementExtensions`) and list types keep per-entry content in an `ItemAttributeExtensions` or `ItemAnyExtensions` table. These fields always exist and stay empty without the `any` feature. When adding a slot:
   - Add the builder accessor (`foreign_content_accessor!`) and the query getter (`foreign_content_getters!`) in [any_extensions.rs](threemf2/src/model/domain/any_extensions.rs)
   - Add it to the namespace walk in `foreign_namespaces::Collector` in [model.rs](threemf2/src/model/domain/model.rs), so its namespaces are declared on `<model>`
 - **Lazy Loading**: Use `with_model()` pattern for accessing models; prefer `CachePolicy::NoCache` for memory-constrained environments
