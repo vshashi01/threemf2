@@ -87,9 +87,9 @@ Domain types are serialized with [`instant-xml`](https://crates.io/crates/instan
 
 **Crate macros.** The `instant-xml` derive drops unknown attributes and elements and has no hook to keep them. Every type with a foreign content slot therefore implements `FromXml` / `ToXml` with the crate's macros instead. They produce the same XML as the derive for the listed fields, and with the `any` feature they also read and write the foreign content:
 
-- **`xml_struct!`** ([xml/struct_macro.rs](src/model/domain/xml/struct_macro.rs)) for elements with attributes, child elements and list entries, such as `<object>` or `<build>`. Optional inputs cover the few special cases:
+- **`xml_struct!`** ([xml/struct_macro.rs](src/model/domain/xml/struct_macro.rs)) for elements with attributes, child elements and list entries, such as `<object>` or `<build>`. Attributes and child elements are named after their field, attributes have no namespace and child elements the element's own, unless the input says otherwise (`id: ResourceId`, `uuid: Option<UuidResource> => (PROD_NS, "UUID")`); `force_prefix` defaults to `true`. Optional inputs cover the few special cases:
   - `shape`: the first foreign element becomes an object's shape (`ObjectKind::Any`) when it has no known shape.
-  - `document_namespaces` and `start_hook`: used by `Model` only, for the document-wide namespace declarations (see [Section 6.2](#62-namespace-tracking)).
+  - `document_root` (`namespaces` and `start_hook`): used by `Model` only, for the document-wide namespace declarations (see [Section 6.2](#62-namespace-tracking)).
   - `self_closing`: writes `<item ... />` when no child element is present.
 - **`xml_list!`** ([xml/list.rs](src/model/domain/xml/list.rs)) for list elements with numerous entries, such as `<vertices>` or `<triangles>`. Their entries do not carry their own foreign content field; the list keeps it in a per-entry table (see [Section 7.1](#71-where-foreign-content-is-stored)).
 - **`fast_item!` / `xml_item!`** ([xml/item.rs](src/model/domain/xml/item.rs)) for those entries (`<vertex>`, `<triangle>`, `<beam>`, ...). `fast_item!` reads attributes straight from the bytes for the hot loops of large meshes.

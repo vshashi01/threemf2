@@ -132,17 +132,15 @@ xml_struct! {
     SliceStack {
         tag: "slicestack",
         ns: SLICE_NS,
-        prefixes: [],
-        force_prefix: true,
         attributes: {
-            id: ResourceId => ("", "id"),
-            zbottom: Option<Double> => ("", "zbottom"),
+            id: ResourceId,
+            zbottom: Option<Double>,
         },
         elements: {
-            slice: Vec<Slice> => (SLICE_NS, "slice"),
-            sliceref: Vec<SliceRef> => (SLICE_NS, "sliceref"),
+            slice: Vec<Slice>,
+            sliceref: Vec<SliceRef>,
         },
-        any: any_extensions: AnyAttributeExtensions,
+        any: AnyAttributeExtensions,
     }
 }
 
@@ -177,15 +175,13 @@ xml_struct! {
     SliceRef {
         tag: "sliceref",
         ns: SLICE_NS,
-        prefixes: [],
-        force_prefix: true,
         attributes: {
-            slicestackid: ResourceId => ("", "slicestackid"),
-            slicepath: PathResource => ("", "slicepath"),
+            slicestackid: ResourceId,
+            slicepath: PathResource,
         },
         elements: {
         },
-        any: any_extensions: AnyAttributeExtensions,
+        any: AnyAttributeExtensions,
     }
 }
 
@@ -217,16 +213,14 @@ xml_struct! {
     Slice {
         tag: "slice",
         ns: SLICE_NS,
-        prefixes: [],
-        force_prefix: true,
         attributes: {
-            ztop: Double => ("", "ztop"),
+            ztop: Double,
         },
         elements: {
-            vertices: Option<Vertices> => (SLICE_NS, "vertices"),
-            polygon: Vec<Polygon> => (SLICE_NS, "polygon"),
+            vertices: Option<Vertices>,
+            polygon: Vec<Polygon>,
         },
-        any: any_extensions: AnyExtensions,
+        any: AnyExtensions,
     }
 }
 
@@ -247,7 +241,6 @@ crate::model::domain::xml::xml_list! {
     Vertices {
         tag: "vertices",
         ns: SLICE_NS,
-        force_prefix: true,
         attributes: {},
         items: vertex: Vertex => vertex_any_extensions,
         capacity: MAX_VERTEX_BUFFER,
@@ -275,7 +268,6 @@ crate::model::domain::xml::fast_item! {
     Vertex {
         tag: "vertex",
         ns: SLICE_NS,
-        force_prefix: true,
         attributes: {
             x: Double = number,
             y: Double = number,
@@ -303,7 +295,6 @@ crate::model::domain::xml::xml_list! {
     Polygon {
         tag: "polygon",
         ns: SLICE_NS,
-        force_prefix: true,
         attributes: { startv: ResourceIndex = checked },
         items: segment: Segment => segment_any_extensions,
         capacity: 0,
@@ -341,7 +332,6 @@ crate::model::domain::xml::fast_item! {
     Segment {
         tag: "segment",
         ns: SLICE_NS,
-        force_prefix: true,
         attributes: {
             v2: ResourceIndex = index,
             p1: OptionalResourceIndex = optional,

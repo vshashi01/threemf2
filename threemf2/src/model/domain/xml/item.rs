@@ -51,6 +51,9 @@ pub(crate) trait XmlItem: Sized {
 /// `ToXml` stays derived; `write_open` writes the same start tag and attributes. Foreign child
 /// elements are passed to the capture, which keeps them for tables with element storage.
 ///
+/// `force_prefix` is optional and defaults to `true`, as for [`xml_struct!`](super::xml_struct); it
+/// must match the derived `ToXml`.
+///
 /// ```ignore
 /// xml_item! {
 ///     Beam {
@@ -67,7 +70,7 @@ macro_rules! xml_item {
         $ty:ident {
             tag: $tag:literal,
             ns: $ns:expr,
-            force_prefix: $force:literal,
+            $(force_prefix: $force:literal,)?
             attributes: { $($afield:ident: $aty:ty => $aname:literal),* $(,)? },
         }
     ) => {
@@ -159,7 +162,7 @@ macro_rules! xml_item {
 
                 let mut context = ::instant_xml::ser::Context::<0>::default();
                 context.default_ns = $ns;
-                context.force_prefix = $force;
+                context.force_prefix = true $(&& $force)?;
                 let element = serializer.write_start($tag, $ns, Some(context))?;
                 $(
                     if ToXml::present(&self.$afield) {
@@ -178,7 +181,8 @@ pub(crate) use xml_item;
 /// Implements `FromXml` and [`XmlItem`] for a numerous list entry (such as `<vertex>`) with a
 /// lenient fast reader: values are parsed with `lexical_core`, and a missing or unparsable value
 /// falls back to its default instead of failing the entry, so list indices never shift. Its
-/// `ToXml` stays derived; `write_open` writes the same start tag and attributes.
+/// `ToXml` stays derived; `write_open` writes the same start tag and attributes. `force_prefix` is
+/// optional and defaults to `true`; it must match the derived `ToXml`.
 ///
 /// Each attribute is `field: Type = kind`, where `kind` is one of:
 /// - `number`: a [`Double`](crate::model::Double), `0` if missing or invalid.
@@ -232,7 +236,7 @@ macro_rules! fast_item {
         $ty:ident {
             tag: $tag:literal,
             ns: $ns:expr,
-            force_prefix: $force:literal,
+            $(force_prefix: $force:literal,)?
             attributes: { $($afield:ident: $aty:ty = $kind:ident),* $(,)? },
         }
     ) => {
@@ -326,7 +330,7 @@ macro_rules! fast_item {
 
                 let mut context = ::instant_xml::ser::Context::<0>::default();
                 context.default_ns = $ns;
-                context.force_prefix = $force;
+                context.force_prefix = true $(&& $force)?;
                 let element = serializer.write_start($tag, $ns, Some(context))?;
                 $(
                     if ToXml::present(&self.$afield) {

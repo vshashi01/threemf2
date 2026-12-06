@@ -164,15 +164,13 @@ xml_struct! {
     ColorGroup {
         tag: "colorgroup",
         ns: MATERIAL_NS,
-        prefixes: [],
-        force_prefix: true,
         attributes: {
-            id: ResourceId => ("", "id"),
+            id: ResourceId,
         },
         elements: {
-            color: Vec<ColorElement> => (MATERIAL_NS, "color"),
+            color: Vec<ColorElement>,
         },
-        any: any_extensions: AnyAttributeExtensions,
+        any: AnyAttributeExtensions,
     }
 }
 
@@ -224,16 +222,14 @@ xml_struct! {
     Texture2DGroup {
         tag: "texture2dgroup",
         ns: MATERIAL_NS,
-        prefixes: [],
-        force_prefix: true,
         attributes: {
-            id: ResourceId => ("", "id"),
-            texid: ResourceId => ("", "texid"),
+            id: ResourceId,
+            texid: ResourceId,
         },
         items: {
             tex2coord: Tex2Coord => tex2coord_any_extensions,
         },
-        any: any_extensions: AnyAttributeExtensions,
+        any: AnyAttributeExtensions,
     }
 }
 
@@ -262,7 +258,6 @@ crate::model::domain::xml::fast_item! {
     Tex2Coord {
         tag: "tex2coord",
         ns: MATERIAL_NS,
-        force_prefix: true,
         attributes: {
             u: Double = number,
             v: Double = number,
@@ -300,17 +295,15 @@ xml_struct! {
     CompositeMaterials {
         tag: "compositematerials",
         ns: MATERIAL_NS,
-        prefixes: [],
-        force_prefix: true,
         attributes: {
-            id: ResourceId => ("", "id"),
-            matid: ResourceId => ("", "matid"),
-            matindices: ResourceIndexCollection => ("", "matindices"),
+            id: ResourceId,
+            matid: ResourceId,
+            matindices: ResourceIndexCollection,
         },
         elements: {
-            composite: Vec<Composite> => (MATERIAL_NS, "composite"),
+            composite: Vec<Composite>,
         },
-        any: any_extensions: AnyAttributeExtensions,
+        any: AnyAttributeExtensions,
     }
 }
 
@@ -460,17 +453,15 @@ xml_struct! {
     MultiProperties {
         tag: "multiproperties",
         ns: MATERIAL_NS,
-        prefixes: [],
-        force_prefix: true,
         attributes: {
-            id: ResourceId => ("", "id"),
-            pids: ResourceIdCollection => ("", "pids"),
-            blendmethods: Option<StrResource> => ("", "blendmethods"),
+            id: ResourceId,
+            pids: ResourceIdCollection,
+            blendmethods: Option<StrResource>,
         },
         items: {
             multi: Multi => multi_any_extensions,
         },
-        any: any_extensions: AnyAttributeExtensions,
+        any: AnyAttributeExtensions,
     }
 }
 
@@ -496,7 +487,6 @@ xml_item! {
     Multi {
         tag: "multi",
         ns: MATERIAL_NS,
-        force_prefix: true,
         attributes: {
             pindices: ResourceIndexCollection => "pindices",
         },
@@ -628,17 +618,15 @@ xml_struct! {
     Texture2D {
         tag: "texture2d",
         ns: MATERIAL_NS,
-        prefixes: [],
-        force_prefix: true,
         attributes: {
-            id: ResourceId => ("", "id"),
-            path: PathResource => ("", "path"),
-            contenttype: TextureContentType => ("", "contenttype"),
-            tilestyleu: Option<TileStyle> => ("", "tilestyleu"),
-            tilestylev: Option<TileStyle> => ("", "tilestylev"),
-            filter: Option<Filter> => ("", "filter"),
+            id: ResourceId,
+            path: PathResource,
+            contenttype: TextureContentType,
+            tilestyleu: Option<TileStyle>,
+            tilestylev: Option<TileStyle>,
+            filter: Option<Filter>,
         },
-        any: any_extensions: AnyAttributeExtensions,
+        any: AnyAttributeExtensions,
     }
 }
 

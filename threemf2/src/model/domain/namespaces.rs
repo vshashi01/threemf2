@@ -20,7 +20,7 @@
 //! - [`DocumentPrefixes`] (`any` feature): the unknown extensions declared on `<model>`, so that
 //!   foreign content in their namespaces reuses the prefix instead of declaring it again.
 //!
-//! Both are entered by the root element only (`document_namespaces` / `start_hook` of
+//! Both are entered by the root element only (`document_root` of
 //! `xml_struct!`) and restored when their guards are dropped.
 
 use crate::{

@@ -63,21 +63,22 @@ xml_struct! {
         tag: "model",
         ns: CORE_NS,
         prefixes: known_extension_prefixes(),
-        force_prefix: false,
         attributes: {
-            lang: Option<StrResource> => (XML_NS, "lang"),
-            unit: Option<Unit> => ("", "unit"),
-            requiredextensions: ThreemfExtensions => ("", "requiredextensions"),
-            recommendedextensions: ThreemfExtensions => ("", "recommendedextensions"),
+            lang: Option<StrResource> => (XML_NS),
+            unit: Option<Unit>,
+            requiredextensions: ThreemfExtensions,
+            recommendedextensions: ThreemfExtensions,
         },
         elements: {
-            metadata: Vec<Metadata> => (CORE_NS, "metadata"),
-            resources: Resources => (CORE_NS, "resources"),
-            build: Build => (CORE_NS, "build"),
+            metadata: Vec<Metadata>,
+            resources: Resources,
+            build: Build,
         },
-        any: any_extensions: AnyExtensions,
-        document_namespaces: Model::used_namespaces,
-        start_hook: declare_unknown_namespaces,
+        any: AnyExtensions,
+        document_root: {
+            namespaces: Model::used_namespaces,
+            start_hook: declare_unknown_namespaces,
+        },
     }
 }
 

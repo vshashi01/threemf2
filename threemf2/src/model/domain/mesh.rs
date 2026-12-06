@@ -59,15 +59,14 @@ xml_struct! {
             (BEAM_LATTICE_PREFIX, BEAM_LATTICE_NS),
             (CORE_TRIANGLESET_PREFIX, CORE_TRIANGLESET_NS),
         ],
-        force_prefix: false,
         attributes: {},
         elements: {
-            vertices: Vertices => (CORE_NS, "vertices"),
-            triangles: Triangles => (CORE_NS, "triangles"),
-            trianglesets: Option<TriangleSets> => (CORE_TRIANGLESET_NS, "trianglesets"),
-            beamlattice: Option<BeamLattice> => (BEAM_LATTICE_NS, "beamlattice"),
+            vertices: Vertices,
+            triangles: Triangles,
+            trianglesets: Option<TriangleSets> => (CORE_TRIANGLESET_NS),
+            beamlattice: Option<BeamLattice> => (BEAM_LATTICE_NS),
         },
-        any: any_extensions: AnyExtensions,
+        any: AnyExtensions,
     }
 }
 
@@ -95,11 +94,10 @@ crate::model::domain::xml::xml_list! {
     Vertices {
         tag: "vertices",
         ns: CORE_NS,
-        force_prefix: false,
         attributes: {},
         items: vertex: Vertex => vertex_any_extensions,
         capacity: constants::MAX_VERTEX_BUFFER,
-        any: any_extensions: AnyAttributeExtensions,
+        any: AnyAttributeExtensions,
     }
 }
 
@@ -139,7 +137,6 @@ crate::model::domain::xml::fast_item! {
     Vertex {
         tag: "vertex",
         ns: CORE_NS,
-        force_prefix: false,
         attributes: {
             x: Double = number,
             y: Double = number,
@@ -172,11 +169,10 @@ crate::model::domain::xml::xml_list! {
     Triangles {
         tag: "triangles",
         ns: CORE_NS,
-        force_prefix: false,
         attributes: {},
         items: triangle: Triangle => triangle_any_extensions,
         capacity: constants::MAX_TRIANGLE_BUFFER,
-        any: any_extensions: AnyAttributeExtensions,
+        any: AnyAttributeExtensions,
     }
 }
 
@@ -224,7 +220,6 @@ crate::model::domain::xml::fast_item! {
     Triangle {
         tag: "triangle",
         ns: CORE_NS,
-        force_prefix: false,
         attributes: {
             v1: ResourceIndex = index,
             v2: ResourceIndex = index,

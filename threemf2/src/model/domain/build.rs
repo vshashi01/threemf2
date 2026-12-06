@@ -44,10 +44,9 @@ xml_struct! {
         tag: "build",
         ns: CORE_NS,
         prefixes: [(PROD_PREFIX, PROD_NS)],
-        force_prefix: false,
         attributes: { uuid: Option<UuidResource> => (PROD_NS, "UUID") },
-        elements: { item: Vec<Item> => (CORE_NS, "item") },
-        any: any_extensions: AnyAttributeExtensions,
+        elements: { item: Vec<Item> },
+        any: AnyAttributeExtensions,
     }
 }
 
@@ -84,16 +83,15 @@ xml_struct! {
         tag: "item",
         ns: CORE_NS,
         prefixes: [(PROD_PREFIX, PROD_NS)],
-        force_prefix: false,
         attributes: {
-            objectid: ResourceId => ("", "objectid"),
-            transform: Option<Transform> => ("", "transform"),
-            partnumber: Option<StrResource> => ("", "partnumber"),
-            path: Option<PathResource> => (PROD_NS, "path"),
+            objectid: ResourceId,
+            transform: Option<Transform>,
+            partnumber: Option<StrResource>,
+            path: Option<PathResource> => (PROD_NS),
             uuid: Option<UuidResource> => (PROD_NS, "UUID"),
         },
-        elements: { metadatagroup: Option<MetadataGroup> => (CORE_NS, "metadatagroup") },
-        any: any_extensions: AnyExtensions,
+        elements: { metadatagroup: Option<MetadataGroup> },
+        any: AnyExtensions,
         self_closing: true,
     }
 }

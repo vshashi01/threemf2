@@ -51,18 +51,16 @@ xml_struct! {
     BooleanShape {
         tag: "booleanshape",
         ns: BOOLEAN_NS,
-        prefixes: [],
-        force_prefix: true,
         attributes: {
-            objectid: ResourceId => ("", "objectid"),
-            operation: BooleanOperation => ("", "operation"),
-            transform: Option<Transform> => ("", "transform"),
-            path: Option<PathResource> => ("", "path"),
+            objectid: ResourceId,
+            operation: BooleanOperation,
+            transform: Option<Transform>,
+            path: Option<PathResource>,
         },
         elements: {
             booleans: Vec<Boolean> => (BOOLEAN_NS, "boolean"),
         },
-        any: any_extensions: AnyExtensions,
+        any: AnyExtensions,
     }
 }
 
@@ -95,16 +93,14 @@ xml_struct! {
     Boolean {
         tag: "boolean",
         ns: BOOLEAN_NS,
-        prefixes: [],
-        force_prefix: true,
         attributes: {
-            objectid: ResourceId => ("", "objectid"),
-            transform: Option<Transform> => ("", "transform"),
-            path: Option<PathResource> => ("", "path"),
+            objectid: ResourceId,
+            transform: Option<Transform>,
+            path: Option<PathResource>,
         },
         elements: {
         },
-        any: any_extensions: AnyAttributeExtensions,
+        any: AnyAttributeExtensions,
     }
 }
 

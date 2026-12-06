@@ -78,23 +78,23 @@ xml_struct! {
         prefixes: [(BEAM_LATTICE_BALLS_PREFIX, BEAM_LATTICE_BALLS_NS)],
         force_prefix: false,
         attributes: {
-            minlength: f64 => ("", "minlength"),
-            radius: f64 => ("", "radius"),
-            ballmode: Option<BallMode> => (BEAM_LATTICE_BALLS_NS, "ballmode"),
-            ballradius: Option<f64> => (BEAM_LATTICE_BALLS_NS, "ballradius"),
-            clippingmode: Option<ClippingMode> => (BEAM_LATTICE_NS, "clippingmode"),
-            clippingmesh: OptionalResourceId => ("", "clippingmesh"),
-            representationmesh: OptionalResourceId => ("", "representationmesh"),
-            pid: OptionalResourceId => ("", "pid"),
-            pindex: OptionalResourceIndex => ("", "pindex"),
-            cap: Option<CapMode> => (BEAM_LATTICE_NS, "cap"),
+            minlength: f64,
+            radius: f64,
+            ballmode: Option<BallMode> => (BEAM_LATTICE_BALLS_NS),
+            ballradius: Option<f64> => (BEAM_LATTICE_BALLS_NS),
+            clippingmode: Option<ClippingMode> => (BEAM_LATTICE_NS),
+            clippingmesh: OptionalResourceId,
+            representationmesh: OptionalResourceId,
+            pid: OptionalResourceId,
+            pindex: OptionalResourceIndex,
+            cap: Option<CapMode> => (BEAM_LATTICE_NS),
         },
         elements: {
-            beams: Beams => (BEAM_LATTICE_NS, "beams"),
-            balls: Option<Balls> => (BEAM_LATTICE_BALLS_NS, "balls"),
-            beamsets: Option<BeamSets> => (BEAM_LATTICE_NS, "beamsets"),
+            beams: Beams,
+            balls: Option<Balls> => (BEAM_LATTICE_BALLS_NS),
+            beamsets: Option<BeamSets>,
         },
-        any: any_extensions: AnyExtensions,
+        any: AnyExtensions,
     }
 }
 
@@ -215,14 +215,13 @@ xml_struct! {
     Beams {
         tag: "beams",
         ns: BEAM_LATTICE_NS,
-        prefixes: [],
         force_prefix: false,
         attributes: {
         },
         items: {
             beam: Beam => beam_any_extensions,
         },
-        any: any_extensions: AnyElementExtensions,
+        any: AnyElementExtensions,
     }
 }
 
@@ -313,14 +312,12 @@ xml_struct! {
     Balls {
         tag: "balls",
         ns: BEAM_LATTICE_BALLS_NS,
-        prefixes: [],
-        force_prefix: true,
         attributes: {
         },
         items: {
             ball: Ball => ball_any_extensions,
         },
-        any: any_extensions: AnyElementExtensions,
+        any: AnyElementExtensions,
     }
 }
 
@@ -355,7 +352,6 @@ xml_item! {
     Ball {
         tag: "ball",
         ns: BEAM_LATTICE_BALLS_NS,
-        force_prefix: true,
         attributes: {
             vindex: ResourceIndex => "vindex",
             r: Option<f64> => "r",
@@ -382,14 +378,13 @@ xml_struct! {
     BeamSets {
         tag: "beamsets",
         ns: BEAM_LATTICE_NS,
-        prefixes: [],
         force_prefix: false,
         attributes: {
         },
         elements: {
-            beamset: Vec<BeamSet> => (BEAM_LATTICE_NS, "beamset"),
+            beamset: Vec<BeamSet>,
         },
-        any: any_extensions: AnyElementExtensions,
+        any: AnyElementExtensions,
     }
 }
 
@@ -429,17 +424,16 @@ xml_struct! {
     BeamSet {
         tag: "beamset",
         ns: BEAM_LATTICE_NS,
-        prefixes: [],
         force_prefix: false,
         attributes: {
-            name: Option<StrResource> => ("", "name"),
-            identifier: Option<StrResource> => ("", "identifier"),
+            name: Option<StrResource>,
+            identifier: Option<StrResource>,
         },
         items: {
             refs: BeamRef => refs_any_extensions,
             ballref: BallRef => ballref_any_extensions,
         },
-        any: any_extensions: AnyExtensions,
+        any: AnyExtensions,
     }
 }
 

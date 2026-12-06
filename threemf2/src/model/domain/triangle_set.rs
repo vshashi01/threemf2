@@ -30,14 +30,12 @@ xml_struct! {
     TriangleSets {
         tag: "trianglesets",
         ns: CORE_TRIANGLESET_NS,
-        prefixes: [],
-        force_prefix: true,
         attributes: {
         },
         elements: {
-            trianglesets: Vec<TriangleSet> => (CORE_TRIANGLESET_NS, "trianglesets"),
+            trianglesets: Vec<TriangleSet>,
         },
-        any: any_extensions: AnyAttributeExtensions,
+        any: AnyAttributeExtensions,
     }
 }
 
@@ -79,17 +77,15 @@ xml_struct! {
     TriangleSet {
         tag: "triangleset",
         ns: CORE_TRIANGLESET_NS,
-        prefixes: [],
-        force_prefix: true,
         attributes: {
-            name: StrResource => ("", "name"),
-            identifier: StrResource => ("", "identifier"),
+            name: StrResource,
+            identifier: StrResource,
         },
         items: {
             triangle_ref: TriangleRef => triangle_ref_any_extensions,
             triangle_refrange: TriangleRefRange => triangle_refrange_any_extensions,
         },
-        any: any_extensions: AnyExtensions,
+        any: AnyExtensions,
     }
 }
 
@@ -111,7 +107,6 @@ xml_item! {
     TriangleRef {
         tag: "ref",
         ns: CORE_TRIANGLESET_NS,
-        force_prefix: true,
         attributes: {
             index: ResourceIndex => "index",
         },
@@ -140,7 +135,6 @@ xml_item! {
     TriangleRefRange {
         tag: "refrange",
         ns: CORE_TRIANGLESET_NS,
-        force_prefix: true,
         attributes: {
             startindex: ResourceIndex => "startindex",
             endindex: ResourceIndex => "endindex",

@@ -201,11 +201,9 @@ crate::model::domain::xml::xml_struct! {
     MetadataGroup {
         tag: "metadatagroup",
         ns: CORE_NS,
-        prefixes: [],
-        force_prefix: false,
         attributes: {},
-        elements: { metadata: Vec<Metadata> => (CORE_NS, "metadata") },
-        any: any_extensions: AnyAttributeExtensions,
+        elements: { metadata: Vec<Metadata> },
+        any: AnyAttributeExtensions,
     }
 }
 

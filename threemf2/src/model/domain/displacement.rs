@@ -54,17 +54,16 @@ xml_struct! {
     Displacement2D {
         tag: "displacement2d",
         ns: DISPLACEMENT_NS,
-        prefixes: [],
         force_prefix: false,
         attributes: {
-            id: ResourceId => ("", "id"),
-            path: PathResource => ("", "path"),
-            channel: Option<ChannelName> => ("", "channel"),
-            tilestyleu: Option<TileStyle> => ("", "tilestyleu"),
-            tilestylev: Option<TileStyle> => ("", "tilestylev"),
-            filter: Option<Filter> => ("", "filter"),
+            id: ResourceId,
+            path: PathResource,
+            channel: Option<ChannelName>,
+            tilestyleu: Option<TileStyle>,
+            tilestylev: Option<TileStyle>,
+            filter: Option<Filter>,
         },
-        any: any_extensions: AnyAttributeExtensions,
+        any: AnyAttributeExtensions,
     }
 }
 
@@ -190,7 +189,7 @@ crate::model::domain::xml::xml_list! {
         attributes: { id: ResourceId = checked },
         items: normvector: NormVector => normvector_any_extensions,
         capacity: constants::MAX_VERTEX_BUFFER,
-        any: any_extensions: AnyExtensions,
+        any: AnyExtensions,
     }
 }
 
@@ -263,19 +262,18 @@ xml_struct! {
     Disp2DGroup {
         tag: "disp2dgroup",
         ns: DISPLACEMENT_NS,
-        prefixes: [],
         force_prefix: false,
         attributes: {
-            id: ResourceId => ("", "id"),
-            dispid: ResourceId => ("", "dispid"),
-            nid: ResourceId => ("", "nid"),
-            height: Double => ("", "height"),
-            offset: Option<Double> => ("", "offset"),
+            id: ResourceId,
+            dispid: ResourceId,
+            nid: ResourceId,
+            height: Double,
+            offset: Option<Double>,
         },
         items: {
             disp2dcoord: Disp2DCoord => disp2dcoord_any_extensions,
         },
-        any: any_extensions: AnyExtensions,
+        any: AnyExtensions,
     }
 }
 
@@ -350,12 +348,12 @@ xml_struct! {
         attributes: {
         },
         elements: {
-            vertices: Vertices => (DISPLACEMENT_NS, "vertices"),
-            triangles: Triangles => (DISPLACEMENT_NS, "triangles"),
-            trianglesets: Option<TriangleSets> => (CORE_TRIANGLESET_NS, "trianglesets"),
-            beamlattice: Option<BeamLattice> => (BEAM_LATTICE_NS, "beamlattice"),
+            vertices: Vertices,
+            triangles: Triangles,
+            trianglesets: Option<TriangleSets> => (CORE_TRIANGLESET_NS),
+            beamlattice: Option<BeamLattice> => (BEAM_LATTICE_NS),
         },
-        any: any_extensions: AnyExtensions,
+        any: AnyExtensions,
     }
 }
 
@@ -381,7 +379,7 @@ crate::model::domain::xml::xml_list! {
         // The schema allows no foreign content on displacement vertices.
         items: vertex: Vertex,
         capacity: constants::MAX_VERTEX_BUFFER,
-        any: any_extensions: AnyAttributeExtensions,
+        any: AnyAttributeExtensions,
     }
 }
 
@@ -442,7 +440,7 @@ crate::model::domain::xml::xml_list! {
         // The schema allows no foreign content on displacement triangles.
         items: triangle: Triangle,
         capacity: constants::MAX_TRIANGLE_BUFFER,
-        any: any_extensions: AnyAttributeExtensions,
+        any: AnyAttributeExtensions,
     }
 }
 

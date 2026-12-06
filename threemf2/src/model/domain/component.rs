@@ -35,10 +35,9 @@ xml_struct! {
         tag: "components",
         ns: CORE_NS,
         prefixes: [(PROD_PREFIX, PROD_NS)],
-        force_prefix: false,
         attributes: {},
-        elements: { component: Vec<Component> => (CORE_NS, "component") },
-        any: any_extensions: AnyAttributeExtensions,
+        elements: { component: Vec<Component> },
+        any: AnyAttributeExtensions,
     }
 }
 
@@ -73,15 +72,14 @@ xml_struct! {
         tag: "component",
         ns: CORE_NS,
         prefixes: [(PROD_PREFIX, PROD_NS)],
-        force_prefix: false,
         attributes: {
-            objectid: ResourceId => ("", "objectid"),
-            transform: Option<Transform> => ("", "transform"),
-            path: Option<PathResource> => (PROD_NS, "path"),
+            objectid: ResourceId,
+            transform: Option<Transform>,
+            path: Option<PathResource> => (PROD_NS),
             uuid: Option<UuidResource> => (PROD_NS, "UUID"),
         },
         elements: {},
-        any: any_extensions: AnyExtensions,
+        any: AnyExtensions,
     }
 }
 

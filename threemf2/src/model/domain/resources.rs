@@ -62,22 +62,21 @@ xml_struct! {
         tag: "resources",
         ns: CORE_NS,
         prefixes: [(MATERIAL_PREFIX, MATERIAL_NS), (SLICE_PREFIX, SLICE_NS)],
-        force_prefix: false,
         attributes: {},
         elements: {
-            object: Vec<Object> => (CORE_NS, "object"),
-            basematerials: Vec<BaseMaterials> => (CORE_NS, "basematerials"),
-            slicestack: Vec<SliceStack> => (SLICE_NS, "slicestack"),
-            colorgroup: Vec<ColorGroup> => (MATERIAL_NS, "colorgroup"),
-            texture2dgroup: Vec<Texture2DGroup> => (MATERIAL_NS, "texture2dgroup"),
-            compositematerials: Vec<CompositeMaterials> => (MATERIAL_NS, "compositematerials"),
-            multiproperties: Vec<MultiProperties> => (MATERIAL_NS, "multiproperties"),
-            texture2d: Vec<Texture2D> => (MATERIAL_NS, "texture2d"),
-            displacement2d: Vec<Displacement2D> => (DISPLACEMENT_NS, "displacement2d"),
-            normvectorgroup: Vec<NormVectorGroup> => (DISPLACEMENT_NS, "normvectorgroup"),
-            disp2dgroup: Vec<Disp2DGroup> => (DISPLACEMENT_NS, "disp2dgroup"),
+            object: Vec<Object>,
+            basematerials: Vec<BaseMaterials>,
+            slicestack: Vec<SliceStack> => (SLICE_NS),
+            colorgroup: Vec<ColorGroup> => (MATERIAL_NS),
+            texture2dgroup: Vec<Texture2DGroup> => (MATERIAL_NS),
+            compositematerials: Vec<CompositeMaterials> => (MATERIAL_NS),
+            multiproperties: Vec<MultiProperties> => (MATERIAL_NS),
+            texture2d: Vec<Texture2D> => (MATERIAL_NS),
+            displacement2d: Vec<Displacement2D> => (DISPLACEMENT_NS),
+            normvectorgroup: Vec<NormVectorGroup> => (DISPLACEMENT_NS),
+            disp2dgroup: Vec<Disp2DGroup> => (DISPLACEMENT_NS),
         },
-        any: any_extensions: AnyExtensions,
+        any: AnyExtensions,
     }
 }
 
@@ -101,14 +100,12 @@ xml_struct! {
     Base {
         tag: "base",
         ns: CORE_NS,
-        prefixes: [],
-        force_prefix: false,
         attributes: {
-            name: StrResource => ("", "name"),
-            displaycolor: StrResource => ("", "displaycolor"),
+            name: StrResource,
+            displaycolor: StrResource,
         },
         elements: {},
-        any: any_extensions: AnyAttributeExtensions,
+        any: AnyAttributeExtensions,
     }
 }
 
@@ -132,11 +129,9 @@ xml_struct! {
     BaseMaterials {
         tag: "basematerials",
         ns: CORE_NS,
-        prefixes: [],
-        force_prefix: false,
-        attributes: { id: ResourceId => ("", "id") },
-        elements: { base: Vec<Base> => (CORE_NS, "base") },
-        any: any_extensions: AnyAttributeExtensions,
+        attributes: { id: ResourceId },
+        elements: { base: Vec<Base> },
+        any: AnyAttributeExtensions,
     }
 }
 

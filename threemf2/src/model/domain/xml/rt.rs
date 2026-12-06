@@ -26,6 +26,8 @@ pub(crate) use super::helpers::read_attribute;
 pub(crate) use super::item::XmlItem;
 #[cfg(feature = "read")]
 pub(crate) use super::item::read_item_into;
+#[cfg(any(feature = "read", feature = "write"))]
+pub(crate) use super::xml_struct;
 #[cfg(feature = "any")]
 pub(crate) use crate::model::domain::any::namespaces::{ForeignContent, NamespaceCollector};
 #[cfg(feature = "read")]

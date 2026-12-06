@@ -4,21 +4,29 @@
 //! The instant-xml derive drops unknown attributes and elements and has no hook to keep them, so
 //! these types are implemented by this macro instead. The generated code produces the same XML
 //! as the derive for the listed fields, and with the `any` feature it also reads and writes the
-//! foreign content stored in the type's `AnyExtensions` / `AnyAttributeExtensions` field. With
-//! `any`, it also implements the foreign namespace walk (`any::namespaces::ForeignContent`).
+//! foreign content stored in the type's `any_extensions` field. With `any`, it also implements
+//! the foreign namespace walk (`any::namespaces::ForeignContent`).
 //!
 //! The generated code only lists the fields; the logic is in [`rt`](super::rt).
 //!
 //! ```ignore
 //! xml_struct! {
-//!     Build {
-//!         tag: "build",
+//!     Object {
+//!         tag: "object",
 //!         ns: CORE_NS,
-//!         prefixes: [(PROD_PREFIX, PROD_NS)],
-//!         force_prefix: false,
-//!         attributes: { uuid: Option<UuidResource> => (PROD_NS, "UUID") },
-//!         elements: { item: Vec<Item> => (CORE_NS, "item") },
-//!         any: any_extensions: AnyAttributeExtensions,
+//!         prefixes: [(PROD_PREFIX, PROD_NS), (SLICE_PREFIX, SLICE_NS)],
+//!         attributes: {
+//!             id: ResourceId,
+//!             objecttype: Option<ObjectType> => "type",
+//!             uuid: Option<UuidResource> => (PROD_NS, "UUID"),
+//!             slicestackid: OptionalResourceId => (SLICE_NS),
+//!         },
+//!         elements: {
+//!             metadatagroup: Option<MetadataGroup>,
+//!             kind: Option<ObjectKind>,
+//!         },
+//!         any: AnyExtensions,
+//!         shape: kind => ObjectKind::Any,
 //!     }
 //! }
 //! ```
@@ -26,43 +34,65 @@
 //! Inputs, in this order:
 //!
 //! - `tag`, `ns`: the element's local name and namespace.
-//! - `prefixes`: an array of the `(prefix, namespace)` pairs declared on the start tag unless
-//!   already in scope. Inside a document (see `document_namespaces`) nothing is declared; written
-//!   on its own, a type declares all of them.
-//! - `force_prefix`: write the element with a prefix even when its namespace is the default.
-//! - `attributes`: `field: Type => (namespace, name)`; use `""` for attributes without namespace.
-//! - `elements` (optional): child element fields, written in the listed order.
+//! - `prefixes` (optional): an array of the `(prefix, namespace)` pairs declared on the start tag
+//!   unless already in scope. Inside a document (see `document_root`) nothing is declared;
+//!   written on its own, a type declares all of them.
+//! - `force_prefix` (optional, default `true`): write the element with the prefix of its
+//!   namespace. With `false`, an element in another namespace than its parent's is written with
+//!   its prefix and also redeclares its namespace as the default, so its children are written
+//!   without prefix. Elements in the core namespace are unaffected.
+//! - `attributes`: `field: Type`, an attribute without namespace named after the field, or with
+//!   `=> "name"` (another name), `=> (NS)` (in the namespace `NS`) or `=> (NS, "name")` (both).
+//! - `elements` (optional): child element fields as `field: Type`, written in the listed order.
+//!   They are matched as the field name in the element's own namespace, or as given with
+//!   `=> (NS)` (in the namespace `NS`) or `=> (NS, "name")` (both).
 //! - `items` (optional): list entry fields as `field: Type => table`, where `Type` implements
 //!   [`XmlItem`](super::item::XmlItem) and `table` is the `ItemAttributeExtensions` field holding
 //!   the foreign attributes of the entries. Written after `elements`.
-//! - `any`: the field holding the foreign content.
+//! - `any`: the type of the `any_extensions` field holding the foreign content.
 //! - `shape: field => Variant` (optional): an `Option<Enum>` element field whose foreign
 //!   alternative (`Variant(AnyElement)`) takes the first foreign element when no other value was
 //!   read, as for the shape of a 3MF object.
-//! - `document_namespaces: path` (optional): marks the type as the root of a document. Called
-//!   with `&self` before the start tag is written; returns the namespaces the whole document
-//!   uses (`Vec<ThreemfNamespace>`). The type declares those of its `prefixes`, and the elements
-//!   below it declare none (see `namespaces::DocumentScope`).
-//! - `start_hook: path` (optional): called right after the start tag is opened with
-//!   `(&self, &mut Serializer)`; returns the `(prefix, namespace)` pairs it declared.
+//! - `document_root` (optional): marks the type as the root of a document.
+//!   - `namespaces: path` is called with `&self` before the start tag is written and returns the
+//!     namespaces the whole document uses (`Vec<ThreemfNamespace>`). The type declares those of
+//!     its `prefixes`, and the elements below it declare none (see `namespaces::DocumentScope`).
+//!   - `start_hook: path` is called right after the start tag is opened with
+//!     `(&self, &mut Serializer)` and returns the `(prefix, namespace)` pairs it declared.
 //! - `self_closing: true` (optional): write `<tag ... />` when no child element is present
 //!   (`None` optional children are skipped). The default matches the derive, which writes an
 //!   open/close pair whenever the type has child element fields.
 
 macro_rules! xml_struct {
+    // `(namespace, name)` of an attribute: no namespace and the field name unless given.
+    (@attribute $field:ident) => { ("", stringify!($field)) };
+    (@attribute $field:ident $name:literal) => { ("", $name) };
+    (@attribute $field:ident ($ns:expr)) => { ($ns, stringify!($field)) };
+    (@attribute $field:ident ($ns:expr, $name:literal)) => { ($ns, $name) };
+    // `Id` of a child element: the field name in the element's own namespace unless given.
+    (@element $own:expr; $field:ident) => {
+        ::instant_xml::Id { ns: $own, name: stringify!($field) }
+    };
+    (@element $own:expr; $field:ident ($ns:expr)) => {
+        ::instant_xml::Id { ns: $ns, name: stringify!($field) }
+    };
+    (@element $own:expr; $field:ident ($ns:expr, $name:literal)) => {
+        ::instant_xml::Id { ns: $ns, name: $name }
+    };
+    (@prefixes) => { [] };
+    (@prefixes $prefixes:expr) => { $prefixes };
     (
         $ty:ident {
             tag: $tag:literal,
             ns: $ns:expr,
-            prefixes: $prefixes:expr,
-            force_prefix: $force:literal,
-            attributes: { $($afield:ident: $aty:ty => ($ans:expr, $aname:literal)),* $(,)? },
-            $(elements: { $($efield:ident: $ety:ty => ($ens:expr, $ename:literal)),* $(,)? },)?
+            $(prefixes: $prefixes:expr,)?
+            $(force_prefix: $force:literal,)?
+            attributes: { $($afield:ident: $aty:ty $(=> $aspec:tt)?),* $(,)? },
+            $(elements: { $($efield:ident: $ety:ty $(=> $espec:tt)?),* $(,)? },)?
             $(items: { $($ifield:ident: $ity:ty => $itable:ident),* $(,)? },)?
-            any: $any:ident: $anyty:ty,
+            any: $anyty:ty,
             $(shape: $shape:ident => $variant:path,)?
-            $(document_namespaces: $doc:path,)?
-            $(start_hook: $hook:path,)?
+            $(document_root: { namespaces: $doc:path, start_hook: $hook:path $(,)? },)?
             $(self_closing: $self_closing:literal,)?
         }
     ) => {
@@ -92,25 +122,24 @@ macro_rules! xml_struct {
                     let mut $ifield: ::std::vec::Vec<$ity> = ::std::vec::Vec::new();
                     let mut $itable = ::std::default::Default::default();
                 )*)?
-                let mut $any = <$anyty>::default();
+                let mut any_extensions = <$anyty>::default();
 
                 while let Some(node) = deserializer.next() {
                     match node? {
                         Node::Attribute(attr) => {
                             let id = deserializer.attribute_id(&attr)?;
                             $(
+                                let (ns, name) = rt::xml_struct!(@attribute $afield $($aspec)?);
                                 // An unprefixed attribute also matches a field declared in the
                                 // element's own namespace, as the derive allows; it is written
                                 // unprefixed too.
-                                if id.name == $aname
-                                    && (id.ns == $ans || (id.ns.is_empty() && $ans == $ns))
-                                {
-                                    let name = stringify!($afield);
-                                    rt::read_attribute::<$aty>(&mut $afield, name, deserializer, attr.value)?;
+                                if id.name == name && (id.ns == ns || (id.ns.is_empty() && ns == $ns)) {
+                                    let field = stringify!($afield);
+                                    rt::read_attribute::<$aty>(&mut $afield, field, deserializer, attr.value)?;
                                     continue;
                                 }
                             )*
-                            rt::keep_foreign_attribute(&mut $any, id, $ns, attr.prefix, &attr.value);
+                            rt::keep_foreign_attribute(&mut any_extensions, id, $ns, attr.prefix, &attr.value);
                         }
                         Node::Open(element) => {
                             let id = deserializer.element_id(&element)?;
@@ -122,14 +151,14 @@ macro_rules! xml_struct {
                                 }
                             )*)?
                             $($(
-                                let field = ::instant_xml::Id { ns: $ens, name: $ename };
+                                let field = rt::xml_struct!(@element $ns; $efield $($espec)?);
                                 if <$ety as FromXml<'xml>>::matches(id, Some(field)) {
-                                    let name = stringify!($efield);
-                                    <$ety as FromXml<'xml>>::deserialize(&mut $efield, name, &mut nested)?;
+                                    let field = stringify!($efield);
+                                    <$ety as FromXml<'xml>>::deserialize(&mut $efield, field, &mut nested)?;
                                     continue;
                                 }
                             )*)?
-                            rt::keep_foreign_element(&mut $any, &mut nested, id, $ns)?;
+                            rt::keep_foreign_element(&mut any_extensions, &mut nested, id, $ns)?;
                         }
                         _ => {}
                     }
@@ -137,14 +166,14 @@ macro_rules! xml_struct {
 
                 $(
                     #[cfg(feature = "any")]
-                    rt::fill_shape($shape.get_mut(), &mut $any, $variant);
+                    rt::fill_shape($shape.get_mut(), &mut any_extensions, $variant);
                 )?
 
                 *into = Some(Self {
                     $($afield: $afield.try_done(stringify!($afield))?,)*
                     $($($efield: $efield.try_done(stringify!($efield))?,)*)?
                     $($($ifield, $itable,)*)?
-                    $any,
+                    any_extensions,
                 });
                 Ok(())
             }
@@ -169,16 +198,21 @@ macro_rules! xml_struct {
                 const CHILD_FIELDS: &[&str] =
                     &[$($(stringify!($efield),)*)? $($(stringify!($ifield),)*)?];
                 const SELF_CLOSING: bool = false $(|| $self_closing)?;
+                const FORCE_PREFIX: bool = true $(&& $force)?;
 
                 // Only the root of a document passes the namespaces the document uses.
                 let document = None $(.or(Some($doc(self))))?;
+                let prefixes = rt::xml_struct!(@prefixes $($prefixes)?);
                 #[allow(unused_mut)]
-                let mut start = rt::Start::write(serializer, $tag, $ns, $force, $prefixes, document)?;
+                let mut start = rt::Start::write(serializer, $tag, $ns, FORCE_PREFIX, prefixes, document)?;
                 $(start.declared_by_hook($hook(self, serializer)?);)?
 
-                $(rt::write_attribute(serializer, $aname, $ans, &self.$afield)?;)*
+                $(
+                    let (ns, name) = rt::xml_struct!(@attribute $afield $($aspec)?);
+                    rt::write_attribute(serializer, name, ns, &self.$afield)?;
+                )*
                 #[allow(unused_mut)]
-                let mut foreign = rt::Foreign::write_attributes(serializer, $ns, &self.$any, start.declared())?;
+                let mut foreign = rt::Foreign::write_attributes(serializer, $ns, &self.any_extensions, start.declared())?;
                 $($(foreign.declare_items(serializer, <$ity as rt::XmlItem>::NS, &self.$ifield, &self.$itable)?;)*)?
 
                 let has_children = match SELF_CLOSING {
@@ -191,7 +225,7 @@ macro_rules! xml_struct {
 
                 serializer.end_start()?;
                 $($(
-                    let field = ::instant_xml::Id { ns: $ens, name: $ename };
+                    let field = rt::xml_struct!(@element $ns; $efield $($espec)?);
                     ToXml::serialize(&self.$efield, Some(field), serializer)?;
                 )*)?
                 $($(foreign.write_items(serializer, &self.$ifield, &self.$itable)?;)*)?
@@ -210,7 +244,7 @@ macro_rules! xml_struct {
                 #[allow(unused_imports)]
                 use $crate::model::domain::xml::rt::ForeignContent;
 
-                collector.slot(&self.$any);
+                collector.slot(&self.any_extensions);
                 $($(self.$efield.collect_namespaces(collector);)*)?
                 $($(collector.table(&self.$itable);)*)?
             }

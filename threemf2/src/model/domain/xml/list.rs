@@ -6,13 +6,15 @@
 /// `<vertices>`), read leniently: malformed entries are skipped and child elements other than
 /// entries are skipped. The entries are collected into a buffer preallocated with `capacity`.
 ///
+/// - `force_prefix` (optional, default `true`): as for [`xml_struct!`](super::xml_struct).
 /// - `attributes`: the list element's own attributes, as `field: Type = kind` with the kinds of
 ///   [`fast_item!`](super::fast_item), plus `checked` (a `lexical_core` integer that fails the list if invalid).
 ///   Empty values are ignored.
 /// - `items`: the entry field, its [`XmlItem`](super::item::XmlItem) type and the table of their foreign content, if
 ///   its schema type allows any (`field: Type => table`; without `=> table`, foreign content of the
 ///   entries is dropped).
-/// - `any` (optional): the list element's own foreign content. With an `AnyExtensions`, foreign
+/// - `any` (optional): the type of the `any_extensions` field holding the list element's own
+///   foreign content. With an `AnyExtensions`, foreign
 ///   child elements are kept there instead of being read as entries.
 ///
 /// ```ignore
@@ -24,7 +26,7 @@
 ///         attributes: { did: OptionalResourceId = bytes },
 ///         items: triangle: Triangle => triangle_any_extensions,
 ///         capacity: constants::MAX_TRIANGLE_BUFFER,
-///         any: any_extensions: AnyAttributeExtensions,
+///         any: AnyAttributeExtensions,
 ///     }
 /// }
 /// ```
@@ -33,11 +35,11 @@ macro_rules! xml_list {
         $ty:ident {
             tag: $tag:literal,
             ns: $ns:expr,
-            force_prefix: $force:literal,
+            $(force_prefix: $force:literal,)?
             attributes: { $($afield:ident: $aty:ty = $kind:ident),* $(,)? },
             items: $ifield:ident: $ity:ty $(=> $itable:ident)?,
             capacity: $capacity:expr,
-            $(any: $any:ident: $anyty:ty,)?
+            $(any: $anyty:ty,)?
         }
     ) => {
         #[cfg(feature = "read")]
@@ -70,8 +72,8 @@ macro_rules! xml_list {
                     let table = &mut $itable;
                 )?
                 $(
-                    let mut $any = <$anyty>::default();
-                    let slot = &mut $any;
+                    let mut any_extensions: $anyty = ::std::default::Default::default();
+                    let slot = &mut any_extensions;
                 )?
 
                 while let Some(node) = deserializer.next() {
@@ -118,7 +120,7 @@ macro_rules! xml_list {
                     $($afield: rt::fast_item!(@done $kind $afield),)*
                     $ifield,
                     $($itable,)?
-                    $($any,)?
+                    $(any_extensions: ::std::convert::identity::<$anyty>(any_extensions),)?
                 });
                 Ok(())
             }
@@ -139,9 +141,9 @@ macro_rules! xml_list {
                 #[allow(unused_variables)]
                 let (table, slot) = (&(), &());
                 $(let table = &self.$itable;)?
-                $(let slot = &self.$any;)?
+                $(let slot: &$anyty = &self.any_extensions;)?
 
-                let start = rt::Start::write(serializer, $tag, $ns, $force, [], None)?;
+                let start = rt::Start::write(serializer, $tag, $ns, true $(&& $force)?, [], None)?;
                 $(rt::write_attribute(serializer, stringify!($afield), "", &self.$afield)?;)*
                 let mut foreign = rt::Foreign::write_attributes(serializer, $ns, slot, &[])?;
                 foreign.declare_items(serializer, $ns, &self.$ifield, table)?;
@@ -161,7 +163,10 @@ macro_rules! xml_list {
                 &'a self,
                 collector: &mut $crate::model::domain::xml::rt::NamespaceCollector<'a>,
             ) {
-                $(collector.slot(&self.$any);)?
+                $(
+                    let slot: &$anyty = &self.any_extensions;
+                    collector.slot(slot);
+                )?
                 $(collector.table(&self.$itable);)?
             }
         }
