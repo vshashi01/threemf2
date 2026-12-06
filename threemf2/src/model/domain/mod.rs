@@ -1,6 +1,9 @@
 /// Defines the type representing the 3MF Model element and elements and attributes related to it.
 pub mod model;
 
+/// The namespaces declared on the 3MF Model element and the document scopes that reuse them.
+pub(crate) mod namespaces;
+
 /// Defines the type representing the Metadata element and other elements and attributes related to it.
 pub mod metadata;
 

@@ -62,7 +62,8 @@ The `domain/` directory contains the Rust types that map directly to the 3MF XML
 
 | File(s)                                                                                   | Contents                                                                                                      |
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `model.rs`                                                                                | `Model`, the root element, and the namespace tracking used when writing it (`used_namespaces`).  |
+| `model.rs`                                                                                | `Model`, the root element.                                                                     |
+| `namespaces.rs`                                                                           | The namespaces declared on `<model>` (`used_namespaces`) and the document scopes (see [Section 6.2](#62-namespace-tracking)). |
 | `resources.rs`, `object.rs`, `mesh.rs`, `component.rs`, `build.rs`, `metadata.rs`         | Core specification: resources, objects and their shapes (`ObjectKind`), meshes, components, build items.    |
 | `triangle_set.rs`, `beamlattice.rs`, `boolean.rs`, `displacement.rs`, `material.rs`, `slice.rs` | Extensions: triangle sets, beam lattice, boolean operations, displacement, materials, slices.           |
 | `types.rs`, `transform.rs`, `constants.rs`                                                | Compact value types (see [Section 8](#8-compact-type-system)), transforms and shared constants.              |
@@ -200,14 +201,14 @@ The extensions the library models are listed once, in `KNOWN_EXTENSIONS` ([three
 
 ### 6.2. Namespace tracking
 
-When a model is written, every namespace it uses is declared once, on `<model>`:
+When a model is written, every namespace it uses is declared once, on `<model>`. All of this lives in [namespaces.rs](src/model/domain/namespaces.rs):
 
-- **Known extensions**: `Model::used_namespaces()` ([model.rs](src/model/domain/model.rs)) reports the extensions the model uses (`uses_<ext>_ns` checks), plus the extensions listed in `requiredextensions` / `recommendedextensions`. `<model>` declares the prefixes of these from `KNOWN_EXTENSIONS`; the others are left out.
+- **Known extensions**: `Model::used_namespaces()` reports the extensions the model uses (`uses_<ext>_ns` checks), plus the extensions listed in `requiredextensions` / `recommendedextensions`. `<model>` declares the prefixes of these from `KNOWN_EXTENSIONS`; the others are left out.
 - **Nested elements**: Elements below `<model>` also list prefixes, so that they are valid XML when written on their own. Inside a model they declare nothing: the namespaces the model uses are already in scope, and the ones it does not use are left out.
 - **Unknown extensions** listed in `requiredextensions` / `recommendedextensions` are declared on `<model>` with the prefix they were read with.
 - **Foreign content** that uses a known 3MF namespace is found by the `ForeignContent` walk ([foreign/any.rs](src/model/domain/foreign/any.rs)) and declared on `<model>` too. `xml_struct!` and `xml_list!` generate the walk from each type's slot, child element and entry table fields, so it follows the type definitions. Foreign content in any other namespace declares it where it is written (see [Section 7.3](#73-writing)).
 
-Nested elements are written by separate `ToXml` calls that only share the serializer, which can only hold `'static` prefixes. The document-wide information is therefore kept in two thread-local scopes for the duration of the `<model>` write: `DocumentNamespaces` (the namespaces the model uses) and, with `any`, `DocumentPrefixes` (the unknown extension prefixes declared on `<model>`).
+Nested elements are written by separate `ToXml` calls that only share the serializer, which can only hold `'static` prefixes. The document-wide information is therefore kept in two thread-local scopes for the duration of the `<model>` write: `DocumentScope` (a flag that a model is being written, so that nested elements declare nothing) and, with `any`, `DocumentPrefixes` (the unknown extension prefixes declared on `<model>`).
 
 ### 6.3. Unknown extensions
 

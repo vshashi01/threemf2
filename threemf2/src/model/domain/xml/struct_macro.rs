@@ -31,12 +31,12 @@
 //!   alternative (`Variant(AnyElement)`) takes the first foreign element when no other value was
 //!   read, as for the shape of a 3MF object.
 //! - `prefixes`: an array of the `(prefix, namespace)` pairs declared on the start tag unless
-//!   already in scope. Inside a document (see `document_namespaces`) only the namespaces the document uses
-//!   are declared; written on its own, a type declares all of them.
+//!   already in scope. Inside a document (see `document_namespaces`) nothing is declared; written on
+//!   its own, a type declares all of them.
 //! - `document_namespaces: path` (optional): marks the type as the root of a document. Called
 //!   with `&self` before the start tag is written; returns the namespaces the whole document
-//!   uses (`Vec<ThreemfNamespace>`). Namespaces in `prefixes` of this type and of every element
-//!   below it that the document does not use are not declared.
+//!   uses (`Vec<ThreemfNamespace>`). The type declares those of its `prefixes`, and the elements
+//!   below it declare none (see `namespaces::DocumentScope`).
 //! - `start_hook: path` (optional): called right after the start tag is opened with
 //!   `(&self, &mut Serializer)`; returns the `(prefix, namespace)` pairs it declared.
 //! - `self_closing: true` (optional): write `<tag ... />` when no child element is present
@@ -221,13 +221,20 @@ macro_rules! xml_struct {
                 #[allow(unused_imports)]
                 use ::instant_xml::ToXml;
 
-                $(
-                    #[allow(unused_variables)]
-                    let _document_namespaces =
-                        $crate::model::domain::xml::struct_macro::DocumentNamespaces::enter(&$doc(self));
-                )?
-                let context =
-                    $crate::model::domain::xml::struct_macro::prefix_context($ns, $force, $prefixes);
+                // The root element of a document declares the namespaces it uses, then marks the
+                // document so that the elements below it declare nothing.
+                let document: ::std::option::Option<
+                    ::std::vec::Vec<$crate::threemf_namespaces::ThreemfNamespace>,
+                > = ::std::option::Option::None $(.or_else(|| ::std::option::Option::Some($doc(self))))?;
+                let context = $crate::model::domain::namespaces::prefix_context(
+                    $ns,
+                    $force,
+                    $prefixes,
+                    document.as_deref(),
+                );
+                let _document_scope = document
+                    .is_some()
+                    .then($crate::model::domain::namespaces::DocumentScope::enter);
                 let element = serializer.write_start($tag, $ns, Some(context))?;
 
                 #[allow(unused_variables)]
@@ -239,7 +246,7 @@ macro_rules! xml_struct {
                     // Foreign content in the whole subtree reuses the hook's declarations.
                     #[cfg(feature = "any")]
                     let _document_prefixes =
-                        $crate::model::domain::any::write::DocumentPrefixes::enter(&declared);
+                        $crate::model::domain::namespaces::DocumentPrefixes::enter(&declared);
                 )?
 
                 $(
@@ -349,67 +356,3 @@ macro_rules! xml_struct {
 }
 
 pub(crate) use xml_struct;
-
-/// Builds the start tag context of an element with default namespace `ns` that declares
-/// `prefixes`.
-///
-/// Inside a document, the namespaces the document does not use are left out. Blank entries are
-/// skipped by the serializer.
-#[cfg(feature = "write")]
-pub(crate) fn prefix_context<const N: usize>(
-    ns: &'static str,
-    force_prefix: bool,
-    prefixes: [(&'static str, &'static str); N],
-) -> instant_xml::ser::Context<N> {
-    let mut context = instant_xml::ser::Context::<N>::default();
-    context.default_ns = ns;
-    context.force_prefix = force_prefix;
-    context.prefixes = prefixes.map(|(prefix, ns)| match DocumentNamespaces::is_unused(ns) {
-        true => instant_xml::ser::Prefix::default(),
-        false => instant_xml::ser::Prefix { prefix, ns },
-    });
-    context
-}
-
-#[cfg(feature = "write")]
-thread_local! {
-    static DOCUMENT_NAMESPACES: std::cell::RefCell<Option<Vec<String>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// The namespaces used by the document (model) being written.
-///
-/// Nested elements are written by separate `ToXml` calls that only share the serializer, so the
-/// set is kept here for the duration of the root element's write. Each element then leaves the
-/// namespaces of its `prefixes` that the document does not use undeclared.
-#[cfg(feature = "write")]
-pub(crate) struct DocumentNamespaces {
-    previous: Option<Vec<String>>,
-}
-
-#[cfg(feature = "write")]
-impl DocumentNamespaces {
-    /// Makes `used` the namespaces of the current document until the returned guard is dropped.
-    pub(crate) fn enter(used: &[crate::threemf_namespaces::ThreemfNamespace]) -> Self {
-        let uris = used.iter().map(|ns| ns.uri().to_owned()).collect();
-        let previous = DOCUMENT_NAMESPACES.with(|d| d.replace(Some(uris)));
-        Self { previous }
-    }
-
-    /// Returns `true` if a document is being written and it does not use `ns`.
-    pub(crate) fn is_unused(ns: &str) -> bool {
-        DOCUMENT_NAMESPACES.with(|d| {
-            d.borrow()
-                .as_ref()
-                .is_some_and(|used| !used.iter().any(|uri| uri == ns))
-        })
-    }
-}
-
-#[cfg(feature = "write")]
-impl Drop for DocumentNamespaces {
-    fn drop(&mut self) {
-        let previous = self.previous.take();
-        DOCUMENT_NAMESPACES.with(|d| *d.borrow_mut() = previous);
-    }
-}

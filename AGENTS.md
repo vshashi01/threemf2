@@ -20,7 +20,7 @@
 - **3MF Extensions**: Current and future 3MF extensions are not gated as features - they are always available. When adding an extension:
   - In [threemf_namespaces.rs](threemf2/src/threemf_namespaces.rs), add its `_NS` and `_PREFIX` constants and a `ThreemfNamespace` variant with arms in `uri()` and `prefix()`
   - Add the variant to `KNOWN_EXTENSIONS`, so that `<model>` declares its prefix, the namespace lookups find it, and the prefix is never assigned to foreign content
-  - Add a `uses_<ext>_ns` check to `Model::used_namespaces` in [model.rs](threemf2/src/model/domain/model.rs), so that the prefix is declared only when the document uses the extension
+  - Add a `uses_<ext>_ns` check to `Model::used_namespaces` in [namespaces.rs](threemf2/src/model/domain/namespaces.rs), so that the prefix is declared only when the document uses the extension
   - Give each new type a foreign content slot wherever the schema allows `xs:any` / `xs:anyAttribute` (see Foreign content below)
 - **Derive macros**: Feature-gate serialization derives (`#[cfg_attr(feature = "write", derive(ToXml))]`, etc.)
 - **XML macros**: Types with foreign content slots implement their XML with the crate's macros instead of derives:
