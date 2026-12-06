@@ -5,19 +5,22 @@ use instant_xml::ToXml;
 use instant_xml::FromXml;
 
 use crate::{
-    model::domain::{
-        any_extensions::AnyExtensions, build::Build, metadata::Metadata, object::ObjectKind,
-        resources::Resources,
+    model::{
+        StrResource,
+        domain::{
+            any_extensions::AnyExtensions, build::Build, metadata::Metadata, object::ObjectKind,
+            resources::Resources,
+        },
     },
     threemf_namespaces::ThreemfNamespace,
 };
 
 #[cfg(any(feature = "read", feature = "write"))]
 use crate::model::domain::xml_struct::xml_struct;
-#[cfg(any(feature = "read", feature = "write"))]
-use crate::threemf_namespaces::CORE_NS;
 #[cfg(feature = "write")]
 use crate::threemf_namespaces::known_extension_prefixes;
+#[cfg(any(feature = "read", feature = "write"))]
+use crate::threemf_namespaces::{CORE_NS, XML_NS};
 
 /// Represents a 3MF model, the root element containing resources and build configuration.
 ///
@@ -27,6 +30,9 @@ use crate::threemf_namespaces::known_extension_prefixes;
 pub struct Model {
     /// Measurement unit for the model.
     pub unit: Option<Unit>,
+
+    /// Language of the model's text content (`xml:lang`), such as `en-US`.
+    pub lang: Option<StrResource>,
 
     /// Required extension namespaces for this model.
     pub requiredextensions: ThreemfExtensions,
@@ -58,6 +64,7 @@ xml_struct! {
         prefixes: known_extension_prefixes(),
         force_prefix: false,
         attributes: {
+            lang: Option<StrResource> => (XML_NS, "lang"),
             unit: Option<Unit> => ("", "unit"),
             requiredextensions: ThreemfExtensions => ("", "requiredextensions"),
             recommendedextensions: ThreemfExtensions => ("", "recommendedextensions"),
@@ -773,6 +780,7 @@ mod write_tests {
             CORE_NS,
         );
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
@@ -830,6 +838,26 @@ mod write_tests {
         assert_eq!(model_string, xml_string);
     }
 
+    #[test]
+    pub fn toxml_model_lang_test() {
+        // `xml:lang` needs no namespace declaration and is written before `unit`.
+        let xml_string = format!(
+            r#"<model xmlns="{CORE_NS}" xml:lang="en-US" unit="millimeter"><resources></resources><build></build></model>"#,
+        );
+        let model = Model {
+            unit: Some(Unit::Millimeter),
+            lang: Some("en-US".into()),
+            requiredextensions: ThreemfExtensions::default(),
+            recommendedextensions: ThreemfExtensions::default(),
+            metadata: vec![],
+            resources: Resources::default(),
+            build: Build::default(),
+            any_extensions: Default::default(),
+        };
+
+        assert_eq!(to_string(&model).unwrap(), xml_string);
+    }
+
     #[derive(Debug, ToXml, PartialEq, Eq)]
     struct UnitsType {
         unit: Vec<Unit>,
@@ -856,6 +884,7 @@ mod write_tests {
     #[test]
     fn test_used_namespaces_simple_model() {
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
@@ -925,6 +954,7 @@ mod write_tests {
     #[test]
     fn test_used_namespaces_with_prod() {
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
@@ -997,6 +1027,7 @@ mod write_tests {
     #[test]
     fn test_used_namespaces_with_beamlattice() {
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
@@ -1088,6 +1119,7 @@ mod write_tests {
     #[test]
     fn test_used_namespaces_with_beamlattice_balls() {
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
@@ -1187,6 +1219,7 @@ mod write_tests {
     #[test]
     fn test_used_namespaces_with_trianglesets() {
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
@@ -1262,6 +1295,7 @@ mod write_tests {
     #[test]
     fn test_used_namespaces_with_boolean_object() {
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
@@ -1327,6 +1361,7 @@ mod write_tests {
     #[test]
     fn test_used_namespaces_with_slices() {
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
@@ -1386,6 +1421,7 @@ mod write_tests {
     #[test]
     fn test_used_namespaces_multiple_extensions() {
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
@@ -1513,6 +1549,7 @@ mod write_tests {
     #[test]
     fn test_used_namespaces_with_material() {
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
@@ -1589,6 +1626,7 @@ mod write_tests {
     #[test]
     fn test_used_namespaces_with_displacement() {
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
@@ -1644,6 +1682,7 @@ mod write_tests {
             MATERIAL_PREFIX,
         );
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
@@ -1724,6 +1763,7 @@ mod memory_optimized_read_tests {
         assert_eq!(
             model,
             Model {
+                lang: None,
                 unit: None, //ToDo: Set the default value when unit is not supplied.
                 requiredextensions: ThreemfExtensions::default(),
                 recommendedextensions: ThreemfExtensions::default(),
@@ -1800,6 +1840,8 @@ mod memory_optimized_read_tests {
             Model {
                 // xmlns: None,
                 unit: Some(Unit::Millimeter),
+                // `xml:lang` is a field of the model, read with and without the `any` feature.
+                lang: Some("en-us".into()),
                 requiredextensions: ThreemfExtensions::default(),
                 recommendedextensions: ThreemfExtensions::default(),
                 metadata: vec![Metadata {
@@ -1860,21 +1902,9 @@ mod memory_optimized_read_tests {
                     }],
                     any_extensions: Default::default(),
                 },
-                any_extensions: xml_lang_extensions(),
+                any_extensions: Default::default(),
             }
         );
-    }
-
-    /// `xml:lang` is foreign (`##other`) content of `<model>`: kept with the `any` feature.
-    fn xml_lang_extensions() -> crate::model::domain::any_extensions::AnyExtensions {
-        #[allow(unused_mut)]
-        let mut extensions = crate::model::domain::any_extensions::AnyExtensions::default();
-        #[cfg(feature = "any")]
-        extensions
-            .attributes_mut()
-            .set(crate::model::domain::any::XML_NS, "lang", "en-us")
-            .unwrap();
-        extensions
     }
 
     #[derive(FromXml, Debug, PartialEq, Eq)]
@@ -1922,6 +1952,7 @@ mod memory_optimized_read_tests {
         assert_eq!(
             model,
             Model {
+                lang: None,
                 unit: Some(Unit::Millimeter),
                 requiredextensions: ThreemfExtensions::default(),
                 recommendedextensions: ThreemfExtensions::default(),

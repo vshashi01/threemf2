@@ -456,6 +456,7 @@ fn validate_simple_boolean_difference() {
     };
 
     let write_package = build_package(Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[ThreemfNamespace::Boolean]),
         recommendedextensions: ThreemfExtensions::default(),
@@ -572,6 +573,7 @@ fn validate_simple_boolean_intersection() {
     };
 
     let write_package = build_package(Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[ThreemfNamespace::Boolean]),
         recommendedextensions: ThreemfExtensions::default(),
@@ -706,6 +708,7 @@ fn validate_boolean_with_multiple_operands() {
     };
 
     let write_package = build_package(Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[ThreemfNamespace::Boolean]),
         recommendedextensions: ThreemfExtensions::default(),
@@ -840,6 +843,7 @@ fn validate_nested_boolean_shapes() {
     };
 
     let write_package = build_package(Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[ThreemfNamespace::Boolean]),
         recommendedextensions: ThreemfExtensions::default(),
@@ -987,6 +991,7 @@ fn validate_boolean_with_production_extension() {
     };
 
     let write_package = build_package(Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[ThreemfNamespace::Boolean]),
         recommendedextensions: ThreemfExtensions::default(),

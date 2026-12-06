@@ -707,6 +707,7 @@ mod tests {
     #[test]
     fn test_empty_model_error() {
         let model = Model {
+            lang: None,
             unit: None,
             metadata: vec![],
             resources: Resources {

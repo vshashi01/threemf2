@@ -89,6 +89,7 @@ fn validate_simple_mesh_against_core_xsd() {
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::default(),
         recommendedextensions: ThreemfExtensions::default(),
@@ -221,6 +222,7 @@ fn validate_model_with_metadata_against_core_xsd() {
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::default(),
         recommendedextensions: ThreemfExtensions::default(),
@@ -374,6 +376,7 @@ fn validate_model_with_different_units() {
         };
 
         let model = Model {
+            lang: None,
             unit: Some(unit.clone()),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),

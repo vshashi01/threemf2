@@ -129,6 +129,7 @@ fn validate_simple_trianglesets() {
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::default(),
         recommendedextensions: ThreemfExtensions::new(&[ThreemfNamespace::CoreTriangleSet]),
@@ -271,6 +272,7 @@ fn validate_trianglesets_with_ref_ranges() {
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::default(),
         recommendedextensions: ThreemfExtensions::new(&[ThreemfNamespace::CoreTriangleSet]),

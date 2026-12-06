@@ -169,6 +169,7 @@ fn validate_simple_slice() {
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[ThreemfNamespace::Slice]),
         recommendedextensions: ThreemfExtensions::default(),
@@ -395,6 +396,7 @@ fn validate_slice_multiple_polygons() {
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::default(), // FullRes doesn't require slice extension
         recommendedextensions: ThreemfExtensions::new(&[ThreemfNamespace::Slice]),

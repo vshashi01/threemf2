@@ -244,7 +244,13 @@ macro_rules! xml_struct {
 
                 $(
                     if ToXml::present(&self.$afield) {
-                        serializer.write_attr($aname, $ans, &self.$afield)?;
+                        // The `xml` prefix is bound without a declaration, so the serializer
+                        // does not know it; write the qualified name directly.
+                        if $ans == $crate::threemf_namespaces::XML_NS {
+                            serializer.write_attr(concat!("xml:", $aname), "", &self.$afield)?;
+                        } else {
+                            serializer.write_attr($aname, $ans, &self.$afield)?;
+                        }
                     }
                 )*
 

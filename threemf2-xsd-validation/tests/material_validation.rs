@@ -131,6 +131,7 @@ fn validate_simple_colorgroup() {
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[ThreemfNamespace::Material]),
         recommendedextensions: ThreemfExtensions::default(),
@@ -294,6 +295,7 @@ fn validate_texture2d_with_uv_mapping() {
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[ThreemfNamespace::Material]),
         recommendedextensions: ThreemfExtensions::default(),
@@ -493,6 +495,7 @@ fn validate_multi_properties() {
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[ThreemfNamespace::Material]),
         recommendedextensions: ThreemfExtensions::default(),
@@ -652,6 +655,7 @@ fn validate_vertex_color_application() {
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[ThreemfNamespace::Material]),
         recommendedextensions: ThreemfExtensions::default(),

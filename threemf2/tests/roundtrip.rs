@@ -55,6 +55,7 @@ mod tests {
         };
 
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),

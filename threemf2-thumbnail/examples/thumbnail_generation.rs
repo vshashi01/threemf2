@@ -238,6 +238,7 @@ fn create_cube_model() -> Model {
     };
 
     Model {
+        lang: None,
         unit: None,
         metadata: vec![],
         resources,

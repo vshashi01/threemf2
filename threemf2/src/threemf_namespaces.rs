@@ -5,6 +5,9 @@ use crate::model::StrResource;
 /// Core 3MF namespace URI.
 pub const CORE_NS: &str = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
 
+/// Namespace URI bound to the reserved `xml` prefix, as in `xml:lang`.
+pub const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+
 /// Triangle Set extension namespace URI.
 pub const CORE_TRIANGLESET_NS: &str =
     "http://schemas.microsoft.com/3dmanufacturing/trianglesets/2021/07";

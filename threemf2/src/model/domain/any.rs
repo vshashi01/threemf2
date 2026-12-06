@@ -16,8 +16,7 @@ use crate::{model::StrResource, threemf_namespaces::CORE_NS};
 
 pub use crate::model::domain::any_extensions::AnyError;
 
-/// Namespace URI bound to the reserved `xml` prefix.
-pub const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+pub use crate::threemf_namespaces::XML_NS;
 
 /// Namespace URI bound to the reserved `xmlns` prefix.
 pub const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";

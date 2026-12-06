@@ -182,6 +182,7 @@ pub enum ProductionExtensionError {
 ///   models referenced by the root model or other sub-models.
 pub struct ModelBuilder {
     unit: Option<Unit>,
+    lang: StrResource,
     requiredextensions: Vec<ThreemfNamespace>,
     recommendedextensions: Vec<ThreemfNamespace>,
     metadata: Vec<Metadata>,
@@ -222,6 +223,9 @@ pub struct ModelBuilder {
 any_extensions_builder_methods!(ModelBuilder);
 
 impl ModelBuilder {
+    /// Language (`xml:lang`) of models built without calling [`ModelBuilder::lang`].
+    pub const DEFAULT_LANG: &str = "en-US";
+
     /// Create a new `ModelBuilder` with default values.
     ///
     /// # Parameters
@@ -230,9 +234,12 @@ impl ModelBuilder {
     /// - `is_root`: Whether this is a root model (`true`) or sub-model (`false`)
     ///
     /// Root models must have a Build section, while sub-models cannot have one.
+    /// The language (`xml:lang`) is [`ModelBuilder::DEFAULT_LANG`] until set with
+    /// [`ModelBuilder::lang`].
     pub fn new(unit: Unit, is_root: bool) -> Self {
         Self {
             unit: Some(unit),
+            lang: StrResource::new(Self::DEFAULT_LANG),
             requiredextensions: vec![],
             recommendedextensions: vec![],
             metadata: Vec::new(),
@@ -260,6 +267,15 @@ impl ModelBuilder {
     /// This can be called multiple times; the last value set will be used.
     pub fn unit(&mut self, unit: Unit) -> &mut Self {
         self.unit = Some(unit);
+        self
+    }
+
+    /// Set the language of the model's text content (`xml:lang`), such as `de-DE`.
+    ///
+    /// Defaults to [`ModelBuilder::DEFAULT_LANG`]. This can be called multiple times; the last
+    /// value set will be used.
+    pub fn lang(&mut self, lang: &str) -> &mut Self {
+        self.lang = StrResource::new(lang);
         self
     }
 
@@ -907,6 +923,7 @@ impl ModelBuilder {
 
         Ok(Model {
             unit: self.unit,
+            lang: Some(self.lang),
             requiredextensions,
             recommendedextensions,
             metadata: self.metadata,
@@ -4806,6 +4823,8 @@ mod tests {
         let model = builder.build().unwrap();
 
         assert_eq!(model.unit, Some(Unit::Millimeter));
+        // Not set, so the default.
+        assert_eq!(model.lang.as_deref(), Some(ModelBuilder::DEFAULT_LANG));
         assert_eq!(model.metadata.len(), 1);
         assert_eq!(model.metadata[0].name.as_ref(), "Application");
         assert_eq!(model.resources.object.len(), 1);
@@ -4845,7 +4864,7 @@ mod tests {
         let mut builder = ModelBuilder::new(Unit::Millimeter, true);
 
         // First pass
-        builder.unit(Unit::Centimeter);
+        builder.unit(Unit::Centimeter).lang("de-DE");
         let obj1_id = builder
             .add_mesh_object(|obj| {
                 obj.name("First");
@@ -4869,6 +4888,7 @@ mod tests {
 
         let model = builder.build().unwrap();
         assert_eq!(model.unit, Some(Unit::Centimeter));
+        assert_eq!(model.lang.as_deref(), Some("de-DE"));
         assert_eq!(model.metadata.len(), 1);
         assert_eq!(model.resources.object.len(), 2);
         assert_eq!(model.build.item.len(), 2);

@@ -281,6 +281,7 @@ mod validator_tests {
     #[test]
     fn validate_model_basic() {
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: Default::default(),
             recommendedextensions: Default::default(),

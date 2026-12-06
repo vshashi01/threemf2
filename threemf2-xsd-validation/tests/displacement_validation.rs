@@ -29,6 +29,7 @@ const DISPLACEMENT_XSD: &str = include_str!("data/xsd/3mf-displacement-1.0.0.xsd
 #[test]
 fn validate_displacement_model_schema() {
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[ThreemfNamespace::Displacement]),
         recommendedextensions: ThreemfExtensions::default(),

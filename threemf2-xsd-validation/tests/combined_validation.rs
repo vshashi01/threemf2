@@ -184,6 +184,7 @@ fn validate_beamlattice_with_trianglesets() {
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[
             ThreemfNamespace::BeamLattice,

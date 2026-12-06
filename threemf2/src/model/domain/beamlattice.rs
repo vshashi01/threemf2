@@ -961,6 +961,7 @@ mod memory_optimized_read_tests {
         assert_eq!(
             mesh,
             Model {
+                lang: None,
                 unit: None,
                 requiredextensions: ThreemfExtensions::new(&[
                     ThreemfNamespace::BeamLattice,

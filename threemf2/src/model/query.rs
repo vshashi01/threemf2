@@ -58,6 +58,11 @@ impl<'a> ModelView<'a> {
         self.model.unit.clone().unwrap_or(Unit::Millimeter)
     }
 
+    /// Returns the language of the model's text content (`xml:lang`), if any.
+    pub fn lang(&self) -> Option<&'a str> {
+        self.model.lang.as_deref()
+    }
+
     /// Returns the number of objects in the model.
     pub fn object_count(&self) -> usize {
         self.model.resources.object.len()

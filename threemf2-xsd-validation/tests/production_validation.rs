@@ -107,6 +107,7 @@ fn validate_simple_production_model_with_uuids() {
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[ThreemfNamespace::Prod]),
         recommendedextensions: ThreemfExtensions::default(),
@@ -254,6 +255,7 @@ fn validate_production_model_with_components() {
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[ThreemfNamespace::Prod]),
         recommendedextensions: ThreemfExtensions::default(),

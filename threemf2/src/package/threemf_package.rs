@@ -486,6 +486,7 @@ mod tests {
             let mut writer = Cursor::new(bytes);
             let threemf = ThreemfPackage::new(
                 Model {
+                    lang: None,
                     unit: Some(model::Unit::Centimeter),
                     requiredextensions: ThreemfExtensions::default(),
                     recommendedextensions: ThreemfExtensions::default(),
@@ -572,6 +573,7 @@ mod tests {
 
         let package = ThreemfPackage::new(
             Model {
+                lang: None,
                 unit: Some(model::Unit::Millimeter),
                 requiredextensions: ThreemfExtensions::default(),
                 recommendedextensions: ThreemfExtensions::default(),
@@ -671,6 +673,7 @@ mod tests {
 
         let package = ThreemfPackage::new(
             Model {
+                lang: None,
                 unit: Some(model::Unit::Millimeter),
                 requiredextensions: ThreemfExtensions::default(),
                 recommendedextensions: ThreemfExtensions::default(),

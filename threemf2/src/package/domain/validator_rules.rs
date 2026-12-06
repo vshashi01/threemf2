@@ -400,6 +400,7 @@ mod tests {
 
     fn create_test_model(resources: Resources, build: Build) -> Model {
         Model {
+            lang: None,
             unit: None,
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),

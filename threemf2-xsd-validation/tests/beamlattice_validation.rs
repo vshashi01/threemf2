@@ -165,6 +165,7 @@ fn validate_simple_beamlattice() {
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[ThreemfNamespace::BeamLattice]),
         recommendedextensions: ThreemfExtensions::default(),
@@ -328,6 +329,7 @@ fn validate_beamlattice_with_balls() {
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[
             ThreemfNamespace::BeamLattice,
