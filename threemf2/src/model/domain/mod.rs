@@ -42,20 +42,12 @@ pub mod displacement;
 
 pub mod types;
 
-/// Owned foreign XML content for the `xs:any` and `xs:anyAttribute` extension points.
+mod foreign;
 #[cfg(feature = "any")]
-pub mod any;
-
-/// Always-present containers for foreign XML content, populated with the `any` feature.
-pub mod any_extensions;
-
-#[cfg(feature = "read")]
-pub(crate) mod xml_helpers;
+pub use foreign::any;
+pub use foreign::any_extensions;
 
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-pub(crate) mod xml_struct;
-
-#[cfg(any(feature = "read", feature = "write", feature = "any"))]
-pub(crate) mod xml_item;
+pub(crate) mod xml;
 
 mod constants;

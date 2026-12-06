@@ -13,7 +13,7 @@ use crate::{
 };
 
 #[cfg(feature = "read")]
-use crate::model::domain::xml_helpers::read_attribute;
+use crate::model::domain::xml::helpers::read_attribute;
 
 /// Key-value metadata associated with a 3MF model or object.
 ///
@@ -197,7 +197,7 @@ impl MetadataGroup {
 }
 
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-crate::model::domain::xml_struct::xml_struct! {
+crate::model::domain::xml::xml_struct! {
     MetadataGroup {
         tag: "metadatagroup",
         ns: CORE_NS,

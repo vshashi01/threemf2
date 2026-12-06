@@ -1,5 +1,5 @@
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-use crate::model::domain::xml_struct::xml_struct;
+use crate::model::domain::xml::xml_struct;
 use crate::model::domain::{
     any_extensions::{AnyAttributeExtensions, AnyExtensions},
     displacement::{Disp2DGroup, Displacement2D, NormVectorGroup},

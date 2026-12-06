@@ -66,8 +66,8 @@ The `domain/` directory contains the Rust types that map directly to the 3MF XML
 | `resources.rs`, `object.rs`, `mesh.rs`, `component.rs`, `build.rs`, `metadata.rs`         | Core specification: resources, objects and their shapes (`ObjectKind`), meshes, components, build items.    |
 | `triangle_set.rs`, `beamlattice.rs`, `boolean.rs`, `displacement.rs`, `material.rs`, `slice.rs` | Extensions: triangle sets, beam lattice, boolean operations, displacement, materials, slices.           |
 | `types.rs`, `transform.rs`, `constants.rs`                                                | Compact value types (see [Section 8](#8-compact-type-system)), transforms and shared constants.              |
-| `any.rs`, `any_extensions.rs`                                                             | Foreign content (see [Section 7](#7-foreign-content-any-feature)).                                          |
-| `xml_struct.rs`, `xml_item.rs`, `xml_helpers.rs`                                          | The XML macros and helpers (see [Section 3.2](#32-xml-serialization)).                                     |
+| `foreign/` (`any.rs`, `any_extensions.rs`)                                                 | Foreign content, public as `domain::any` and `domain::any_extensions` (see [Section 7](#7-foreign-content-any-feature)). |
+| `xml/` (`struct_macro.rs`, `list.rs`, `item.rs`, `helpers.rs`)                            | The XML macros and helpers, crate-private (see [Section 3.2](#32-xml-serialization)).                    |
 
 ### 3.2. XML serialization
 
@@ -86,12 +86,12 @@ Domain types are serialized with [`instant-xml`](https://crates.io/crates/instan
 
 **Crate macros.** The `instant-xml` derive drops unknown attributes and elements and has no hook to keep them. Every type with a foreign content slot therefore implements `FromXml` / `ToXml` with the crate's macros instead. They produce the same XML as the derive for the listed fields, and with the `any` feature they also read and write the foreign content:
 
-- **`xml_struct!`** ([xml_struct.rs](src/model/domain/xml_struct.rs)) for elements with attributes, child elements and list entries, such as `<object>` or `<build>`. Optional inputs cover the few special cases:
+- **`xml_struct!`** ([xml/struct_macro.rs](src/model/domain/xml/struct_macro.rs)) for elements with attributes, child elements and list entries, such as `<object>` or `<build>`. Optional inputs cover the few special cases:
   - `shape`: the first foreign element becomes an object's shape (`ObjectKind::Any`) when it has no known shape.
   - `document_namespaces` and `start_hook`: used by `Model` only, for the document-wide namespace declarations (see [Section 6.2](#62-namespace-tracking)).
   - `self_closing`: writes `<item ... />` when no child element is present.
-- **`xml_list!`** ([xml_item.rs](src/model/domain/xml_item.rs)) for list elements with numerous entries, such as `<vertices>` or `<triangles>`. Their entries do not carry their own foreign content field; the list keeps it in a per-entry table (see [Section 7.1](#71-where-foreign-content-is-stored)).
-- **`fast_item!` / `xml_item!`** ([xml_item.rs](src/model/domain/xml_item.rs)) for those entries (`<vertex>`, `<triangle>`, `<beam>`, ...). `fast_item!` reads attributes straight from the bytes for the hot loops of large meshes.
+- **`xml_list!`** ([xml/list.rs](src/model/domain/xml/list.rs)) for list elements with numerous entries, such as `<vertices>` or `<triangles>`. Their entries do not carry their own foreign content field; the list keeps it in a per-entry table (see [Section 7.1](#71-where-foreign-content-is-stored)).
+- **`fast_item!` / `xml_item!`** ([xml/item.rs](src/model/domain/xml/item.rs)) for those entries (`<vertex>`, `<triangle>`, `<beam>`, ...). `fast_item!` reads attributes straight from the bytes for the hot loops of large meshes.
 
 `Metadata` is the one type written by hand ([metadata.rs](src/model/domain/metadata.rs)): its value is the element's text, which the macros do not handle.
 
@@ -205,7 +205,7 @@ When a model is written, every namespace it uses is declared once, on `<model>`:
 - **Known extensions**: `Model::used_namespaces()` ([model.rs](src/model/domain/model.rs)) reports the extensions the model uses (`uses_<ext>_ns` checks), plus the extensions listed in `requiredextensions` / `recommendedextensions`. `<model>` declares the prefixes of these from `KNOWN_EXTENSIONS`; the others are left out.
 - **Nested elements**: Elements below `<model>` also list prefixes, so that they are valid XML when written on their own. Inside a model they declare nothing: the namespaces the model uses are already in scope, and the ones it does not use are left out.
 - **Unknown extensions** listed in `requiredextensions` / `recommendedextensions` are declared on `<model>` with the prefix they were read with.
-- **Foreign content** that uses a known 3MF namespace is found by the `ForeignContent` walk ([any.rs](src/model/domain/any.rs)) and declared on `<model>` too. `xml_struct!` and `xml_list!` generate the walk from each type's slot, child element and entry table fields, so it follows the type definitions. Foreign content in any other namespace declares it where it is written (see [Section 7.3](#73-writing)).
+- **Foreign content** that uses a known 3MF namespace is found by the `ForeignContent` walk ([foreign/any.rs](src/model/domain/foreign/any.rs)) and declared on `<model>` too. `xml_struct!` and `xml_list!` generate the walk from each type's slot, child element and entry table fields, so it follows the type definitions. Foreign content in any other namespace declares it where it is written (see [Section 7.3](#73-writing)).
 
 Nested elements are written by separate `ToXml` calls that only share the serializer, which can only hold `'static` prefixes. The document-wide information is therefore kept in two thread-local scopes for the duration of the `<model>` write: `DocumentNamespaces` (the namespaces the model uses) and, with `any`, `DocumentPrefixes` (the unknown extension prefixes declared on `<model>`).
 
@@ -223,7 +223,7 @@ The 3MF schemas allow foreign content (`xs:any` / `xs:anyAttribute`, `namespace=
 
 ### 7.1. Where foreign content is stored
 
-Every type with an extension point has an always-present field ([any_extensions.rs](src/model/domain/any_extensions.rs)):
+Every type with an extension point has an always-present field ([foreign/any_extensions.rs](src/model/domain/foreign/any_extensions.rs)):
 
 | Type                      | Used for                                                                                    |
 | ------------------------- | ------------------------------------------------------------------------------------------- |
@@ -237,7 +237,7 @@ The fields exist in every build, so struct literals compile the same way with an
 
 List entries are numerous and read in hot loops, so they do not carry their own field. The list element keeps one table that maps an entry's index to its foreign content, and only entries that have foreign content appear in it.
 
-The content itself is owned ([any.rs](src/model/domain/any.rs)): `AnyAttribute` / `AnyAttributes` for attributes, and `AnyElement` / `AnyNode` for elements with their full subtree. Names are identified by namespace URI and local name; prefixes are only kept as hints. `AnyElement::encode` / `decode` convert to and from user types that implement `ToXml` / `FromXml`.
+The content itself is owned ([foreign/any.rs](src/model/domain/foreign/any.rs)): `AnyAttribute` / `AnyAttributes` for attributes, and `AnyElement` / `AnyNode` for elements with their full subtree. Names are identified by namespace URI and local name; prefixes are only kept as hints. `AnyElement::encode` / `decode` convert to and from user types that implement `ToXml` / `FromXml`.
 
 **Foreign object shapes.** An extension can replace an object's `<mesh>` or `<components>` with its own shape element. When an object has no known shape, its first foreign element is stored as `ObjectKind::Any`. Without the `any` feature such a shape is skipped, so `Object::kind` is `None`.
 
@@ -384,8 +384,8 @@ Performance benchmarks are in `threemf2-benches`. They measure reading (single m
 **If you want to...**
 
 - **Add a new 3MF extension** → Add its namespace, prefix and `ThreemfNamespace` variant to `threemf_namespaces.rs` and the variant to `KNOWN_EXTENSIONS`, add domain types in `model/domain/` (with foreign content slots where the schema allows them), update `Model::used_namespaces()`, add query views in `model/query.rs`, and add builder support in `model/builder.rs`. [AGENTS.md](../AGENTS.md) has the full checklist.
-- **Change serialization behavior** → Look at the type's `#[cfg_attr(...)]` derives, or, for types with foreign content, its `xml_struct!` / `xml_list!` / `fast_item!` invocation and the macros in `model/domain/xml_struct.rs` and `xml_item.rs`.
-- **Work on foreign content** → Read `model/domain/any.rs` (owned content, reading and writing) and `any_extensions.rs` (the slot types and the builder and view macros).
+- **Change serialization behavior** → Look at the type's `#[cfg_attr(...)]` derives, or, for types with foreign content, its `xml_struct!` / `xml_list!` / `fast_item!` invocation and the macros in `model/domain/xml/` (`struct_macro.rs`, `list.rs`, `item.rs`).
+- **Work on foreign content** → Read `model/domain/foreign/any.rs` (owned content, reading and writing) and `any_extensions.rs` (the slot types and the builder and view macros).
 - **Add a new package I/O feature** → Feature-gate the new code in `package/mod.rs`, add methods to `ThreemfPackage` or `ThreemfPackageLazyReader`, add tests in the same file.
 - **Add a new query API** → Add the view struct in `model/query.rs` (or `package/query.rs` for cross-model queries), add a public function that returns it.
 - **Fix a bug in type parsing** → Look at `model/domain/types.rs` for the custom type definitions (`Double`, `Color`, `OptionalResourceId`, etc.).

@@ -9,7 +9,7 @@ use crate::model::domain::beamlattice::BeamLattice;
 use crate::model::domain::constants;
 use crate::model::domain::triangle_set::TriangleSets;
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-use crate::model::domain::xml_struct::xml_struct;
+use crate::model::domain::xml::xml_struct;
 use crate::model::{Double, OptionalResourceId, OptionalResourceIndex, ResourceIndex};
 use crate::threemf_namespaces::BEAM_LATTICE_NS;
 #[cfg(feature = "write")]
@@ -91,7 +91,7 @@ pub struct Vertices {
 }
 
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-crate::model::domain::xml_item::xml_list! {
+crate::model::domain::xml::xml_list! {
     Vertices {
         tag: "vertices",
         ns: CORE_NS,
@@ -135,7 +135,7 @@ impl Vertex {
 }
 
 #[cfg(any(feature = "read", feature = "write"))]
-crate::model::domain::xml_item::fast_item! {
+crate::model::domain::xml::fast_item! {
     Vertex {
         tag: "vertex",
         ns: CORE_NS,
@@ -168,7 +168,7 @@ pub struct Triangles {
 }
 
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-crate::model::domain::xml_item::xml_list! {
+crate::model::domain::xml::xml_list! {
     Triangles {
         tag: "triangles",
         ns: CORE_NS,
@@ -220,7 +220,7 @@ pub struct Triangle {
 }
 
 #[cfg(any(feature = "read", feature = "write"))]
-crate::model::domain::xml_item::fast_item! {
+crate::model::domain::xml::fast_item! {
     Triangle {
         tag: "triangle",
         ns: CORE_NS,

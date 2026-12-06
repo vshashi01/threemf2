@@ -45,7 +45,7 @@ use crate::model::domain::any_extensions::{
     AnyAttributeExtensions, AnyExtensions, ItemAttributeExtensions,
 };
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-use crate::model::domain::xml_struct::xml_struct;
+use crate::model::domain::xml::xml_struct;
 use crate::{
     model::{
         Double, OptionalResourceId, OptionalResourceIndex, PathResource, ResourceId, ResourceIndex,
@@ -243,7 +243,7 @@ pub struct Vertices {
 }
 
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-crate::model::domain::xml_item::xml_list! {
+crate::model::domain::xml::xml_list! {
     Vertices {
         tag: "vertices",
         ns: SLICE_NS,
@@ -271,7 +271,7 @@ pub struct Vertex {
 }
 
 #[cfg(any(feature = "read", feature = "write"))]
-crate::model::domain::xml_item::fast_item! {
+crate::model::domain::xml::fast_item! {
     Vertex {
         tag: "vertex",
         ns: SLICE_NS,
@@ -299,7 +299,7 @@ pub struct Polygon {
 }
 
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-crate::model::domain::xml_item::xml_list! {
+crate::model::domain::xml::xml_list! {
     Polygon {
         tag: "polygon",
         ns: SLICE_NS,
@@ -337,7 +337,7 @@ pub struct Segment {
 }
 
 #[cfg(any(feature = "read", feature = "write"))]
-crate::model::domain::xml_item::fast_item! {
+crate::model::domain::xml::fast_item! {
     Segment {
         tag: "segment",
         ns: SLICE_NS,

@@ -23,7 +23,7 @@
 //! - `attributes`: `field: Type => (namespace, name)`; use `""` for attributes without namespace.
 //! - `elements` (optional): child element fields, written in the listed order.
 //! - `items` (optional): list entry fields as `field: Type => table`, where `Type` implements
-//!   [`XmlItem`](crate::model::domain::xml_item::XmlItem) and `table` is the
+//!   [`XmlItem`](crate::model::domain::xml::item::XmlItem) and `table` is the
 //!   `ItemAttributeExtensions` field holding the foreign attributes of the entries. Written after
 //!   `elements`.
 //! - `any`: the field holding the foreign content.
@@ -106,7 +106,7 @@ macro_rules! xml_struct {
                                 if id.name == $aname
                                     && (id.ns == $ans || (id.ns.is_empty() && $ans == $ns))
                                 {
-                                    $crate::model::domain::xml_helpers::read_attribute::<$aty>(
+                                    $crate::model::domain::xml::helpers::read_attribute::<$aty>(
                                         &mut $afield,
                                         stringify!($afield),
                                         deserializer,
@@ -134,11 +134,11 @@ macro_rules! xml_struct {
                             #[allow(unused_variables)]
                             let id = deserializer.element_id(&element)?;
                             $($(
-                                if id.ns == <$ity as $crate::model::domain::xml_item::XmlItem>::NS
-                                    && id.name == <$ity as $crate::model::domain::xml_item::XmlItem>::TAG
+                                if id.ns == <$ity as $crate::model::domain::xml::item::XmlItem>::NS
+                                    && id.name == <$ity as $crate::model::domain::xml::item::XmlItem>::TAG
                                 {
                                     let mut nested = deserializer.nested(element);
-                                    $crate::model::domain::xml_item::read_item_into(
+                                    $crate::model::domain::xml::item::read_item_into(
                                         &mut nested,
                                         &mut $ifield,
                                         &mut $itable,
@@ -224,10 +224,10 @@ macro_rules! xml_struct {
                 $(
                     #[allow(unused_variables)]
                     let _document_namespaces =
-                        $crate::model::domain::xml_struct::DocumentNamespaces::enter(&$doc(self));
+                        $crate::model::domain::xml::struct_macro::DocumentNamespaces::enter(&$doc(self));
                 )?
                 let context =
-                    $crate::model::domain::xml_struct::prefix_context($ns, $force, $prefixes);
+                    $crate::model::domain::xml::struct_macro::prefix_context($ns, $force, $prefixes);
                 let element = serializer.write_start($tag, $ns, Some(context))?;
 
                 #[allow(unused_variables)]
@@ -271,10 +271,10 @@ macro_rules! xml_struct {
                     $crate::model::domain::any::write::declare_item_namespaces(
                         serializer,
                         &mut scope,
-                        <$ity as $crate::model::domain::xml_item::XmlItem>::NS,
+                        <$ity as $crate::model::domain::xml::item::XmlItem>::NS,
                         &self.$itable,
                         self.$ifield.len(),
-                        <$ity as $crate::model::domain::xml_item::XmlItem>::TAG,
+                        <$ity as $crate::model::domain::xml::item::XmlItem>::TAG,
                     )?;
                 )*)?
                 #[cfg(feature = "any")]
@@ -284,7 +284,7 @@ macro_rules! xml_struct {
 
                 // The derive always writes an open/close pair when the type has child element fields.
                 // With `self_closing: true`, absent optional children (`None`) do not count.
-                let self_closing = $crate::model::domain::xml_struct::xml_struct!(@self_closing $($self_closing)?);
+                let self_closing = $crate::model::domain::xml::xml_struct!(@self_closing $($self_closing)?);
                 let has_elements = match self_closing {
                     true => false $($(|| ToXml::present(&self.$efield))*)? $($(|| !self.$ifield.is_empty())*)?,
                     false => <[&str]>::len(&[$($(stringify!($efield),)*)? $($(stringify!($ifield),)*)?]) > 0,
@@ -303,14 +303,14 @@ macro_rules! xml_struct {
                 )*)?
                 $($(
                     #[cfg(feature = "any")]
-                    $crate::model::domain::xml_item::write_items(
+                    $crate::model::domain::xml::item::write_items(
                         serializer,
                         &self.$ifield,
                         &self.$itable,
                         &scope,
                     )?;
                     #[cfg(not(feature = "any"))]
-                    $crate::model::domain::xml_item::write_items(
+                    $crate::model::domain::xml::item::write_items(
                         serializer,
                         &self.$ifield,
                         &self.$itable,

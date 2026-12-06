@@ -2,9 +2,9 @@ use crate::model::domain::any_extensions::{
     AnyElementExtensions, AnyExtensions, ItemAnyExtensions,
 };
 #[cfg(any(feature = "read", feature = "write"))]
-use crate::model::domain::xml_item::xml_item;
+use crate::model::domain::xml::xml_item;
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-use crate::model::domain::xml_struct::xml_struct;
+use crate::model::domain::xml::xml_struct;
 use crate::{
     model::{OptionalResourceId, OptionalResourceIndex, ResourceIndex, StrResource},
     threemf_namespaces::{BEAM_LATTICE_BALLS_NS, BEAM_LATTICE_NS},

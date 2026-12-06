@@ -16,7 +16,7 @@ use crate::{
 };
 
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-use crate::model::domain::xml_struct::xml_struct;
+use crate::model::domain::xml::xml_struct;
 #[cfg(feature = "write")]
 use crate::threemf_namespaces::known_extension_prefixes;
 #[cfg(any(feature = "read", feature = "write"))]

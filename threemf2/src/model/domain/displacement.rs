@@ -10,9 +10,9 @@ use crate::model::domain::any_extensions::{
 #[cfg(feature = "read")]
 use crate::model::domain::constants;
 #[cfg(any(feature = "read", feature = "write"))]
-use crate::model::domain::xml_item::xml_item;
+use crate::model::domain::xml::xml_item;
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-use crate::model::domain::xml_struct::xml_struct;
+use crate::model::domain::xml::xml_struct;
 
 use crate::{
     model::domain::{beamlattice::BeamLattice, triangle_set::TriangleSets},
@@ -182,7 +182,7 @@ pub struct NormVectorGroup {
 }
 
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-crate::model::domain::xml_item::xml_list! {
+crate::model::domain::xml::xml_list! {
     NormVectorGroup {
         tag: "normvectorgroup",
         ns: DISPLACEMENT_NS,
@@ -213,7 +213,7 @@ pub struct NormVector {
 }
 
 #[cfg(any(feature = "read", feature = "write"))]
-crate::model::domain::xml_item::fast_item! {
+crate::model::domain::xml::fast_item! {
     NormVector {
         tag: "normvector",
         ns: DISPLACEMENT_NS,
@@ -372,7 +372,7 @@ pub struct Vertices {
 }
 
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-crate::model::domain::xml_item::xml_list! {
+crate::model::domain::xml::xml_list! {
     Vertices {
         tag: "vertices",
         ns: DISPLACEMENT_NS,
@@ -404,7 +404,7 @@ pub struct Vertex {
 }
 
 #[cfg(any(feature = "read", feature = "write"))]
-crate::model::domain::xml_item::fast_item! {
+crate::model::domain::xml::fast_item! {
     Vertex {
         tag: "vertex",
         ns: DISPLACEMENT_NS,
@@ -433,7 +433,7 @@ pub struct Triangles {
 }
 
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-crate::model::domain::xml_item::xml_list! {
+crate::model::domain::xml::xml_list! {
     Triangles {
         tag: "triangles",
         ns: DISPLACEMENT_NS,
@@ -497,7 +497,7 @@ pub struct Triangle {
 }
 
 #[cfg(any(feature = "read", feature = "write"))]
-crate::model::domain::xml_item::fast_item! {
+crate::model::domain::xml::fast_item! {
     Triangle {
         tag: "triangle",
         ns: DISPLACEMENT_NS,

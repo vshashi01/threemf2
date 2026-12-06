@@ -5,9 +5,9 @@ use crate::model::domain::any_extensions::{
     AnyAttributeExtensions, AnyExtensions, ItemAnyExtensions,
 };
 #[cfg(any(feature = "read", feature = "write"))]
-use crate::model::domain::xml_item::xml_item;
+use crate::model::domain::xml::xml_item;
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-use crate::model::domain::xml_struct::xml_struct;
+use crate::model::domain::xml::xml_struct;
 use crate::{
     model::{ResourceIndex, StrResource},
     threemf_namespaces::CORE_TRIANGLESET_NS,

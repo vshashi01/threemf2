@@ -37,9 +37,9 @@
 
 use crate::model::domain::any_extensions::{AnyAttributeExtensions, ItemAttributeExtensions};
 #[cfg(any(feature = "read", feature = "write"))]
-use crate::model::domain::xml_item::xml_item;
+use crate::model::domain::xml::xml_item;
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-use crate::model::domain::xml_struct::xml_struct;
+use crate::model::domain::xml::xml_struct;
 use crate::{
     model::{
         Color, Double, PathResource, ResourceId, ResourceIdCollection, ResourceIndexCollection,
@@ -258,7 +258,7 @@ pub struct Tex2Coord {
 }
 
 #[cfg(any(feature = "read", feature = "write"))]
-crate::model::domain::xml_item::fast_item! {
+crate::model::domain::xml::fast_item! {
     Tex2Coord {
         tag: "tex2coord",
         ns: MATERIAL_NS,

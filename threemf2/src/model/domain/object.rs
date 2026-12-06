@@ -21,7 +21,7 @@ use crate::model::domain::any::AnyElement;
 use crate::model::domain::any_extensions::AnyExtensions;
 use crate::model::domain::metadata::MetadataGroup;
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-use crate::model::domain::xml_struct::xml_struct;
+use crate::model::domain::xml::xml_struct;
 #[cfg(feature = "write")]
 use crate::threemf_namespaces::{BOOLEAN_PREFIX, PROD_PREFIX, SLICE_PREFIX};
 

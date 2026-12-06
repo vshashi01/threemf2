@@ -106,7 +106,7 @@ package.write(std::io::Cursor::new(&mut bytes)).unwrap();
 
 With the `any` feature, elements and attributes in other namespaces are kept wherever the 3MF schemas allow them (objects, meshes, vertices, build items, materials, slices, ...). Each type has an `any_extensions` field, and list types such as vertices also keep the content of each entry. Without the feature, these containers stay empty and foreign content is skipped when reading.
 
-Foreign content is held as [`AnyElement`](threemf2/src/model/domain/any.rs) and `AnyAttribute` values:
+Foreign content is held as [`AnyElement`](threemf2/src/model/domain/foreign/any.rs) and `AnyAttribute` values:
 
 ```rust
 use threemf2::model::domain::any::AnyElement;
