@@ -84,11 +84,17 @@ pub struct Object {
     /// Metadata attached to this object (`<metadatagroup>`).
     pub metadatagroup: Option<MetadataGroup>,
 
-    /// The actual geometry that is contained in this [`Object`].
-    /// This deviates from the standard 3MF Data Model intentionally for
-    /// Rust library ergonomics..
-    /// This is optional only for developemnt. In Practice an empty
-    /// object is not a valid 3MF Model. This may be changed in the future.
+    /// The shape of this [`Object`]: a mesh, components, a boolean shape, a displacement mesh,
+    /// or, with the `any` feature, a foreign element (`ObjectKind::Any`).
+    ///
+    /// This deviates from the standard 3MF data model intentionally for Rust library
+    /// ergonomics.
+    ///
+    /// `None` when the object has no shape this library keeps. This is expected when the shape
+    /// is a foreign element (from an extension this library does not model) and the library is
+    /// built without the `any` feature: the element is skipped when reading, so the object is
+    /// read without a shape and is written back without one. Enable the `any` feature to keep
+    /// such shapes. An object written without a shape is not a valid 3MF object.
     pub kind: Option<ObjectKind>,
 
     /// Foreign attributes and trailing child elements of the object (`xs:anyAttribute` /
