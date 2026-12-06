@@ -83,12 +83,14 @@ macro_rules! xml_item {
                 field: &'static str,
                 deserializer: &mut ::instant_xml::Deserializer<'cx, 'xml>,
             ) -> ::std::result::Result<(), ::instant_xml::Error> {
+                use $crate::model::domain::xml::rt;
+
                 if into.is_some() {
                     return Err(::instant_xml::Error::DuplicateValue(field));
                 }
-                *into = Some(<Self as $crate::model::domain::xml::item::XmlItem>::read_item(
+                *into = Some(<Self as rt::XmlItem>::read_item(
                     deserializer,
-                    &mut $crate::model::domain::any_extensions::ItemCapture::default(),
+                    &mut rt::ItemCapture::default(),
                 )?);
                 Ok(())
             }
@@ -97,15 +99,16 @@ macro_rules! xml_item {
             const KIND: ::instant_xml::Kind = ::instant_xml::Kind::Element;
         }
 
-        impl $crate::model::domain::xml::item::XmlItem for $ty {
+        impl $crate::model::domain::xml::rt::XmlItem for $ty {
             const TAG: &'static str = $tag;
             const NS: &'static str = $ns;
 
             #[cfg(feature = "read")]
             fn read_item(
                 deserializer: &mut ::instant_xml::Deserializer<'_, '_>,
-                capture: &mut $crate::model::domain::any_extensions::ItemCapture,
+                capture: &mut $crate::model::domain::xml::rt::ItemCapture,
             ) -> ::std::result::Result<Self, ::instant_xml::Error> {
+                use $crate::model::domain::xml::rt;
                 #[allow(unused_imports)]
                 use ::instant_xml::{Accumulate, FromXml, de::Node};
 
@@ -121,7 +124,7 @@ macro_rules! xml_item {
                             }
                             $(
                                 if id.name == $aname {
-                                    $crate::model::domain::xml::helpers::read_attribute::<$aty>(
+                                    rt::read_attribute::<$aty>(
                                         &mut $afield,
                                         stringify!($afield),
                                         deserializer,
@@ -245,9 +248,11 @@ macro_rules! fast_item {
                 _: &'static str,
                 deserializer: &mut ::instant_xml::Deserializer<'cx, 'xml>,
             ) -> ::std::result::Result<(), ::instant_xml::Error> {
-                *into = Some(<Self as $crate::model::domain::xml::item::XmlItem>::read_item(
+                use $crate::model::domain::xml::rt;
+
+                *into = Some(<Self as rt::XmlItem>::read_item(
                     deserializer,
-                    &mut $crate::model::domain::any_extensions::ItemCapture::default(),
+                    &mut rt::ItemCapture::default(),
                 )?);
                 Ok(())
             }
@@ -256,18 +261,19 @@ macro_rules! fast_item {
             const KIND: ::instant_xml::Kind = ::instant_xml::Kind::Element;
         }
 
-        impl $crate::model::domain::xml::item::XmlItem for $ty {
+        impl $crate::model::domain::xml::rt::XmlItem for $ty {
             const TAG: &'static str = $tag;
             const NS: &'static str = $ns;
 
             #[cfg(feature = "read")]
             fn read_item(
                 deserializer: &mut ::instant_xml::Deserializer<'_, '_>,
-                capture: &mut $crate::model::domain::any_extensions::ItemCapture,
+                capture: &mut $crate::model::domain::xml::rt::ItemCapture,
             ) -> ::std::result::Result<Self, ::instant_xml::Error> {
+                use $crate::model::domain::xml::rt;
                 use ::instant_xml::de::Node;
 
-                $(let mut $afield = $crate::model::domain::xml::fast_item!(@init $kind $aty);)*
+                $(let mut $afield = rt::fast_item!(@init $kind $aty);)*
 
                 while let Some(node) = deserializer.next() {
                     match node? {
@@ -283,7 +289,7 @@ macro_rules! fast_item {
                             match attr.local {
                                 $(
                                     stringify!($afield) => {
-                                        $crate::model::domain::xml::fast_item!(
+                                        rt::fast_item!(
                                             @assign $kind $aty, $afield, attr.value.as_bytes()
                                         );
                                     }
@@ -305,7 +311,7 @@ macro_rules! fast_item {
                 }
 
                 Ok(Self {
-                    $($afield: $crate::model::domain::xml::fast_item!(@done $kind $afield),)*
+                    $($afield: rt::fast_item!(@done $kind $afield),)*
                 })
             }
 

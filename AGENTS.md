@@ -27,6 +27,7 @@
   - `xml_struct!` ([xml/struct_macro.rs](threemf2/src/model/domain/xml/struct_macro.rs)) for elements with attributes and child elements
   - `xml_list!` ([xml/list.rs](threemf2/src/model/domain/xml/list.rs)) for numerous list elements such as `<vertices>`
   - `fast_item!` / `xml_item!` ([xml/item.rs](threemf2/src/model/domain/xml/item.rs)) for their entries
+  - The generated code only lists the fields and calls the functions in [xml/rt.rs](threemf2/src/model/domain/xml/rt.rs); put new reading or writing logic there, not in the macros
 - **Foreign content (`any` feature)**: Wherever the 3MF schemas allow `xs:any` / `xs:anyAttribute`, the type has an `any_extensions` field (`AnyExtensions`, `AnyAttributeExtensions` or `AnyElementExtensions`) and list types keep per-entry content in an `ItemAttributeExtensions` or `ItemAnyExtensions` table. These fields always exist and stay empty without the `any` feature. When adding a slot:
   - Expose it in the builder ([builder.rs](threemf2/src/model/builder.rs)) and the query views ([query.rs](threemf2/src/model/query.rs)) with the macros in [foreign/any_extensions.rs](threemf2/src/model/domain/foreign/any_extensions.rs):
     - A builder or view of the element that owns an `AnyExtensions` slot gets `any_extensions_builder_methods!` (`any_attribute` / `any_element`) or `any_extensions_view_methods!` (the view needs an inherent `fn any_extensions(&self) -> &'a AnyExtensions`)

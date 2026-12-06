@@ -68,7 +68,7 @@ The `domain/` directory contains the Rust types that map directly to the 3MF XML
 | `triangle_set.rs`, `beamlattice.rs`, `boolean.rs`, `displacement.rs`, `material.rs`, `slice.rs` | Extensions: triangle sets, beam lattice, boolean operations, displacement, materials, slices.           |
 | `types.rs`, `transform.rs`, `constants.rs`                                                | Compact value types (see [Section 8](#8-compact-type-system)), transforms and shared constants.              |
 | `foreign/` (`any.rs`, `any_extensions.rs`)                                                 | Foreign content, public as `domain::any` and `domain::any_extensions` (see [Section 7](#7-foreign-content-any-feature)). |
-| `xml/` (`struct_macro.rs`, `list.rs`, `item.rs`, `helpers.rs`)                            | The XML macros and helpers, crate-private (see [Section 3.2](#32-xml-serialization)).                    |
+| `xml/` (`struct_macro.rs`, `list.rs`, `item.rs`, `rt.rs`, `helpers.rs`)                            | The XML macros and the functions their generated code calls (`rt.rs`), crate-private (see [Section 3.2](#32-xml-serialization)).                    |
 
 ### 3.2. XML serialization
 

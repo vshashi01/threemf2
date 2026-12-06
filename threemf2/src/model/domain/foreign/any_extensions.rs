@@ -269,6 +269,24 @@ impl AnySlot for AnyElementExtensions {
     }
 }
 
+/// No slot, for elements whose schema type allows no foreign content: what is read is dropped
+/// and nothing is written.
+#[cfg(feature = "any")]
+impl AnySlot for () {
+    fn slot_attributes(&self) -> &AnyAttributes {
+        AnyAttributes::empty()
+    }
+    fn slot_attributes_mut(&mut self) -> Option<&mut AnyAttributes> {
+        None
+    }
+    fn slot_elements(&self) -> &[AnyElement] {
+        &[]
+    }
+    fn slot_elements_mut(&mut self) -> Option<&mut Vec<AnyElement>> {
+        None
+    }
+}
+
 /// Crate-internal access to the per-entry tables ([`ItemAttributeExtensions`],
 /// [`ItemAnyExtensions`]) for the generated read/write code.
 #[cfg_attr(

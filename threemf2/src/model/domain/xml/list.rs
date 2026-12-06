@@ -53,29 +53,30 @@ macro_rules! xml_list {
                 deserializer: &mut ::instant_xml::Deserializer<'cx, 'xml>,
             ) -> ::std::result::Result<(), ::instant_xml::Error> {
                 use ::instant_xml::de::Node;
+                use $crate::model::domain::xml::rt;
 
                 if into.is_some() {
                     return Err(::instant_xml::Error::DuplicateValue(field));
                 }
 
-                $(let mut $afield = $crate::model::domain::xml::fast_item!(@init $kind $aty);)*
+                $(let mut $afield = rt::fast_item!(@init $kind $aty);)*
                 let mut $ifield: ::std::vec::Vec<$ity> = ::std::vec::Vec::with_capacity($capacity);
-                let mut no_table = ();
+                // Without a table or slot, `()` takes the foreign content and drops it.
+                let (mut no_table, mut no_slot) = ((), ());
                 #[allow(unused_variables)]
-                let table = &mut no_table;
+                let (table, slot) = (&mut no_table, &mut no_slot);
                 $(
                     let mut $itable = ::std::default::Default::default();
                     let table = &mut $itable;
                 )?
                 $(
-                    #[allow(unused_mut)]
                     let mut $any = <$anyty>::default();
+                    let slot = &mut $any;
                 )?
 
                 while let Some(node) = deserializer.next() {
                     let Ok(node) = node else { continue };
                     match node {
-                        #[allow(unused_variables)]
                         Node::Attribute(attr) => {
                             let Ok(id) = deserializer.attribute_id(&attr) else { continue };
                             if id.ns.is_empty() && !attr.value.is_empty() {
@@ -83,31 +84,15 @@ macro_rules! xml_list {
                                 match id.name {
                                     $(
                                         stringify!($afield) => {
-                                            $crate::model::domain::xml::fast_item!(
-                                                @assign $kind $aty, $afield, attr.value.as_bytes()
-                                            );
+                                            let value = attr.value.as_bytes();
+                                            rt::fast_item!(@assign $kind $aty, $afield, value);
                                             continue;
                                         }
                                     )*
                                     _ => {}
                                 }
                             }
-                            $(
-                                #[cfg(feature = "any")]
-                                if let Some(attributes) =
-                                    $crate::model::domain::any_extensions::AnySlot::slot_attributes_mut(
-                                        &mut $any,
-                                    )
-                                {
-                                    $crate::model::domain::any::read::capture_attribute(
-                                        attributes,
-                                        id,
-                                        $ns,
-                                        attr.prefix,
-                                        &attr.value,
-                                    );
-                                }
-                            )?
+                            rt::keep_foreign_attribute(&mut *slot, id, $ns, attr.prefix, &attr.value);
                         }
                         Node::Open(element) => {
                             let id = deserializer.element_id(&element);
@@ -116,36 +101,13 @@ macro_rules! xml_list {
                                 nested.ignore()?;
                                 continue;
                             };
-                            if id.name == <$ity as $crate::model::domain::xml::item::XmlItem>::TAG
-                                && id.ns == <$ity as $crate::model::domain::xml::item::XmlItem>::NS
-                            {
+                            if id.name == <$ity as rt::XmlItem>::TAG && id.ns == <$ity as rt::XmlItem>::NS {
                                 // Malformed entries are skipped.
-                                let _ = $crate::model::domain::xml::item::read_item_into(
-                                    &mut nested,
-                                    &mut $ifield,
-                                    &mut *table,
-                                );
+                                let _ = rt::read_item_into(&mut nested, &mut $ifield, &mut *table);
                                 continue;
                             }
-                            $(
-                                #[cfg(feature = "any")]
-                                if let Some(elements) =
-                                    $crate::model::domain::any_extensions::AnySlot::slot_elements_mut(
-                                        &mut $any,
-                                    )
-                                    && $crate::model::domain::any::is_foreign_for(id.ns, $ns)
-                                {
-                                    elements.push(
-                                        $crate::model::domain::any::read::read_element(
-                                            &mut nested,
-                                            id,
-                                        )?,
-                                    );
-                                    continue;
-                                }
-                            )?
                             // Any other child element is not an entry.
-                            nested.ignore()?;
+                            rt::keep_foreign_element(&mut *slot, &mut nested, id, $ns)?;
                         }
                         _ => {}
                     }
@@ -153,7 +115,7 @@ macro_rules! xml_list {
 
                 $ifield.shrink_to_fit();
                 *into = Some(Self {
-                    $($afield: $crate::model::domain::xml::fast_item!(@done $kind $afield),)*
+                    $($afield: rt::fast_item!(@done $kind $afield),)*
                     $ifield,
                     $($itable,)?
                     $($any,)?
@@ -172,85 +134,32 @@ macro_rules! xml_list {
                 _: Option<::instant_xml::Id<'_>>,
                 serializer: &mut ::instant_xml::Serializer<W>,
             ) -> ::std::result::Result<(), ::instant_xml::Error> {
-                #[allow(unused_imports)]
-                use ::instant_xml::ToXml;
-
-                let mut context = ::instant_xml::ser::Context::<0>::default();
-                context.default_ns = $ns;
-                context.force_prefix = $force;
-                let element = serializer.write_start($tag, $ns, Some(context))?;
-                $(
-                    if ToXml::present(&self.$afield) {
-                        serializer.write_attr(stringify!($afield), "", &self.$afield)?;
-                    }
-                )*
+                use $crate::model::domain::xml::rt;
 
                 #[allow(unused_variables)]
-                let table = &();
+                let (table, slot) = (&(), &());
                 $(let table = &self.$itable;)?
+                $(let slot = &self.$any;)?
 
-                #[cfg(feature = "any")]
-                #[allow(unused_variables)]
-                let (foreign_attributes, foreign_elements) = (
-                    $crate::model::domain::any::AnyAttributes::empty(),
-                    &[] as &[$crate::model::domain::any::AnyElement],
-                );
-                $(
-                    #[cfg(feature = "any")]
-                    let (foreign_attributes, foreign_elements) = (
-                        $crate::model::domain::any_extensions::AnySlot::slot_attributes(&self.$any),
-                        $crate::model::domain::any_extensions::AnySlot::slot_elements(&self.$any),
-                    );
-                )?
-                #[cfg(feature = "any")]
-                let mut scope = $crate::model::domain::any::write::write_foreign_attributes(
-                    serializer,
-                    &[],
-                    $ns,
-                    foreign_attributes,
-                    foreign_elements,
-                )?;
-                #[cfg(feature = "any")]
-                $crate::model::domain::any::write::declare_item_namespaces(
-                    serializer,
-                    &mut scope,
-                    $ns,
-                    table,
-                    self.$ifield.len(),
-                    <$ity as $crate::model::domain::xml::item::XmlItem>::TAG,
-                )?;
+                let start = rt::Start::write(serializer, $tag, $ns, $force, [], None)?;
+                $(rt::write_attribute(serializer, stringify!($afield), "", &self.$afield)?;)*
+                let mut foreign = rt::Foreign::write_attributes(serializer, $ns, slot, &[])?;
+                foreign.declare_items(serializer, $ns, &self.$ifield, table)?;
                 serializer.end_start()?;
 
-                #[cfg(feature = "any")]
-                $crate::model::domain::xml::item::write_items(
-                    serializer,
-                    &self.$ifield,
-                    table,
-                    &scope,
-                )?;
-                #[cfg(not(feature = "any"))]
-                $crate::model::domain::xml::item::write_items(
-                    serializer,
-                    &self.$ifield,
-                    table,
-                )?;
-                #[cfg(feature = "any")]
-                $crate::model::domain::any::write::write_foreign_elements(
-                    serializer,
-                    &scope,
-                    foreign_elements,
-                )?;
-                serializer.write_close(element)
+                foreign.write_items(serializer, &self.$ifield, table)?;
+                foreign.write_elements(serializer)?;
+                start.close(serializer)
             }
         }
 
         // Walks the foreign content of the list and its entries; see `any::namespaces`.
         #[cfg(feature = "any")]
-        impl $crate::model::domain::any::namespaces::ForeignContent for $ty {
+        impl $crate::model::domain::xml::rt::ForeignContent for $ty {
             #[allow(unused_variables)]
             fn collect_namespaces<'a>(
                 &'a self,
-                collector: &mut $crate::model::domain::any::namespaces::NamespaceCollector<'a>,
+                collector: &mut $crate::model::domain::xml::rt::NamespaceCollector<'a>,
             ) {
                 $(collector.slot(&self.$any);)?
                 $(collector.table(&self.$itable);)?

@@ -5,11 +5,13 @@
 //! - [`xml_struct!`] for elements with attributes and child elements ([struct_macro.rs](struct_macro.rs))
 //! - [`xml_list!`] for list elements of numerous entries, such as `<vertices>` ([list.rs](list.rs))
 //! - [`fast_item!`] / [`xml_item!`] for their entries ([item.rs](item.rs))
+//! - [`rt`]: the functions the generated code calls, so the macros only list the fields
 
 #[cfg(feature = "read")]
 pub(crate) mod helpers;
 pub(crate) mod item;
 pub(crate) mod list;
+pub(crate) mod rt;
 pub(crate) mod struct_macro;
 
 #[cfg(any(feature = "read", feature = "write"))]
