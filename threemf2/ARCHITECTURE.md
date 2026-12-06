@@ -62,7 +62,7 @@ The `domain/` directory contains the Rust types that map directly to the 3MF XML
 
 | File(s)                                                                                   | Contents                                                                                                      |
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `model.rs`                                                                                | `Model`, the root element, and the namespace tracking used when writing it (`used_namespaces`, `Collector`). |
+| `model.rs`                                                                                | `Model`, the root element, and the namespace tracking used when writing it (`used_namespaces`).  |
 | `resources.rs`, `object.rs`, `mesh.rs`, `component.rs`, `build.rs`, `metadata.rs`         | Core specification: resources, objects and their shapes (`ObjectKind`), meshes, components, build items.    |
 | `triangle_set.rs`, `beamlattice.rs`, `boolean.rs`, `displacement.rs`, `material.rs`, `slice.rs` | Extensions: triangle sets, beam lattice, boolean operations, displacement, materials, slices.           |
 | `types.rs`, `transform.rs`, `constants.rs`                                                | Compact value types (see [Section 8](#8-compact-type-system)), transforms and shared constants.              |
@@ -205,7 +205,7 @@ When a model is written, every namespace it uses is declared once, on `<model>`:
 - **Known extensions**: `Model::used_namespaces()` ([model.rs](src/model/domain/model.rs)) reports the extensions the model uses (`uses_<ext>_ns` checks), plus the extensions listed in `requiredextensions` / `recommendedextensions`. `<model>` declares the prefixes of these from `KNOWN_EXTENSIONS`; the others are left out.
 - **Nested elements**: Elements below `<model>` also list prefixes, so that they are valid XML when written on their own. Inside a model they declare nothing: the namespaces the model uses are already in scope, and the ones it does not use are left out.
 - **Unknown extensions** listed in `requiredextensions` / `recommendedextensions` are declared on `<model>` with the prefix they were read with.
-- **Foreign content** that uses a known 3MF namespace is found by `foreign_namespaces::Collector` and declared on `<model>` too. Foreign content in any other namespace declares it where it is written (see [Section 7.3](#73-writing)).
+- **Foreign content** that uses a known 3MF namespace is found by the `ForeignContent` walk ([any.rs](src/model/domain/any.rs)) and declared on `<model>` too. `xml_struct!` and `xml_list!` generate the walk from each type's slot, child element and entry table fields, so it follows the type definitions. Foreign content in any other namespace declares it where it is written (see [Section 7.3](#73-writing)).
 
 Nested elements are written by separate `ToXml` calls that only share the serializer, which can only hold `'static` prefixes. The document-wide information is therefore kept in two thread-local scopes for the duration of the `<model>` write: `DocumentNamespaces` (the namespaces the model uses) and, with `any`, `DocumentPrefixes` (the unknown extension prefixes declared on `<model>`).
 
@@ -253,7 +253,7 @@ A namespace already in scope is reused. Otherwise the prefix hint is used if it 
 
 ### 7.4. Adding a slot
 
-When the schema of a new type allows foreign content, add the field and wire it through the builder, the query views and `foreign_namespaces::Collector`. [AGENTS.md](../AGENTS.md) lists the steps and the macros to use.
+When the schema of a new type allows foreign content, add the field and wire it through the builder and the query views; the macros include it in the namespace walk. [AGENTS.md](../AGENTS.md) lists the steps and the macros to use.
 
 ---
 

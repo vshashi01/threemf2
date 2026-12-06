@@ -44,7 +44,7 @@
 use crate::model::domain::any_extensions::{
     AnyAttributeExtensions, AnyExtensions, ItemAttributeExtensions,
 };
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 use crate::model::domain::xml_struct::xml_struct;
 use crate::{
     model::{
@@ -127,7 +127,7 @@ pub struct SliceStack {
     pub any_extensions: AnyAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     SliceStack {
         tag: "slicestack",
@@ -172,7 +172,7 @@ pub struct SliceRef {
     pub any_extensions: AnyAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     SliceRef {
         tag: "sliceref",
@@ -212,7 +212,7 @@ pub struct Slice {
     pub any_extensions: AnyExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     Slice {
         tag: "slice",
@@ -242,7 +242,7 @@ pub struct Vertices {
     pub vertex_any_extensions: ItemAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 crate::model::domain::xml_item::xml_list! {
     Vertices {
         tag: "vertices",
@@ -298,7 +298,7 @@ pub struct Polygon {
     pub segment_any_extensions: ItemAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 crate::model::domain::xml_item::xml_list! {
     Polygon {
         tag: "polygon",

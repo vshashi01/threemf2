@@ -3,7 +3,7 @@ use crate::model::domain::any_extensions::{
 };
 #[cfg(any(feature = "read", feature = "write"))]
 use crate::model::domain::xml_item::xml_item;
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 use crate::model::domain::xml_struct::xml_struct;
 use crate::{
     model::{OptionalResourceId, OptionalResourceIndex, ResourceIndex, StrResource},
@@ -70,7 +70,7 @@ pub struct BeamLattice {
     pub any_extensions: AnyExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     BeamLattice {
         tag: "beamlattice",
@@ -210,7 +210,7 @@ pub struct Beams {
     pub beam_any_extensions: ItemAnyExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     Beams {
         tag: "beams",
@@ -308,7 +308,7 @@ pub struct Balls {
     pub ball_any_extensions: ItemAnyExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     Balls {
         tag: "balls",
@@ -377,7 +377,7 @@ pub struct BeamSets {
     pub any_extensions: AnyElementExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     BeamSets {
         tag: "beamsets",
@@ -424,7 +424,7 @@ pub struct BeamSet {
     pub ballref_any_extensions: ItemAnyExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     BeamSet {
         tag: "beamset",

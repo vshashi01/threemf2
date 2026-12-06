@@ -154,6 +154,16 @@ impl ToXml for Metadata {
     }
 }
 
+#[cfg(feature = "any")]
+impl crate::model::domain::any::namespaces::ForeignContent for Metadata {
+    fn collect_namespaces<'a>(
+        &'a self,
+        collector: &mut crate::model::domain::any::namespaces::NamespaceCollector<'a>,
+    ) {
+        collector.slot(&self.any_extensions);
+    }
+}
+
 /// Group of metadata entries attached to an object or a build item (`<metadatagroup>`).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MetadataGroup {
@@ -186,7 +196,7 @@ impl MetadataGroup {
     }
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 crate::model::domain::xml_struct::xml_struct! {
     MetadataGroup {
         tag: "metadatagroup",

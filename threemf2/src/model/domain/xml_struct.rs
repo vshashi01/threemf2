@@ -325,6 +325,26 @@ macro_rules! xml_struct {
                 serializer.write_close(element)
             }
         }
+
+        // Walks the foreign content of this type and its children; see `any::namespaces`.
+        #[cfg(feature = "any")]
+        impl $crate::model::domain::any::namespaces::ForeignContent for $ty {
+            fn collect_namespaces<'a>(
+                &'a self,
+                collector: &mut $crate::model::domain::any::namespaces::NamespaceCollector<'a>,
+            ) {
+                collector.slot(&self.$any);
+                $($(
+                    $crate::model::domain::any::namespaces::ForeignContent::collect_namespaces(
+                        &self.$efield,
+                        collector,
+                    );
+                )*)?
+                $($(
+                    collector.table(&self.$itable);
+                )*)?
+            }
+        }
     };
 }
 

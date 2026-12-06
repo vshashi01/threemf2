@@ -6,7 +6,7 @@ use crate::model::domain::any_extensions::{
 };
 #[cfg(any(feature = "read", feature = "write"))]
 use crate::model::domain::xml_item::xml_item;
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 use crate::model::domain::xml_struct::xml_struct;
 use crate::{
     model::{ResourceIndex, StrResource},
@@ -25,7 +25,7 @@ pub struct TriangleSets {
     pub any_extensions: AnyAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     TriangleSets {
         tag: "trianglesets",
@@ -74,7 +74,7 @@ pub struct TriangleSet {
     pub triangle_refrange_any_extensions: ItemAnyExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     TriangleSet {
         tag: "triangleset",

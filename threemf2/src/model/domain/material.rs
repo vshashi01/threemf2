@@ -38,7 +38,7 @@
 use crate::model::domain::any_extensions::{AnyAttributeExtensions, ItemAttributeExtensions};
 #[cfg(any(feature = "read", feature = "write"))]
 use crate::model::domain::xml_item::xml_item;
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 use crate::model::domain::xml_struct::xml_struct;
 use crate::{
     model::{
@@ -159,7 +159,7 @@ pub struct ColorGroup {
     pub any_extensions: AnyAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     ColorGroup {
         tag: "colorgroup",
@@ -219,7 +219,7 @@ pub struct Texture2DGroup {
     pub tex2coord_any_extensions: ItemAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     Texture2DGroup {
         tag: "texture2dgroup",
@@ -295,7 +295,7 @@ pub struct CompositeMaterials {
     pub any_extensions: AnyAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     CompositeMaterials {
         tag: "compositematerials",
@@ -324,6 +324,10 @@ pub struct Composite {
     /// Values are in range [0, 1]. If the sum is zero, all values are treated as equal.
     pub values: Vec<Double>,
 }
+
+// Color and composite entries have no foreign content slot.
+#[cfg(feature = "any")]
+crate::model::domain::any::namespaces::no_foreign_content!(ColorElement, Composite);
 
 #[cfg(feature = "write")]
 impl ToXml for Composite {
@@ -451,7 +455,7 @@ pub struct MultiProperties {
     pub multi_any_extensions: ItemAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     MultiProperties {
         tag: "multiproperties",
@@ -619,7 +623,7 @@ pub struct Texture2D {
     pub any_extensions: AnyAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     Texture2D {
         tag: "texture2d",

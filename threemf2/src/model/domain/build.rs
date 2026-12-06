@@ -1,4 +1,4 @@
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 use crate::model::domain::xml_struct::xml_struct;
 #[cfg(feature = "write")]
 use crate::threemf_namespaces::PROD_PREFIX;
@@ -38,7 +38,7 @@ pub struct Build {
     pub any_extensions: AnyAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     Build {
         tag: "build",
@@ -78,7 +78,7 @@ pub struct Item {
     pub any_extensions: AnyExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     Item {
         tag: "item",

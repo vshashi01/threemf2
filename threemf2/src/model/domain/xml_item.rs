@@ -12,13 +12,16 @@ use instant_xml::Deserializer;
 #[cfg(feature = "write")]
 use instant_xml::{Id, Serializer, ToXml};
 
+#[cfg(any(feature = "read", feature = "write"))]
 use instant_xml::Error;
 
 #[cfg(feature = "read")]
 use crate::model::domain::any_extensions::ItemCapture;
+#[cfg(any(feature = "read", feature = "write"))]
 use crate::model::domain::any_extensions::ItemTable;
 
 /// A list entry whose foreign content is kept by its list element.
+#[cfg(any(feature = "read", feature = "write"))]
 pub(crate) trait XmlItem: Sized {
     /// Local name of the entry element.
     const TAG: &'static str;
@@ -58,6 +61,7 @@ pub(crate) trait XmlItem: Sized {
 ///     }
 /// }
 /// ```
+#[cfg(any(feature = "read", feature = "write"))]
 macro_rules! xml_item {
     (
         $ty:ident {
@@ -165,6 +169,7 @@ macro_rules! xml_item {
     };
 }
 
+#[cfg(any(feature = "read", feature = "write"))]
 pub(crate) use xml_item;
 
 /// Implements `FromXml` and [`XmlItem`] for a numerous list entry (such as `<vertex>`) with a
@@ -189,6 +194,7 @@ pub(crate) use xml_item;
 ///     }
 /// }
 /// ```
+#[cfg(any(feature = "read", feature = "write"))]
 macro_rules! fast_item {
     (@init number $ty:ty) => { 0.0_f64 };
     (@init index $ty:ty) => { <$ty as ::std::default::Default>::default() };
@@ -327,6 +333,7 @@ macro_rules! fast_item {
     };
 }
 
+#[cfg(any(feature = "read", feature = "write"))]
 pub(crate) use fast_item;
 
 /// Implements `FromXml` and `ToXml` for the list element of a numerous entry type (such as
@@ -568,6 +575,19 @@ macro_rules! xml_list {
                     foreign_elements,
                 )?;
                 serializer.write_close(element)
+            }
+        }
+
+        // Walks the foreign content of the list and its entries; see `any::namespaces`.
+        #[cfg(feature = "any")]
+        impl $crate::model::domain::any::namespaces::ForeignContent for $ty {
+            #[allow(unused_variables)]
+            fn collect_namespaces<'a>(
+                &'a self,
+                collector: &mut $crate::model::domain::any::namespaces::NamespaceCollector<'a>,
+            ) {
+                $(collector.slot(&self.$any);)?
+                $(collector.table(&self.$itable);)?
             }
         }
     };

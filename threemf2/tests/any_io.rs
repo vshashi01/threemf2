@@ -757,6 +757,41 @@ mod tests {
     }
 
     #[test]
+    fn foreign_content_in_deep_slots_is_declared_on_model() {
+        use threemf2::threemf_namespaces::{
+            BEAM_LATTICE_NS, BOOLEAN_NS, CORE_NS, MATERIAL_NS, PROD_NS, SLICE_NS, ThreemfNamespace,
+        };
+
+        // The only content in the material, production and boolean namespaces is foreign content
+        // deep in the tree: an attribute on a slice vertex and on a polygon segment (per-entry
+        // tables of a slice) and a child element of a beam (per-entry table with elements).
+        let xml = format!(
+            r#"<model xmlns="{CORE_NS}" xmlns:s="{SLICE_NS}" xmlns:b="{BEAM_LATTICE_NS}" xmlns:m="{MATERIAL_NS}" xmlns:p="{PROD_NS}" xmlns:bo="{BOOLEAN_NS}" unit="millimeter"><resources><s:slicestack id="1" zbottom="0"><s:slice ztop="1"><s:vertices><s:vertex x="0" y="0" bo:v="1"/><s:vertex x="1" y="0"/></s:vertices><s:polygon startv="0"><s:segment v2="1" m:seg="2"/></s:polygon></s:slice></s:slicestack><object id="2" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/></vertices><triangles></triangles><b:beamlattice minlength="0.1" radius="1"><b:beams><b:beam v1="0" v2="1"><p:info/></b:beam></b:beams></b:beamlattice></mesh></object></resources><build></build></model>"#
+        );
+        let model = instant_xml::from_str::<Model>(&xml).expect("read model");
+
+        let used = model.used_namespaces();
+        for ns in [
+            ThreemfNamespace::Material,
+            ThreemfNamespace::Prod,
+            ThreemfNamespace::Boolean,
+        ] {
+            assert!(used.contains(&ns), "{ns:?} missing from {used:?}");
+        }
+
+        // Written back with each namespace declared once, on <model>.
+        let written = instant_xml::to_string(&model).expect("write model");
+        for ns in [MATERIAL_NS, PROD_NS, BOOLEAN_NS] {
+            assert_eq!(
+                written.matches(&format!("=\"{ns}\"")).count(),
+                1,
+                "{written}"
+            );
+        }
+        assert_eq!(instant_xml::from_str::<Model>(&written).unwrap(), model);
+    }
+
+    #[test]
     fn foreign_shape_objects_are_queryable() {
         use threemf2::model::{
             domain::object::ObjectType,

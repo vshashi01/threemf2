@@ -5,7 +5,7 @@ use instant_xml::ToXml;
 use instant_xml::FromXml;
 
 use crate::model::domain::any_extensions::{AnyAttributeExtensions, AnyExtensions};
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 use crate::model::domain::xml_struct::xml_struct;
 use crate::{
     model::domain::transform::Transform,
@@ -46,7 +46,7 @@ pub struct BooleanShape {
     pub any_extensions: AnyExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     BooleanShape {
         tag: "booleanshape",
@@ -90,7 +90,7 @@ pub struct Boolean {
     pub any_extensions: AnyAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     Boolean {
         tag: "boolean",

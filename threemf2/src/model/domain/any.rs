@@ -907,3 +907,121 @@ pub(crate) mod write {
         serializer.write_close(start)
     }
 }
+
+/// Collection of the namespaces used by the foreign content of a model.
+///
+/// Each type with foreign content implements [`ForeignContent`](namespaces::ForeignContent). The
+/// implementations of the types built with `xml_struct!` and `xml_list!` are generated from their
+/// slot, child element and entry table fields, so the walk follows the type definitions.
+pub(crate) mod namespaces {
+    use std::collections::HashSet;
+
+    use super::{AnyAttributes, AnyElement};
+    use crate::{
+        model::domain::any_extensions::{AnySlot, ItemTable},
+        threemf_namespaces::ThreemfNamespace,
+    };
+
+    /// Namespace URIs seen in foreign content, borrowed from the model.
+    #[derive(Default)]
+    pub(crate) struct NamespaceCollector<'a> {
+        uris: HashSet<&'a str>,
+    }
+
+    impl<'a> NamespaceCollector<'a> {
+        /// The collected namespaces that are 3MF namespaces known to this library.
+        pub(crate) fn into_namespaces(self) -> Vec<ThreemfNamespace> {
+            let mut namespaces: Vec<_> = self
+                .uris
+                .into_iter()
+                .filter_map(|uri| ThreemfNamespace::try_from_uri(uri, None))
+                .collect();
+            // Deterministic order for callers that compare lists.
+            namespaces.sort_by(|a, b| a.uri().cmp(b.uri()));
+            namespaces
+        }
+
+        fn attributes(&mut self, attributes: &'a AnyAttributes) {
+            self.uris.extend(
+                attributes
+                    .iter()
+                    .map(|a| a.ns())
+                    .filter(|ns| !ns.is_empty()),
+            );
+        }
+
+        /// Records a foreign element, its attributes and all nested elements.
+        pub(crate) fn element(&mut self, element: &'a AnyElement) {
+            if !element.ns().is_empty() {
+                self.uris.insert(element.ns());
+            }
+            self.uris.extend(
+                element
+                    .attributes()
+                    .iter()
+                    .map(|a| a.ns())
+                    .filter(|ns| !ns.is_empty()),
+            );
+            for child in element.child_elements() {
+                self.element(child);
+            }
+        }
+
+        /// Records the foreign attributes and elements of a slot.
+        pub(crate) fn slot(&mut self, slot: &'a impl AnySlot) {
+            self.attributes(slot.slot_attributes());
+            for element in slot.slot_elements() {
+                self.element(element);
+            }
+        }
+
+        /// Records the foreign content of every entry in a per-entry table.
+        pub(crate) fn table(&mut self, table: &'a impl ItemTable) {
+            for (_, attributes, elements) in table.entry_parts() {
+                self.attributes(attributes);
+                for element in elements {
+                    self.element(element);
+                }
+            }
+        }
+    }
+
+    /// A type that holds foreign content, directly or in its child elements.
+    pub(crate) trait ForeignContent {
+        /// Records the namespaces used by the foreign content of `self` and its children.
+        fn collect_namespaces<'a>(&'a self, collector: &mut NamespaceCollector<'a>);
+    }
+
+    impl<T: ForeignContent> ForeignContent for Vec<T> {
+        fn collect_namespaces<'a>(&'a self, collector: &mut NamespaceCollector<'a>) {
+            for value in self {
+                value.collect_namespaces(collector);
+            }
+        }
+    }
+
+    impl<T: ForeignContent> ForeignContent for Option<T> {
+        fn collect_namespaces<'a>(&'a self, collector: &mut NamespaceCollector<'a>) {
+            if let Some(value) = self {
+                value.collect_namespaces(collector);
+            }
+        }
+    }
+
+    /// Implements [`ForeignContent`] as a no-op for child element types without foreign content.
+    macro_rules! no_foreign_content {
+        ($($ty:ty),* $(,)?) => {
+            $(
+                impl $crate::model::domain::any::namespaces::ForeignContent for $ty {
+                    fn collect_namespaces<'a>(
+                        &'a self,
+                        _: &mut $crate::model::domain::any::namespaces::NamespaceCollector<'a>,
+                    ) {
+                    }
+                }
+            )*
+        };
+    }
+
+    pub(crate) use no_foreign_content;
+}

@@ -1,4 +1,4 @@
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 use crate::model::domain::xml_struct::xml_struct;
 use crate::model::domain::{
     any_extensions::{AnyAttributeExtensions, AnyExtensions},
@@ -56,7 +56,7 @@ pub struct Resources {
     pub any_extensions: AnyExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     Resources {
         tag: "resources",
@@ -96,7 +96,7 @@ pub struct Base {
     pub any_extensions: AnyAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     Base {
         tag: "base",
@@ -127,7 +127,7 @@ pub struct BaseMaterials {
     pub any_extensions: AnyAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     BaseMaterials {
         tag: "basematerials",

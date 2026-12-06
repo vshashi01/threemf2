@@ -8,7 +8,7 @@ use crate::model::domain::beamlattice::BeamLattice;
 #[cfg(feature = "read")]
 use crate::model::domain::constants;
 use crate::model::domain::triangle_set::TriangleSets;
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 use crate::model::domain::xml_struct::xml_struct;
 use crate::model::{Double, OptionalResourceId, OptionalResourceIndex, ResourceIndex};
 use crate::threemf_namespaces::BEAM_LATTICE_NS;
@@ -50,7 +50,7 @@ pub struct Mesh {
     pub any_extensions: AnyExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     Mesh {
         tag: "mesh",
@@ -90,7 +90,7 @@ pub struct Vertices {
     pub vertex_any_extensions: ItemAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 crate::model::domain::xml_item::xml_list! {
     Vertices {
         tag: "vertices",
@@ -167,7 +167,7 @@ pub struct Triangles {
     pub triangle_any_extensions: ItemAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 crate::model::domain::xml_item::xml_list! {
     Triangles {
         tag: "triangles",

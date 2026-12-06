@@ -11,7 +11,7 @@ use crate::model::domain::any_extensions::{
 use crate::model::domain::constants;
 #[cfg(any(feature = "read", feature = "write"))]
 use crate::model::domain::xml_item::xml_item;
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 use crate::model::domain::xml_struct::xml_struct;
 
 use crate::{
@@ -49,7 +49,7 @@ pub struct Displacement2D {
     pub any_extensions: AnyAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     Displacement2D {
         tag: "displacement2d",
@@ -181,7 +181,7 @@ pub struct NormVectorGroup {
     pub normvector_any_extensions: ItemAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 crate::model::domain::xml_item::xml_list! {
     NormVectorGroup {
         tag: "normvectorgroup",
@@ -258,7 +258,7 @@ pub struct Disp2DGroup {
     pub disp2dcoord_any_extensions: ItemAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     Disp2DGroup {
         tag: "disp2dgroup",
@@ -340,7 +340,7 @@ pub struct DisplacementMesh {
     pub any_extensions: AnyExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     DisplacementMesh {
         tag: "displacementmesh",
@@ -371,7 +371,7 @@ pub struct Vertices {
     pub any_extensions: AnyAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 crate::model::domain::xml_item::xml_list! {
     Vertices {
         tag: "vertices",
@@ -432,7 +432,7 @@ pub struct Triangles {
     pub any_extensions: AnyAttributeExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 crate::model::domain::xml_item::xml_list! {
     Triangles {
         tag: "triangles",

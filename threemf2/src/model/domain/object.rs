@@ -20,7 +20,7 @@ use crate::{
 use crate::model::domain::any::AnyElement;
 use crate::model::domain::any_extensions::AnyExtensions;
 use crate::model::domain::metadata::MetadataGroup;
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 use crate::model::domain::xml_struct::xml_struct;
 #[cfg(feature = "write")]
 use crate::threemf_namespaces::{BOOLEAN_PREFIX, PROD_PREFIX, SLICE_PREFIX};
@@ -105,7 +105,7 @@ pub struct Object {
     pub any_extensions: AnyExtensions,
 }
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 xml_struct! {
     Object {
         tag: "object",
@@ -248,6 +248,26 @@ pub enum ObjectKind {
     /// this library does not model. Only produced with the `any` feature.
     #[cfg(feature = "any")]
     Any(AnyElement),
+}
+
+#[cfg(feature = "any")]
+impl crate::model::domain::any::namespaces::ForeignContent for ObjectKind {
+    fn collect_namespaces<'a>(
+        &'a self,
+        collector: &mut crate::model::domain::any::namespaces::NamespaceCollector<'a>,
+    ) {
+        use crate::model::domain::any::namespaces::ForeignContent;
+
+        match self {
+            Self::Mesh(mesh) => ForeignContent::collect_namespaces(mesh, collector),
+            Self::Components(components) => {
+                ForeignContent::collect_namespaces(components, collector)
+            }
+            Self::BooleanShape(shape) => ForeignContent::collect_namespaces(shape, collector),
+            Self::DisplacementMesh(mesh) => ForeignContent::collect_namespaces(mesh, collector),
+            Self::Any(element) => collector.element(element),
+        }
+    }
 }
 
 #[cfg(feature = "write")]

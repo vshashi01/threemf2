@@ -52,10 +52,10 @@ pub mod any_extensions;
 #[cfg(feature = "read")]
 pub(crate) mod xml_helpers;
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 pub(crate) mod xml_struct;
 
-#[cfg(any(feature = "read", feature = "write"))]
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
 pub(crate) mod xml_item;
 
 mod constants;
