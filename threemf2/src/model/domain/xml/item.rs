@@ -305,8 +305,10 @@ macro_rules! fast_item {
                             }
                         }
                         Node::Open(data) => {
+                            // The entries keep no foreign elements.
+                            let id = deserializer.element_id(&data)?;
                             let mut nested = deserializer.nested(data);
-                            nested.ignore()?;
+                            rt::keep_foreign_element(&mut (), &mut nested, id, $ns)?;
                         }
                         Node::Text(_) => {}
                         _ => {

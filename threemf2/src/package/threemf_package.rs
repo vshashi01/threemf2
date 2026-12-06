@@ -5,7 +5,10 @@ use zip::write::SimpleFileOptions;
 use instant_xml::ToXml;
 
 use crate::{
-    model::{PathResource, domain::model::Model},
+    model::{
+        PathResource,
+        domain::{model::Model, skipped::SkippedContent},
+    },
     package::Error,
     package::domain::{
         content_types::{ContentTypes, DefaultContentTypeEnum},
@@ -55,6 +58,17 @@ pub struct ThreemfPackage {
     /// The extensions defined in the [ContentTypes.xml]
     ///  file should match the extensions of the parts in the package.
     pub content_types: ContentTypes,
+
+    /// The foreign content dropped while reading the model parts, keyed by the path of the part
+    /// in the archive package, the root model included. Only parts that dropped content have an
+    /// entry, so an empty map means nothing was lost.
+    ///
+    /// Without the `any` feature all foreign content (`xs:any` / `xs:anyAttribute`) is dropped;
+    /// with it, only content the 3MF types have no place for. See
+    /// [SkippedContent](crate::model::domain::skipped::SkippedContent).
+    ///
+    /// Filled when reading; ignored when writing and when comparing packages.
+    pub skipped_content: HashMap<PathResource, SkippedContent>,
 }
 
 impl ThreemfPackage {
@@ -74,6 +88,7 @@ impl ThreemfPackage {
             unknown_parts,
             relationships,
             content_types,
+            skipped_content: HashMap::new(),
         }
     }
 }
@@ -286,7 +301,10 @@ mod processor {
     use zip::ZipArchive;
 
     use crate::{
-        model::{PathResource, domain::model::Model},
+        model::{
+            PathResource,
+            domain::{model::Model, skipped::SkippedContent},
+        },
         package::{
             Error, ThreemfPackage,
             domain::{
@@ -310,6 +328,7 @@ mod processor {
         unknown_parts: HashMap<PathResource, Vec<u8>>,
         relationships: HashMap<PathResource, Relationships>,
         content_types: ContentTypes,
+        skipped_content: HashMap<PathResource, SkippedContent>,
         // namespaces_map: HashMap<String, Vec<XmlNamespace>>,
     }
 
@@ -325,19 +344,22 @@ mod processor {
                 unknown_parts: HashMap::new(),
                 relationships,
                 content_types,
+                skipped_content: HashMap::new(),
                 // namespaces_map: HashMap::new(),
             }
         }
 
         pub(crate) fn into_threemf_package(self) -> ThreemfPackage {
-            ThreemfPackage::new(
+            let mut package = ThreemfPackage::new(
                 self.root.expect("Root model should be set"),
                 self.sub_models,
                 self.thumbnails,
                 self.unknown_parts,
                 self.relationships,
                 self.content_types,
-            )
+            );
+            package.skipped_content = self.skipped_content;
+            package
         }
 
         pub(crate) fn process_relationships<R: Read + Seek>(
@@ -389,7 +411,11 @@ mod processor {
                                     let is_root = &rel.target == root_model_path;
                                     let model_string =
                                         zip_utils::read_zipfile_to_string(&mut file)?;
-                                    let model = deserializer.deserialize_model(&model_string)?;
+                                    let (model, skipped) =
+                                        deserializer.deserialize_model(&model_string)?;
+                                    if !skipped.is_empty() {
+                                        self.skipped_content.insert(rel.target.clone(), skipped);
+                                    }
                                     if is_root {
                                         self.root = Some(model);
                                     } else {

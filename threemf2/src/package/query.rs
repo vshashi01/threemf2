@@ -3,7 +3,7 @@
 #![allow(clippy::needless_lifetimes)]
 
 use crate::model::{
-    domain::model::Model,
+    domain::{model::Model, skipped::SkippedContent},
     query::{
         BooleanShapeView, ComponentsObjectView, DisplacementMeshObjectView, ItemView,
         MeshObjectView, ModelView, ObjectView, SliceStackView,
@@ -275,4 +275,16 @@ pub fn get_slice_stacks<'a>(
                 origin_model_path: model_ref.path,
             })
     })
+}
+
+/// Returns an iterator over the model parts that dropped foreign content when the package was
+/// read, as `(part path, what was dropped)`; empty if nothing was lost. See
+/// [ThreemfPackage::skipped_content].
+pub fn get_skipped_content<'a>(
+    package: &'a ThreemfPackage,
+) -> impl Iterator<Item = (&'a str, &'a SkippedContent)> {
+    package
+        .skipped_content
+        .iter()
+        .map(|(path, skipped)| (path.as_str(), skipped))
 }

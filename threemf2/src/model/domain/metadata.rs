@@ -53,6 +53,8 @@ impl<'xml> FromXml<'xml> for Metadata {
     ) -> Result<(), instant_xml::Error> {
         use instant_xml::{Accumulate, de::Node};
 
+        use crate::model::domain::xml::rt;
+
         if into.is_some() {
             return Err(Error::DuplicateValue(field));
         }
@@ -60,7 +62,6 @@ impl<'xml> FromXml<'xml> for Metadata {
         let mut name = <StrResource as FromXml>::Accumulator::default();
         let mut preserve = <Option<Preserve> as FromXml>::Accumulator::default();
         let mut value: Option<String> = None;
-        #[allow(unused_mut)]
         let mut any_extensions = AnyAttributeExtensions::default();
 
         while let Some(node) = deserializer.next() {
@@ -80,20 +81,21 @@ impl<'xml> FromXml<'xml> for Metadata {
                             deserializer,
                             attr.value,
                         )?,
-                        #[cfg(feature = "any")]
-                        _ => crate::model::domain::any::read::capture_attribute(
-                            any_extensions.attributes_mut(),
+                        _ => rt::keep_foreign_attribute(
+                            &mut any_extensions,
                             id,
                             CORE_NS,
                             attr.prefix,
                             &attr.value,
                         ),
-                        #[cfg(not(feature = "any"))]
-                        _ => {}
                     }
                 }
                 Node::Text(text) => value.get_or_insert_with(String::new).push_str(&text),
-                Node::Open(element) => deserializer.nested(element).ignore()?,
+                Node::Open(element) => {
+                    let id = deserializer.element_id(&element)?;
+                    let mut nested = deserializer.nested(element);
+                    rt::keep_foreign_element(&mut any_extensions, &mut nested, id, CORE_NS)?;
+                }
                 _ => {}
             }
         }

@@ -440,10 +440,13 @@ impl ItemTable for ItemAttributeExtensions {
     }
 
     #[cfg(feature = "read")]
-    fn push_read(&mut self, index: usize, attributes: AnyAttributes, _elements: Vec<AnyElement>) {
+    fn push_read(&mut self, index: usize, attributes: AnyAttributes, elements: Vec<AnyElement>) {
         debug_assert!(self.entries.last().is_none_or(|(last, _)| *last < index));
         if !attributes.is_empty() {
             self.entries.push((index, attributes));
+        }
+        for element in &elements {
+            crate::model::domain::skipped::skip(element.ns(), "");
         }
     }
 }
@@ -493,7 +496,14 @@ impl ItemTable for () {
     }
 
     #[cfg(all(feature = "any", feature = "read"))]
-    fn push_read(&mut self, _: usize, _: AnyAttributes, _: Vec<AnyElement>) {}
+    fn push_read(&mut self, _: usize, attributes: AnyAttributes, elements: Vec<AnyElement>) {
+        let attributes = attributes
+            .iter()
+            .map(crate::model::domain::any::AnyAttribute::ns);
+        for ns in attributes.chain(elements.iter().map(AnyElement::ns)) {
+            crate::model::domain::skipped::skip(ns, "");
+        }
+    }
 }
 
 /// Collects the foreign content of one list entry while it is read. Empty and free without the
@@ -509,7 +519,8 @@ pub(crate) struct ItemCapture {
 
 #[cfg(feature = "read")]
 impl ItemCapture {
-    /// Keeps the attribute if it is in a namespace foreign to `own`.
+    /// Keeps the attribute if it is in a namespace foreign to `own`, reporting it as skipped
+    /// without the `any` feature.
     #[inline]
     pub(crate) fn attribute(
         &mut self,
@@ -527,11 +538,15 @@ impl ItemCapture {
             value,
         );
         #[cfg(not(feature = "any"))]
-        let _ = (id, own, prefix, value);
+        {
+            crate::model::domain::skipped::skip(id.ns, own);
+            let _ = (prefix, value);
+        }
     }
 
     /// Reads the child element `id` whose start tag was just consumed into `nested`, keeping it
-    /// if it is in a namespace foreign to `own` and skipping it otherwise.
+    /// if it is in a namespace foreign to `own` and skipping it otherwise, reporting it as skipped if
+    /// it is foreign.
     #[inline]
     pub(crate) fn element<'xml>(
         &mut self,
@@ -545,8 +560,7 @@ impl ItemCapture {
             self.elements.push(element);
             return Ok(());
         }
-        #[cfg(not(feature = "any"))]
-        let _ = (id, own);
+        crate::model::domain::skipped::skip(id.ns, own);
         nested.ignore()
     }
 

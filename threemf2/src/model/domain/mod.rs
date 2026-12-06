@@ -49,6 +49,7 @@ mod foreign;
 #[cfg(feature = "any")]
 pub use foreign::any;
 pub use foreign::any_extensions;
+pub use foreign::skipped;
 
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
 pub(crate) mod xml;

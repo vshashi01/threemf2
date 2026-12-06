@@ -15,6 +15,8 @@ use crate::{
 };
 
 use crate::model::domain::model::Model;
+#[cfg(feature = "package-read")]
+use crate::model::domain::skipped::{SkippedContent, record_skipped};
 
 use std::ffi::OsStr;
 use std::io::{Read, Seek};
@@ -53,13 +55,19 @@ impl XmlDeserializer {
         }
     }
 
-    pub(crate) fn deserialize_model(&self, xml_string: &str) -> Result<Model, Error> {
-        let model = match self {
+    /// Reads a model part, with the foreign content dropped while reading it.
+    pub(crate) fn deserialize_model(
+        &self,
+        xml_string: &str,
+    ) -> Result<(Model, SkippedContent), Error> {
+        let (model, skipped) = match self {
             #[cfg(feature = "package-read")]
-            XmlDeserializer::MemoryOptimized => instant_xml::from_str::<Model>(xml_string)?,
+            XmlDeserializer::MemoryOptimized => {
+                record_skipped(|| instant_xml::from_str::<Model>(xml_string))
+            }
         };
 
-        Ok(model)
+        Ok((model?, skipped))
     }
 }
 

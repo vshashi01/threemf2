@@ -104,7 +104,7 @@ package.write(std::io::Cursor::new(&mut bytes)).unwrap();
 
 ### Foreign extension content
 
-With the `any` feature, elements and attributes in other namespaces are kept wherever the 3MF schemas allow them (objects, meshes, vertices, build items, materials, slices, ...). Each type has an `any_extensions` field, and list types such as vertices also keep the content of each entry. Without the feature, these containers stay empty and foreign content is skipped when reading.
+With the `any` feature, elements and attributes in other namespaces are kept wherever the 3MF schemas allow them (objects, meshes, vertices, build items, materials, slices, ...). Each type has an `any_extensions` field, and list types such as vertices also keep the content of each entry. Without the feature, these containers stay empty and foreign content is skipped when reading. The package readers report the namespaces of the skipped content per model part (`ThreemfPackage::skipped_content`, `package::query::get_skipped_content`, `ThreemfPackageLazyReader::skipped_content`), so you can tell when enabling `any` would keep it.
 
 Foreign content is held as [`AnyElement`](threemf2/src/model/domain/foreign/any.rs) and `AnyAttribute` values:
 

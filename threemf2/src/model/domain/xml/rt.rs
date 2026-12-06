@@ -34,6 +34,8 @@ pub(crate) use crate::model::domain::any::namespaces::{ForeignContent, Namespace
 pub(crate) use crate::model::domain::any_extensions::ItemCapture;
 #[cfg(feature = "write")]
 pub(crate) use crate::model::domain::any_extensions::ItemTable;
+#[cfg(feature = "read")]
+pub(crate) use crate::model::domain::skipped::skip;
 
 /// A foreign content slot (`AnyExtensions`, `AnyAttributeExtensions`, `AnyElementExtensions`, or
 /// `()` for none). Without the `any` feature every type is one, and nothing is kept.
@@ -47,7 +49,8 @@ impl<T> Slot for T {}
 // --- Reading ---
 
 /// Keeps the attribute `id` in `slot` if it is foreign to `own`, the namespace of the element
-/// being read; ignores it otherwise.
+/// being read; ignores it otherwise. A foreign attribute the slot cannot keep is reported as
+/// skipped (see [`skipped`](crate::model::domain::skipped)).
 #[cfg(feature = "read")]
 #[allow(unused_variables)]
 pub(crate) fn keep_foreign_attribute(
@@ -60,11 +63,14 @@ pub(crate) fn keep_foreign_attribute(
     #[cfg(feature = "any")]
     if let Some(attributes) = slot.slot_attributes_mut() {
         crate::model::domain::any::read::capture_attribute(attributes, id, own, prefix, value);
+        return;
     }
+    skip(id.ns, own);
 }
 
 /// Reads the child element `id`, whose start tag was just consumed, into `slot` if it is foreign
-/// to `own` and the slot keeps elements; skips it otherwise.
+/// to `own` and the slot keeps elements; skips it otherwise, reporting it as skipped if it is
+/// foreign.
 #[cfg(feature = "read")]
 #[allow(unused_variables)]
 pub(crate) fn keep_foreign_element<'xml>(
@@ -83,6 +89,7 @@ pub(crate) fn keep_foreign_element<'xml>(
         )?);
         return Ok(());
     }
+    skip(id.ns, own);
     deserializer.ignore()
 }
 

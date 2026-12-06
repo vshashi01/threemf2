@@ -7,6 +7,7 @@ use zip::ZipArchive;
 
 use crate::model::PathResource;
 use crate::model::domain::model::Model;
+use crate::model::domain::skipped::SkippedContent;
 use crate::package::{
     domain::{
         content_types::{ContentTypes, DefaultContentTypeEnum},
@@ -51,6 +52,9 @@ pub struct ThreemfPackageLazyReader<R: Read + Seek> {
     sub_models: RefCell<HashMap<PathResource, Model>>,
     thumbnails: RefCell<HashMap<PathResource, ThumbnailHandle>>,
     unknown_parts: RefCell<HashMap<PathResource, Vec<u8>>>,
+
+    // kept for every model read, whatever the cache policy
+    skipped_content: RefCell<HashMap<PathResource, SkippedContent>>,
 }
 
 impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
@@ -110,6 +114,7 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
             sub_models: RefCell::new(HashMap::new()),
             thumbnails: RefCell::new(HashMap::new()),
             unknown_parts: RefCell::new(HashMap::new()),
+            skipped_content: RefCell::new(HashMap::new()),
         })
     }
 
@@ -231,6 +236,25 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
                 }
             }
         }
+    }
+
+    /// Returns the foreign content dropped while reading the model at the given path, reading
+    /// the model first if it was not read yet. The report is kept after the first read, so with
+    /// [CachePolicy::NoCache] asking again does not read the model again.
+    ///
+    /// Without the `any` feature all foreign content (`xs:any` / `xs:anyAttribute`) is dropped;
+    /// with it, only content the 3MF types have no place for.
+    pub fn skipped_content(&self, path: &PathResource) -> Result<SkippedContent, Error> {
+        if let Some(skipped) = self.skipped_content.borrow().get(path) {
+            return Ok(skipped.clone());
+        }
+        self.with_model(path, |_| ())?;
+        Ok(self
+            .skipped_content
+            .borrow()
+            .get(path)
+            .cloned()
+            .unwrap_or_default())
     }
 
     /// Executes a function against a thumbnail loaded lazily from the given path.
@@ -370,7 +394,11 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
         let mut archive = self.archive.borrow_mut();
         let mut file = archive.by_name(path.as_str_without_leading_slash())?;
         let model_string = zip_utils::read_zipfile_to_string(&mut file)?;
-        self.deserializer.deserialize_model(&model_string)
+        let (model, skipped) = self.deserializer.deserialize_model(&model_string)?;
+        self.skipped_content
+            .borrow_mut()
+            .insert(path.clone(), skipped);
+        Ok(model)
     }
 
     fn load_thumbnail_from_archive(&self, path: &PathResource) -> Result<ThumbnailHandle, Error> {

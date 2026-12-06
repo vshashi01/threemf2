@@ -378,6 +378,8 @@ impl<'xml> instant_xml::FromXml<'xml> for Composite {
             return Err(instant_xml::Error::DuplicateValue(field));
         }
 
+        use crate::model::domain::xml::rt;
+
         let mut values: Vec<Double> = Vec::new();
 
         while let Some(node) = deserializer.next() {
@@ -387,6 +389,13 @@ impl<'xml> instant_xml::FromXml<'xml> for Composite {
                     let id = deserializer.attribute_id(&attr)?;
                     // Schema attributes are unqualified; prefixed ones belong to other namespaces.
                     if !id.ns.is_empty() {
+                        rt::keep_foreign_attribute(
+                            &mut (),
+                            id,
+                            MATERIAL_NS,
+                            attr.prefix,
+                            &attr.value,
+                        );
                         continue;
                     }
                     if id.name == "values" && !attr.value.is_empty() {
@@ -401,8 +410,9 @@ impl<'xml> instant_xml::FromXml<'xml> for Composite {
                     }
                 }
                 instant_xml::de::Node::Open(data) => {
+                    let id = deserializer.element_id(&data)?;
                     let mut nested = deserializer.nested(data);
-                    nested.ignore()?;
+                    rt::keep_foreign_element(&mut (), &mut nested, id, MATERIAL_NS)?;
                 }
                 _ => {}
             }

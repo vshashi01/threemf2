@@ -67,7 +67,7 @@ The `domain/` directory contains the Rust types that map directly to the 3MF XML
 | `resources.rs`, `object.rs`, `mesh.rs`, `component.rs`, `build.rs`, `metadata.rs`         | Core specification: resources, objects and their shapes (`ObjectKind`), meshes, components, build items.    |
 | `triangle_set.rs`, `beamlattice.rs`, `boolean.rs`, `displacement.rs`, `material.rs`, `slice.rs` | Extensions: triangle sets, beam lattice, boolean operations, displacement, materials, slices.           |
 | `types.rs`, `transform.rs`, `constants.rs`                                                | Compact value types (see [Section 8](#8-compact-type-system)), transforms and shared constants.              |
-| `foreign/` (`any.rs`, `any_extensions.rs`)                                                 | Foreign content, public as `domain::any` and `domain::any_extensions` (see [Section 7](#7-foreign-content-any-feature)). |
+| `foreign/` (`any.rs`, `any_extensions.rs`, `skipped.rs`)                                                 | Foreign content and the report of what reading dropped, public as `domain::any`, `domain::any_extensions` and `domain::skipped` (see [Section 7](#7-foreign-content-any-feature)). |
 | `xml/` (`struct_macro.rs`, `list.rs`, `item.rs`, `rt.rs`, `helpers.rs`)                            | The XML macros and the functions their generated code calls (`rt.rs`), crate-private (see [Section 3.2](#32-xml-serialization)).                    |
 
 ### 3.2. XML serialization
@@ -241,6 +241,8 @@ List entries are numerous and read in hot loops, so they do not carry their own 
 The content itself is owned ([foreign/any.rs](src/model/domain/foreign/any.rs)): `AnyAttribute` / `AnyAttributes` for attributes, and `AnyElement` / `AnyNode` for elements with their full subtree. Names are identified by namespace URI and local name; prefixes are only kept as hints. `AnyElement::encode` / `decode` convert to and from user types that implement `ToXml` / `FromXml`.
 
 **Foreign object shapes.** An extension can replace an object's `<mesh>` or `<components>` with its own shape element. When an object has no known shape, its first foreign element is stored as `ObjectKind::Any`. Without the `any` feature such a shape is skipped, so `Object::kind` is `None`.
+
+**Skipped content.** Reading reports the foreign content it drops ([foreign/skipped.rs](src/model/domain/foreign/skipped.rs)): all of it without the `any` feature, and with it the content the types have no place for (such as a foreign element where only foreign attributes are kept). The package readers record a `SkippedContent`, the set of dropped namespaces, for each model part: `ThreemfPackage::skipped_content` (also `package::query::get_skipped_content`) and `ThreemfPackageLazyReader::skipped_content(path)`. The readers drop content through `rt::keep_foreign_attribute` / `rt::keep_foreign_element`, which add to a thread-local recording that the package reader opens around each model part.
 
 ### 7.2. Reading
 

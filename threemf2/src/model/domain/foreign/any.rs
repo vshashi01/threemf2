@@ -12,31 +12,25 @@
 //!
 //! Everything in this module is only available with the `any` feature.
 
-use crate::{model::StrResource, threemf_namespaces::CORE_NS};
+use crate::model::StrResource;
 
 pub use crate::model::domain::any_extensions::AnyError;
 
 pub use crate::threemf_namespaces::XML_NS;
 
 /// Namespace URI bound to the reserved `xmlns` prefix.
-pub const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
+pub const XMLNS_NS: &str = super::skipped::XMLNS_NS;
 
 /// Returns `true` if `ns` may be used for top-level content of an `##other` slot.
 ///
 /// That is any namespace except "no namespace", the 3MF core namespace and the reserved
 /// `xmlns` namespace.
 pub fn is_foreign_namespace(ns: &str) -> bool {
-    !ns.is_empty() && ns != CORE_NS && ns != XMLNS_NS
+    super::skipped::is_foreign_namespace(ns)
 }
 
-/// Returns `true` if `ns` may be used for `##other` content of an element in namespace `own`.
-///
-/// `##other` excludes the namespace of the schema that declares the slot, so foreign content of
-/// an extension element must not use that extension's namespace either.
 #[cfg(any(feature = "read", feature = "write"))]
-pub(crate) fn is_foreign_for(ns: &str, own: &str) -> bool {
-    is_foreign_namespace(ns) && ns != own
-}
+pub(crate) use super::skipped::is_foreign_for;
 
 fn check_foreign(ns: &str) -> Result<(), AnyError> {
     match is_foreign_namespace(ns) {
@@ -488,12 +482,15 @@ pub(crate) mod read {
             return;
         }
 
-        // Ignore attributes with names we cannot represent instead of failing the whole read.
-        if let Ok(mut attribute) = AnyAttribute::new(id.ns, id.name, value) {
-            if let Some(prefix) = prefix {
-                attribute = attribute.with_prefix_hint(prefix);
+        // Skip attributes with names we cannot represent instead of failing the whole read.
+        match AnyAttribute::new(id.ns, id.name, value) {
+            Ok(mut attribute) => {
+                if let Some(prefix) = prefix {
+                    attribute = attribute.with_prefix_hint(prefix);
+                }
+                let _ = attributes.insert(attribute);
             }
-            let _ = attributes.insert(attribute);
+            Err(_) => crate::model::domain::skipped::skip(id.ns, own),
         }
     }
 
