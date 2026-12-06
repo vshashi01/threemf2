@@ -278,15 +278,15 @@ xml_item! {
         ns: BEAM_LATTICE_NS,
         force_prefix: false,
         attributes: {
-            v1: ResourceIndex => "v1",
-            v2: ResourceIndex => "v2",
-            r1: Option<f64> => "r1",
-            r2: Option<f64> => "r2",
-            p1: OptionalResourceIndex => "p1",
-            p2: OptionalResourceIndex => "p2",
-            pid: OptionalResourceId => "pid",
-            cap1: Option<CapMode> => "cap1",
-            cap2: Option<CapMode> => "cap2",
+            v1: ResourceIndex,
+            v2: ResourceIndex,
+            r1: Option<f64>,
+            r2: Option<f64>,
+            p1: OptionalResourceIndex,
+            p2: OptionalResourceIndex,
+            pid: OptionalResourceId,
+            cap1: Option<CapMode>,
+            cap2: Option<CapMode>,
         },
     }
 }
@@ -353,10 +353,10 @@ xml_item! {
         tag: "ball",
         ns: BEAM_LATTICE_BALLS_NS,
         attributes: {
-            vindex: ResourceIndex => "vindex",
-            r: Option<f64> => "r",
-            p: OptionalResourceIndex => "p",
-            pid: OptionalResourceId => "pid",
+            vindex: ResourceIndex,
+            r: Option<f64>,
+            p: OptionalResourceIndex,
+            pid: OptionalResourceId,
         },
     }
 }
@@ -454,7 +454,7 @@ xml_item! {
         ns: BEAM_LATTICE_NS,
         force_prefix: false,
         attributes: {
-            index: ResourceIndex => "index",
+            index: ResourceIndex,
         },
     }
 }
@@ -476,7 +476,7 @@ xml_item! {
         ns: BEAM_LATTICE_BALLS_NS,
         force_prefix: false,
         attributes: {
-            index: ResourceIndex => "index",
+            index: ResourceIndex,
         },
     }
 }

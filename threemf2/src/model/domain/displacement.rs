@@ -306,10 +306,10 @@ xml_item! {
         ns: DISPLACEMENT_NS,
         force_prefix: false,
         attributes: {
-            u: Double => "u",
-            v: Double => "v",
-            n: ResourceIndex => "n",
-            f: Option<Double> => "f",
+            u: Double,
+            v: Double,
+            n: ResourceIndex,
+            f: Option<Double>,
         },
     }
 }

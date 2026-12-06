@@ -52,7 +52,8 @@ pub(crate) trait XmlItem: Sized {
 /// elements are passed to the capture, which keeps them for tables with element storage.
 ///
 /// `force_prefix` is optional and defaults to `true`, as for [`xml_struct!`](super::xml_struct); it
-/// must match the derived `ToXml`.
+/// must match the derived `ToXml`. Attributes are unqualified and named after their field, or as
+/// given with `field: Type => "name"`.
 ///
 /// ```ignore
 /// xml_item! {
@@ -60,7 +61,7 @@ pub(crate) trait XmlItem: Sized {
 ///         tag: "beam",
 ///         ns: BEAM_LATTICE_NS,
 ///         force_prefix: false,
-///         attributes: { v1: ResourceIndex => "v1", r1: Option<f64> => "r1" },
+///         attributes: { v1: ResourceIndex, r1: Option<f64> },
 ///     }
 /// }
 /// ```
@@ -71,7 +72,7 @@ macro_rules! xml_item {
             tag: $tag:literal,
             ns: $ns:expr,
             $(force_prefix: $force:literal,)?
-            attributes: { $($afield:ident: $aty:ty => $aname:literal),* $(,)? },
+            attributes: { $($afield:ident: $aty:ty $(=> $aname:literal)?),* $(,)? },
         }
     ) => {
         #[cfg(feature = "read")]
@@ -126,7 +127,8 @@ macro_rules! xml_item {
                                 continue;
                             }
                             $(
-                                if id.name == $aname {
+                                let (_, name) = rt::xml_struct!(@attribute $afield $($aname)?);
+                                if id.name == name {
                                     rt::read_attribute::<$aty>(
                                         &mut $afield,
                                         stringify!($afield),
@@ -166,7 +168,8 @@ macro_rules! xml_item {
                 let element = serializer.write_start($tag, $ns, Some(context))?;
                 $(
                     if ToXml::present(&self.$afield) {
-                        serializer.write_attr($aname, "", &self.$afield)?;
+                        let (_, name) = $crate::model::domain::xml::rt::xml_struct!(@attribute $afield $($aname)?);
+                        serializer.write_attr(name, "", &self.$afield)?;
                     }
                 )*
                 Ok(element)

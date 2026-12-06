@@ -108,7 +108,7 @@ xml_item! {
         tag: "ref",
         ns: CORE_TRIANGLESET_NS,
         attributes: {
-            index: ResourceIndex => "index",
+            index: ResourceIndex,
         },
     }
 }
@@ -136,8 +136,8 @@ xml_item! {
         tag: "refrange",
         ns: CORE_TRIANGLESET_NS,
         attributes: {
-            startindex: ResourceIndex => "startindex",
-            endindex: ResourceIndex => "endindex",
+            startindex: ResourceIndex,
+            endindex: ResourceIndex,
         },
     }
 }

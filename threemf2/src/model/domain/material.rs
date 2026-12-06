@@ -488,7 +488,7 @@ xml_item! {
         tag: "multi",
         ns: MATERIAL_NS,
         attributes: {
-            pindices: ResourceIndexCollection => "pindices",
+            pindices: ResourceIndexCollection,
         },
     }
 }
