@@ -31,7 +31,7 @@
   - Expose it in the builder ([builder.rs](threemf2/src/model/builder.rs)) and the query views ([query.rs](threemf2/src/model/query.rs)) with the macros in [any_extensions.rs](threemf2/src/model/domain/any_extensions.rs):
     - A builder or view of the element that owns an `AnyExtensions` slot gets `any_extensions_builder_methods!` (`any_attribute` / `any_element`) or `any_extensions_view_methods!` (the view needs an inherent `fn any_extensions(&self) -> &'a AnyExtensions`)
     - Slots of child elements, list entries and per-entry tables get a `&mut` builder accessor (`foreign_content_accessor!`) and a view getter (`foreign_content_getters!`)
-  - Add it to the namespace walk in `foreign_namespaces::Collector` in [model.rs](threemf2/src/model/domain/model.rs), so its namespaces are declared on `<model>`
+  - Add it to the namespace walk in `foreign_namespaces::Collector` in [model.rs](threemf2/src/model/domain/model.rs), so the known 3MF namespaces its content uses are declared on `<model>` (other foreign namespaces are declared where the content is written)
 - **Metadata groups**: Types with a `<metadatagroup>` (`Object`, build `Item`) expose it the same way everywhere:
   - The builder keeps the entries and a `metadata_group_any_extensions` field, offers `add_metadata` and `metadata_group_any_extensions_mut`, and builds the group with `MetadataGroup::from_parts` (no group without entries)
   - The view gets `metadata_group_view_methods!` in [query.rs](threemf2/src/model/query.rs) (`metadata_count`, `metadata_iter`, `metadata_group_any_extensions`)
