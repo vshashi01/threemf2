@@ -93,6 +93,17 @@ use crate::model::domain::any_extensions::{
 
 use std::ops::{Deref, DerefMut};
 
+/// A metadata entry as the builders' `add_metadata` / `add_namespaced_metadata` add it.
+fn metadata_entry(name: StrResource, namespace: Option<&str>, value: Option<&str>) -> Metadata {
+    Metadata {
+        name,
+        namespace: namespace.map(Into::into),
+        preserve: None,
+        value: value.map(Into::into),
+        any_extensions: Default::default(),
+    }
+}
+
 /// Errors that can occur when building a [`Model`].
 ///
 /// These errors are returned from [`ModelBuilder::build()`] and related methods
@@ -374,12 +385,25 @@ impl ModelBuilder {
     /// - `name`: The metadata key
     /// - `value`: The metadata value (or `None` for an empty value)
     pub fn add_metadata(&mut self, name: &str, value: Option<&str>) -> &mut Self {
-        self.metadata.push(Metadata {
-            name: name.into(),
-            preserve: None,
-            value: value.map(Into::into),
-            any_extensions: Default::default(),
-        });
+        self.metadata.push(metadata_entry(name.into(), None, value));
+        self
+    }
+
+    /// Add a vendor-defined metadata entry named `prefix:name`, whose `prefix` is bound to the
+    /// namespace `ns`. Writing the model declares `xmlns:prefix="ns"` on `<model>`, as the core
+    /// specification requires.
+    pub fn add_namespaced_metadata(
+        &mut self,
+        prefix: &str,
+        ns: &str,
+        name: &str,
+        value: Option<&str>,
+    ) -> &mut Self {
+        self.metadata.push(metadata_entry(
+            format!("{prefix}:{name}").into(),
+            Some(ns),
+            value,
+        ));
         self
     }
 
@@ -1414,12 +1438,25 @@ impl ItemBuilder {
 
     /// Add a metadata entry to this build item, written in its `<metadatagroup>`.
     pub fn add_metadata(&mut self, name: &str, value: Option<&str>) -> &mut Self {
-        self.metadata.push(Metadata {
-            name: name.into(),
-            preserve: None,
-            value: value.map(Into::into),
-            any_extensions: Default::default(),
-        });
+        self.metadata.push(metadata_entry(name.into(), None, value));
+        self
+    }
+
+    /// Add a vendor-defined metadata entry named `prefix:name`, whose `prefix` is bound to the
+    /// namespace `ns`. Writing the model declares `xmlns:prefix="ns"` on `<model>`, as the core
+    /// specification requires.
+    pub fn add_namespaced_metadata(
+        &mut self,
+        prefix: &str,
+        ns: &str,
+        name: &str,
+        value: Option<&str>,
+    ) -> &mut Self {
+        self.metadata.push(metadata_entry(
+            format!("{prefix}:{name}").into(),
+            Some(ns),
+            value,
+        ));
         self
     }
 
@@ -1605,12 +1642,25 @@ impl<T> ObjectBuilder<T> {
 
     /// Add a metadata entry to this object, written in its `<metadatagroup>`.
     pub fn add_metadata(&mut self, name: &str, value: Option<&str>) -> &mut Self {
-        self.metadata.push(Metadata {
-            name: name.into(),
-            preserve: None,
-            value: value.map(Into::into),
-            any_extensions: Default::default(),
-        });
+        self.metadata.push(metadata_entry(name.into(), None, value));
+        self
+    }
+
+    /// Add a vendor-defined metadata entry named `prefix:name`, whose `prefix` is bound to the
+    /// namespace `ns`. Writing the model declares `xmlns:prefix="ns"` on `<model>`, as the core
+    /// specification requires.
+    pub fn add_namespaced_metadata(
+        &mut self,
+        prefix: &str,
+        ns: &str,
+        name: &str,
+        value: Option<&str>,
+    ) -> &mut Self {
+        self.metadata.push(metadata_entry(
+            format!("{prefix}:{name}").into(),
+            Some(ns),
+            value,
+        ));
         self
     }
 

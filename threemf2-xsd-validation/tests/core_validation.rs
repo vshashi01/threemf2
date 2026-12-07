@@ -230,12 +230,14 @@ fn validate_model_with_metadata_against_core_xsd() {
             Metadata {
                 name: "Title".into(),
                 value: Some("Test Model".into()),
+                namespace: None,
                 preserve: Some(Preserve(false)),
                 any_extensions: Default::default(),
             },
             Metadata {
                 name: "Description".into(),
                 value: Some("A test model for XSD validation".into()),
+                namespace: None,
                 preserve: Some(Preserve(false)),
                 any_extensions: Default::default(),
             },

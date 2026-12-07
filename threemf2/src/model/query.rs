@@ -186,6 +186,12 @@ impl<'a> MetadataView<'a> {
         self.metadata.name.as_ref()
     }
 
+    /// Returns the namespace bound to the prefix of the name, such as the namespace of
+    /// `slic3rpe` in `slic3rpe:Version3mf`; `None` for the names of the core specification.
+    pub fn namespace(&self) -> Option<&str> {
+        self.metadata.namespace.as_deref()
+    }
+
     /// Returns the preserve flag of the metadata entry, if any.
     pub fn preserve(&self) -> Option<bool> {
         self.metadata.preserve.as_ref().map(|p| p.0)

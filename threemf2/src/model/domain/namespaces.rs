@@ -5,8 +5,9 @@
 //!   the model uses (one `uses_*` check each), the extensions listed in `requiredextensions` /
 //!   `recommendedextensions`, and, with the `any` feature, the known 3MF namespaces used by
 //!   foreign content (found by the `ForeignContent` walk in `any::namespaces`).
-//! - `declare_unknown_namespaces` declares the namespaces of unknown listed extensions, which the
-//!   static namespace context of [`Model`] cannot know.
+//! - `declare_unknown_namespaces` declares the namespaces of unknown listed extensions and of
+//!   prefixed metadata names (`vendor:Name`), which the static namespace context of [`Model`]
+//!   cannot know.
 //!
 //! # Document scopes
 //!
@@ -72,6 +73,17 @@ impl Model {
         for ns in self.listed_extensions() {
             if !used.contains(ns) {
                 used.push(ns.clone());
+            }
+        }
+
+        // A metadata name with the prefix of a known extension, such as `p:Name` in the
+        // production namespace. Other prefixes are declared by `declare_unknown_namespaces`.
+        for (prefix, uri) in self.metadata_declarations() {
+            if let Some(known) = ThreemfNamespace::try_from_uri(uri, None)
+                && known.prefix() == Some(prefix)
+                && !used.contains(&known)
+            {
+                used.push(known);
             }
         }
 
@@ -238,15 +250,44 @@ impl Model {
             .iter()
             .chain(self.recommendedextensions.get())
     }
+
+    /// The `(prefix, namespace)` pairs of the prefixed metadata names in the model, the
+    /// metadata groups of objects and build items included. The core specification requires
+    /// them to be declared on `<model>`.
+    fn metadata_declarations(&self) -> impl Iterator<Item = (&str, &str)> {
+        let groups = self
+            .resources
+            .object
+            .iter()
+            .filter_map(|object| object.metadatagroup.as_ref())
+            .chain(
+                self.build
+                    .item
+                    .iter()
+                    .filter_map(|item| item.metadatagroup.as_ref()),
+            )
+            .flat_map(|group| &group.metadata);
+        self.metadata
+            .iter()
+            .chain(groups)
+            .filter_map(|metadata| metadata.declaration())
+    }
 }
 
-/// Declares the namespaces of unknown extensions listed in `requiredextensions` and
-/// `recommendedextensions`, which the static namespace context of [`Model`] cannot know.
+/// Declares on `<model>` the namespaces the static namespace context of [`Model`] cannot know:
+/// those of unknown extensions listed in `requiredextensions` and `recommendedextensions`, and
+/// those of prefixed metadata names.
+///
+/// Returns an error if a metadata name's prefix is bound to another namespace by a listed
+/// extension, another metadata name or a 3MF extension known to this library, since one prefix
+/// cannot be declared twice on the same element.
 #[cfg(feature = "write")]
 pub(crate) fn declare_unknown_namespaces<W: std::fmt::Write + ?Sized>(
     model: &Model,
     serializer: &mut instant_xml::Serializer<W>,
 ) -> Result<Vec<(String, String)>, instant_xml::Error> {
+    use crate::threemf_namespaces::KNOWN_EXTENSIONS;
+
     let mut declared: Vec<(String, String)> = Vec::new();
     let extensions = model
         .requiredextensions
@@ -260,6 +301,33 @@ pub(crate) fn declare_unknown_namespaces<W: std::fmt::Write + ?Sized>(
         {
             serializer.write_attr(&format!("xmlns:{prefix}"), "", &**uri)?;
             declared.push((prefix.to_string(), uri.to_string()));
+        }
+    }
+
+    for (prefix, uri) in model.metadata_declarations() {
+        // Already bound: by an earlier declaration here, or by `<model>`'s own context for a
+        // known extension (see `Model::used_namespaces`).
+        let bound = declared
+            .iter()
+            .find(|(p, _)| p == prefix)
+            .map(|(_, u)| u.as_str())
+            .or_else(|| {
+                KNOWN_EXTENSIONS
+                    .iter()
+                    .find(|known| known.prefix() == Some(prefix))
+                    .map(ThreemfNamespace::uri)
+            });
+        match bound {
+            Some(bound) if bound == uri => {}
+            Some(bound) => {
+                return Err(instant_xml::Error::Other(format!(
+                    r#"metadata prefix "{prefix}" is bound to "{uri}", but also to "{bound}""#
+                )));
+            }
+            None => {
+                serializer.write_attr(&format!("xmlns:{prefix}"), "", uri)?;
+                declared.push((prefix.to_owned(), uri.to_owned()));
+            }
         }
     }
     Ok(declared)

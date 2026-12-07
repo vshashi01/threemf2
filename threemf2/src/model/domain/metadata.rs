@@ -21,8 +21,17 @@ use crate::model::domain::xml::helpers::read_attribute;
 /// description, or custom properties.
 #[derive(Debug, PartialEq, Clone, Eq)]
 pub struct Metadata {
-    /// Name of the metadata entry.
+    /// Name of the metadata entry: one of the names defined by the 3MF core specification, such
+    /// as `Title`, or a vendor-defined name with a namespace prefix, such as
+    /// `slic3rpe:Version3mf`.
     pub name: StrResource,
+
+    /// The namespace bound to the prefix of [`name`](Metadata::name), if it has one.
+    ///
+    /// The core specification requires the prefix of a vendor-defined name to be declared on
+    /// `<model>`, so writing a model declares `xmlns:<prefix>="<namespace>"` there. Filled when
+    /// reading; `None` if the name has no prefix or its prefix is not declared.
+    pub namespace: Option<StrResource>,
 
     /// Whether this metadata must be preserved by consumers.
     pub preserve: Option<Preserve>,
@@ -34,6 +43,23 @@ pub struct Metadata {
     ///
     /// Only populated with the `any` feature.
     pub any_extensions: AnyAttributeExtensions,
+}
+
+impl Metadata {
+    /// The namespace prefix of [`name`](Metadata::name), such as `slic3rpe` in
+    /// `slic3rpe:Version3mf`, or `None` if the name has no prefix.
+    pub fn prefix(&self) -> Option<&str> {
+        self.name.split_once(':').map(|(prefix, _)| prefix)
+    }
+
+    /// The `(prefix, namespace)` pair that `<model>` must declare for this entry, if any. The
+    /// reserved `xml` and `xmlns` prefixes are never declared.
+    pub(crate) fn declaration(&self) -> Option<(&str, &str)> {
+        let namespace = self.namespace.as_deref()?;
+        let prefix = self.prefix()?;
+        (!namespace.is_empty() && prefix != "xml" && prefix != "xmlns")
+            .then_some((prefix, namespace))
+    }
 }
 
 #[cfg(feature = "read")]
@@ -100,8 +126,16 @@ impl<'xml> FromXml<'xml> for Metadata {
             }
         }
 
+        let name: StrResource = name.try_done("name")?;
+        // The name is an `xs:QName`: resolve its prefix against the declarations in scope.
+        let namespace = name
+            .split_once(':')
+            .and_then(|(prefix, _)| deserializer.namespace(prefix))
+            .map(StrResource::from);
+
         *into = Some(Metadata {
-            name: name.try_done("name")?,
+            name,
+            namespace,
             preserve: preserve.try_done("preserve")?,
             value: value.map(StrResource::from),
             any_extensions,
@@ -269,6 +303,7 @@ mod write_tests {
         );
         let metadata = Metadata {
             name: "Copyright".into(),
+            namespace: None,
             preserve: None,
             value: Some("Copyright (c) 2018 3MF Consortium. All rights reserved.".into()),
             any_extensions: Default::default(),
@@ -283,6 +318,7 @@ mod write_tests {
         let xml_string = format!(r#"<metadata xmlns="{}" name="From Test" />"#, CORE_NS);
         let metadata = Metadata {
             name: "From Test".into(),
+            namespace: None,
             preserve: None,
             value: None,
             any_extensions: Default::default(),
@@ -300,6 +336,7 @@ mod write_tests {
         );
         let metadata = Metadata {
             name: "From Test".into(),
+            namespace: None,
             preserve: Some(Preserve(true)),
             value: Some("This is a metadata".into()),
             any_extensions: Default::default(),
@@ -319,12 +356,14 @@ mod write_tests {
             metadata: vec![
                 Metadata {
                     name: "From Test".into(),
+                    namespace: None,
                     preserve: None,
                     value: Some("".into()),
                     any_extensions: Default::default(),
                 },
                 Metadata {
                     name: "From Test 2".into(),
+                    namespace: None,
                     preserve: None,
                     value: Some("".into()),
                     any_extensions: Default::default(),
@@ -360,6 +399,7 @@ mod memory_optimized_read_tests {
             metadata,
             Metadata {
                 name: "Copyright".into(),
+                namespace: None,
                 preserve: None,
                 value: Some("Copyright (c) 2018 3MF Consortium. All rights reserved.".into()),
                 any_extensions: Default::default(),
@@ -376,6 +416,7 @@ mod memory_optimized_read_tests {
             metadata,
             Metadata {
                 name: "From Test".into(),
+                namespace: None,
                 preserve: None,
                 value: None,
                 any_extensions: Default::default(),
@@ -397,12 +438,14 @@ mod memory_optimized_read_tests {
                 metadata: vec![
                     Metadata {
                         name: "From Test".into(),
+                        namespace: None,
                         preserve: None,
                         value: None,
                         any_extensions: Default::default(),
                     },
                     Metadata {
                         name: "From Test 2".into(),
+                        namespace: None,
                         preserve: None,
                         value: None,
                         any_extensions: Default::default(),

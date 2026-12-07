@@ -295,6 +295,7 @@ mod write_tests {
             recommendedextensions: ThreemfExtensions::default(),
             metadata: vec![Metadata {
                 name: "Trial Metadata".into(),
+                namespace: None,
                 preserve: None,
                 value: None,
                 any_extensions: Default::default(),
@@ -491,6 +492,7 @@ mod memory_optimized_read_tests {
                 recommendedextensions: ThreemfExtensions::default(),
                 metadata: vec![Metadata {
                     name: "Trial Metadata".into(),
+                    namespace: None,
                     preserve: None,
                     value: None,
                     any_extensions: Default::default(),
@@ -568,6 +570,7 @@ mod memory_optimized_read_tests {
                 recommendedextensions: ThreemfExtensions::default(),
                 metadata: vec![Metadata {
                     name: "Trial Metadata".into(),
+                    namespace: None,
                     preserve: None,
                     value: None,
                     any_extensions: Default::default(),
