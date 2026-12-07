@@ -43,7 +43,11 @@ pub struct ThreemfPackage {
     pub thumbnails: HashMap<PathResource, ThumbnailHandle>,
 
     /// Bytes of additional data found through Unknown relationship
-    /// The key is the path of the thumbnail in the archive package.
+    /// The key is the path of the part in the archive package.
+    ///
+    /// Only files that a relationship points to are OPC parts, so only those are read and
+    /// written. Other files in the archive, such as the `Metadata/Slic3r_PE.config` that
+    /// PrusaSlicer writes without a relationship, are not kept.
     pub unknown_parts: HashMap<PathResource, Vec<u8>>,
 
     /// The relationships between the different parts in the 3mf package.

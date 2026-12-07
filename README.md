@@ -45,7 +45,7 @@ threemf2 provides:
   - Easy reading of data through query APIs.
   - Easy creation of 3MF Model through builder APIs. See [`builder_example.rs`](examples/builder_example.rs) for the most basic starter guide.
 - **Extension Support**: All 3MF extensions (Production, Beam Lattice, etc.) are always available — they are not behind feature flags because spec compliance is a core goal.
-- **Custom Parts**: Support for known parts (thumbnails) and unknown parts (custom XML data)
+- **Custom Parts**: Support for known parts (thumbnails) and unknown parts (custom XML data). Only files that a relationship points to are OPC parts and are kept; other files in the archive, such as PrusaSlicer's `Metadata/Slic3r_PE.config`, are dropped when reading
 - **Foreign Content** (`any` feature): XML from extensions this library does not model (`xs:any` / `xs:anyAttribute`) is kept when reading and written back, and can be read, added or changed through the query and builder APIs
 
 ## Quick Start

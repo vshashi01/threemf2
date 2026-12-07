@@ -162,6 +162,9 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
     }
 
     /// Returns an iterator over all unknown part paths in the package.
+    ///
+    /// Only files that a relationship points to are parts; other files in the archive are not
+    /// listed (see [ThreemfPackage::unknown_parts](crate::package::ThreemfPackage::unknown_parts)).
     pub fn unknown_part_paths(&self) -> impl Iterator<Item = &str> {
         self.relationships
             .values()
