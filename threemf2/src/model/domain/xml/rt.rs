@@ -31,20 +31,14 @@ pub(crate) use super::xml_struct;
 #[cfg(feature = "any")]
 pub(crate) use crate::model::domain::any::namespaces::{ForeignContent, NamespaceCollector};
 #[cfg(feature = "read")]
-pub(crate) use crate::model::domain::any_extensions::ItemCapture;
+pub(crate) use crate::model::domain::any_extensions::AnyExtensions;
 #[cfg(feature = "write")]
 pub(crate) use crate::model::domain::any_extensions::ItemTable;
 #[cfg(feature = "read")]
 pub(crate) use crate::model::domain::skipped::skip;
 
-/// A foreign content slot (`AnyExtensions`, `AnyAttributeExtensions`, `AnyElementExtensions`, or
-/// `()` for none). Without the `any` feature every type is one, and nothing is kept.
-#[cfg(all(feature = "any", any(feature = "read", feature = "write")))]
-pub(crate) use crate::model::domain::any_extensions::AnySlot as Slot;
-#[cfg(all(not(feature = "any"), any(feature = "read", feature = "write")))]
-pub(crate) trait Slot {}
-#[cfg(all(not(feature = "any"), any(feature = "read", feature = "write")))]
-impl<T> Slot for T {}
+#[cfg(any(feature = "read", feature = "write"))]
+use crate::model::domain::any_extensions::AnySlot;
 
 // --- Reading ---
 
@@ -54,7 +48,7 @@ impl<T> Slot for T {}
 #[cfg(feature = "read")]
 #[allow(unused_variables)]
 pub(crate) fn keep_foreign_attribute(
-    slot: &mut impl Slot,
+    slot: &mut impl AnySlot,
     id: Id<'_>,
     own: &str,
     prefix: Option<&str>,
@@ -74,7 +68,7 @@ pub(crate) fn keep_foreign_attribute(
 #[cfg(feature = "read")]
 #[allow(unused_variables)]
 pub(crate) fn keep_foreign_element<'xml>(
-    slot: &mut impl Slot,
+    slot: &mut impl AnySlot,
     deserializer: &mut Deserializer<'_, 'xml>,
     id: Id<'xml>,
     own: &str,
@@ -100,7 +94,7 @@ pub(crate) fn keep_foreign_element<'xml>(
 #[cfg(all(feature = "read", feature = "any"))]
 pub(crate) fn fill_shape<T>(
     shape: &mut Option<T>,
-    slot: &mut impl Slot,
+    slot: &mut impl AnySlot,
     variant: impl FnOnce(crate::model::domain::any::AnyElement) -> T,
 ) {
     if shape.is_none()
@@ -223,7 +217,7 @@ impl<'a> Foreign<'a> {
     pub(crate) fn write_attributes<W: std::fmt::Write + ?Sized>(
         serializer: &mut Serializer<'_, W>,
         own: &str,
-        slot: &'a impl Slot,
+        slot: &'a impl AnySlot,
         declared: &[(String, String)],
     ) -> Result<Self, Error> {
         #[cfg(feature = "any")]

@@ -450,6 +450,48 @@ mod package_tests {
     }
 
     #[test]
+    fn entry_attributes_reuse_model_extension_prefixes() {
+        use threemf2::threemf_namespaces::ThreemfNamespace;
+
+        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+        builder.add_recommended_extension(ThreemfNamespace::Unknown {
+            prefix: "acme".into(),
+            uri: ACME_NS.into(),
+        });
+        let object = builder
+            .add_mesh_object(|obj| {
+                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+                    .add_triangle(&[0, 1, 2]);
+                obj.vertex_any_extensions_mut()
+                    .entry(2)
+                    .set(ACME_NS, "weight", "0.5")?;
+                Ok(())
+            })
+            .unwrap();
+        builder.add_build(None).unwrap();
+        builder.add_build_item(object).unwrap();
+        let model = builder.build().unwrap();
+
+        // The entry uses the prefix declared on <model> instead of declaring its own.
+        let xml = instant_xml::to_string(&model).expect("write model");
+        assert_eq!(xml.matches(&format!("=\"{ACME_NS}\"")).count(), 1, "{xml}");
+        assert!(xml.contains(r#"acme:weight="0.5""#), "{xml}");
+
+        let mut package_builder = ThreemfPackageBuilder::new();
+        package_builder.set_root_model(model.clone());
+        let mut buf = Cursor::new(Vec::new());
+        package_builder
+            .build()
+            .unwrap()
+            .write(&mut buf)
+            .expect("write package");
+        buf.set_position(0);
+
+        let package = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        assert_eq!(package.root.resources, model.resources);
+    }
+
+    #[test]
     fn builder_rejects_entry_attributes_past_the_last_entry() {
         let mut builder = ModelBuilder::new(Unit::Millimeter, true);
         let object = builder

@@ -4,8 +4,9 @@
 //! [`ItemAnyExtensions`](crate::model::domain::any_extensions::ItemAnyExtensions).
 //!
 //! List entries are read and written in hot loops, so they do not carry their own foreign
-//! content field. [`XmlItem::read_item`] reports foreign content to an [`ItemCapture`] that the
-//! list stores under the entry's index, and [`write_items`] writes it back from that table.
+//! content field. [`XmlItem::read_item`] collects foreign content in an `AnyExtensions` that
+//! [`read_item_into`] stores in the list's table under the entry's index, and [`write_items`]
+//! writes it back from that table.
 
 #[cfg(feature = "read")]
 use instant_xml::Deserializer;
@@ -16,7 +17,7 @@ use instant_xml::{Id, Serializer, ToXml};
 use instant_xml::Error;
 
 #[cfg(feature = "read")]
-use crate::model::domain::any_extensions::ItemCapture;
+use crate::model::domain::any_extensions::AnyExtensions;
 #[cfg(any(feature = "read", feature = "write"))]
 use crate::model::domain::any_extensions::ItemTable;
 
@@ -32,7 +33,7 @@ pub(crate) trait XmlItem: Sized {
     #[cfg(feature = "read")]
     fn read_item(
         deserializer: &mut Deserializer<'_, '_>,
-        capture: &mut ItemCapture,
+        capture: &mut AnyExtensions,
     ) -> Result<Self, Error>;
 
     /// Writes the start tag and the schema attributes, exactly as the entry's `ToXml` does,
@@ -94,7 +95,7 @@ macro_rules! xml_item {
                 }
                 *into = Some(<Self as rt::XmlItem>::read_item(
                     deserializer,
-                    &mut rt::ItemCapture::default(),
+                    &mut rt::AnyExtensions::default(),
                 )?);
                 Ok(())
             }
@@ -110,7 +111,7 @@ macro_rules! xml_item {
             #[cfg(feature = "read")]
             fn read_item(
                 deserializer: &mut ::instant_xml::Deserializer<'_, '_>,
-                capture: &mut $crate::model::domain::xml::rt::ItemCapture,
+                capture: &mut $crate::model::domain::xml::rt::AnyExtensions,
             ) -> ::std::result::Result<Self, ::instant_xml::Error> {
                 use $crate::model::domain::xml::rt;
                 #[allow(unused_imports)]
@@ -123,7 +124,7 @@ macro_rules! xml_item {
                         Node::Attribute(attr) => {
                             let id = deserializer.attribute_id(&attr)?;
                             if !id.ns.is_empty() {
-                                capture.attribute(id, $ns, attr.prefix, &attr.value);
+                                rt::keep_foreign_attribute(capture, id, $ns, attr.prefix, &attr.value);
                                 continue;
                             }
                             $(
@@ -142,7 +143,7 @@ macro_rules! xml_item {
                         Node::Open(element) => {
                             let id = deserializer.element_id(&element)?;
                             let mut nested = deserializer.nested(element);
-                            capture.element(&mut nested, id, $ns)?;
+                            rt::keep_foreign_element(capture, &mut nested, id, $ns)?;
                         }
                         _ => {}
                     }
@@ -259,7 +260,7 @@ macro_rules! fast_item {
 
                 *into = Some(<Self as rt::XmlItem>::read_item(
                     deserializer,
-                    &mut rt::ItemCapture::default(),
+                    &mut rt::AnyExtensions::default(),
                 )?);
                 Ok(())
             }
@@ -275,7 +276,7 @@ macro_rules! fast_item {
             #[cfg(feature = "read")]
             fn read_item(
                 deserializer: &mut ::instant_xml::Deserializer<'_, '_>,
-                capture: &mut $crate::model::domain::xml::rt::ItemCapture,
+                capture: &mut $crate::model::domain::xml::rt::AnyExtensions,
             ) -> ::std::result::Result<Self, ::instant_xml::Error> {
                 use $crate::model::domain::xml::rt;
                 use ::instant_xml::de::Node;
@@ -289,7 +290,7 @@ macro_rules! fast_item {
                             // namespaces.
                             if attr.prefix.is_some() {
                                 let id = deserializer.attribute_id(&attr)?;
-                                capture.attribute(id, $ns, attr.prefix, &attr.value);
+                                rt::keep_foreign_attribute(capture, id, $ns, attr.prefix, &attr.value);
                                 continue;
                             }
 
@@ -359,9 +360,14 @@ pub(crate) fn read_item_into<T: XmlItem, Tb: ItemTable>(
     items: &mut Vec<T>,
     table: &mut Tb,
 ) -> Result<(), Error> {
-    let mut capture = ItemCapture::default();
+    let mut capture = AnyExtensions::default();
     let item = T::read_item(deserializer, &mut capture)?;
-    capture.store(table, items.len());
+    #[cfg(feature = "any")]
+    if !capture.is_empty() {
+        table.push_read(items.len(), capture);
+    }
+    #[cfg(not(feature = "any"))]
+    let _ = table;
     items.push(item);
     Ok(())
 }

@@ -151,46 +151,59 @@ impl AnyAttributeExtensions {
     }
 }
 
-/// Common access to [`AnyExtensions`] and [`AnyAttributeExtensions`] for the generated
-/// read/write code. Attribute-only slots have no element storage.
-#[cfg(feature = "any")]
+/// Common access to the foreign content slots ([`AnyExtensions`], [`AnyAttributeExtensions`],
+/// [`AnyElementExtensions`], or `()` for none) for the generated read/write code. Slots without
+/// attribute or element storage return `None` for it.
+///
+/// The trait and its implementations always exist, so that the generated code can name it in
+/// every build; its methods only exist with the `any` feature.
 #[cfg_attr(not(all(feature = "read", feature = "write")), allow(dead_code))]
 pub(crate) trait AnySlot {
+    #[cfg(feature = "any")]
     fn slot_attributes(&self) -> &AnyAttributes;
     /// `None` if the slot cannot hold attributes.
+    #[cfg(feature = "any")]
     fn slot_attributes_mut(&mut self) -> Option<&mut AnyAttributes>;
+    #[cfg(feature = "any")]
     fn slot_elements(&self) -> &[AnyElement];
     /// `None` if the slot cannot hold elements.
+    #[cfg(feature = "any")]
     fn slot_elements_mut(&mut self) -> Option<&mut Vec<AnyElement>>;
 }
 
-#[cfg(feature = "any")]
 impl AnySlot for AnyExtensions {
+    #[cfg(feature = "any")]
     fn slot_attributes(&self) -> &AnyAttributes {
         &self.attributes
     }
+    #[cfg(feature = "any")]
     fn slot_attributes_mut(&mut self) -> Option<&mut AnyAttributes> {
         Some(&mut self.attributes)
     }
+    #[cfg(feature = "any")]
     fn slot_elements(&self) -> &[AnyElement] {
         &self.elements
     }
+    #[cfg(feature = "any")]
     fn slot_elements_mut(&mut self) -> Option<&mut Vec<AnyElement>> {
         Some(&mut self.elements)
     }
 }
 
-#[cfg(feature = "any")]
 impl AnySlot for AnyAttributeExtensions {
+    #[cfg(feature = "any")]
     fn slot_attributes(&self) -> &AnyAttributes {
         &self.attributes
     }
+    #[cfg(feature = "any")]
     fn slot_attributes_mut(&mut self) -> Option<&mut AnyAttributes> {
         Some(&mut self.attributes)
     }
+    #[cfg(feature = "any")]
     fn slot_elements(&self) -> &[AnyElement] {
         &[]
     }
+    #[cfg(feature = "any")]
     fn slot_elements_mut(&mut self) -> Option<&mut Vec<AnyElement>> {
         None
     }
@@ -253,17 +266,20 @@ impl AnyElementExtensions {
     }
 }
 
-#[cfg(feature = "any")]
 impl AnySlot for AnyElementExtensions {
+    #[cfg(feature = "any")]
     fn slot_attributes(&self) -> &AnyAttributes {
         AnyAttributes::empty()
     }
+    #[cfg(feature = "any")]
     fn slot_attributes_mut(&mut self) -> Option<&mut AnyAttributes> {
         None
     }
+    #[cfg(feature = "any")]
     fn slot_elements(&self) -> &[AnyElement] {
         &self.elements
     }
+    #[cfg(feature = "any")]
     fn slot_elements_mut(&mut self) -> Option<&mut Vec<AnyElement>> {
         Some(&mut self.elements)
     }
@@ -271,17 +287,20 @@ impl AnySlot for AnyElementExtensions {
 
 /// No slot, for elements whose schema type allows no foreign content: what is read is dropped
 /// and nothing is written.
-#[cfg(feature = "any")]
 impl AnySlot for () {
+    #[cfg(feature = "any")]
     fn slot_attributes(&self) -> &AnyAttributes {
         AnyAttributes::empty()
     }
+    #[cfg(feature = "any")]
     fn slot_attributes_mut(&mut self) -> Option<&mut AnyAttributes> {
         None
     }
+    #[cfg(feature = "any")]
     fn slot_elements(&self) -> &[AnyElement] {
         &[]
     }
+    #[cfg(feature = "any")]
     fn slot_elements_mut(&mut self) -> Option<&mut Vec<AnyElement>> {
         None
     }
@@ -302,10 +321,10 @@ pub(crate) trait ItemTable: Default {
     #[cfg(feature = "any")]
     fn last_index(&self) -> Option<usize>;
 
-    /// Appends content read for the entry at `index`. Reading visits entries in order, so the
-    /// table stays sorted. Tables without element storage drop `elements`.
+    /// Appends the content read for the entry at `index`. Reading visits entries in order, so
+    /// the table stays sorted. What the table has no storage for is reported as skipped.
     #[cfg(all(feature = "any", feature = "read"))]
-    fn push_read(&mut self, index: usize, attributes: AnyAttributes, elements: Vec<AnyElement>);
+    fn push_read(&mut self, index: usize, content: AnyExtensions);
 }
 
 /// Generates a per-entry table type and its sorted-map API for the entry type `$entry`.
@@ -427,60 +446,50 @@ item_table! {
     ItemAnyExtensions, AnyExtensions, "content"
 }
 
-#[cfg(feature = "any")]
 impl ItemTable for ItemAttributeExtensions {
+    #[cfg(feature = "any")]
     fn entry_parts(&self) -> impl Iterator<Item = (usize, &AnyAttributes, &[AnyElement])> {
         self.entries
             .iter()
             .map(|(index, attributes)| (*index, attributes, &[][..]))
     }
 
+    #[cfg(feature = "any")]
     fn last_index(&self) -> Option<usize> {
         self.entries.last().map(|(index, _)| *index)
     }
 
-    #[cfg(feature = "read")]
-    fn push_read(&mut self, index: usize, attributes: AnyAttributes, elements: Vec<AnyElement>) {
+    #[cfg(all(feature = "any", feature = "read"))]
+    fn push_read(&mut self, index: usize, content: AnyExtensions) {
         debug_assert!(self.entries.last().is_none_or(|(last, _)| *last < index));
-        if !attributes.is_empty() {
-            self.entries.push((index, attributes));
+        if !content.attributes.is_empty() {
+            self.entries.push((index, content.attributes));
         }
-        for element in &elements {
+        for element in &content.elements {
             crate::model::domain::skipped::skip(element.ns(), "");
         }
     }
 }
 
-#[cfg(feature = "any")]
 impl ItemTable for ItemAnyExtensions {
+    #[cfg(feature = "any")]
     fn entry_parts(&self) -> impl Iterator<Item = (usize, &AnyAttributes, &[AnyElement])> {
         self.entries
             .iter()
             .map(|(index, content)| (*index, &content.attributes, content.elements.as_slice()))
     }
 
+    #[cfg(feature = "any")]
     fn last_index(&self) -> Option<usize> {
         self.entries.last().map(|(index, _)| *index)
     }
 
-    #[cfg(feature = "read")]
-    fn push_read(&mut self, index: usize, attributes: AnyAttributes, elements: Vec<AnyElement>) {
+    #[cfg(all(feature = "any", feature = "read"))]
+    fn push_read(&mut self, index: usize, content: AnyExtensions) {
         debug_assert!(self.entries.last().is_none_or(|(last, _)| *last < index));
-        self.entries.push((
-            index,
-            AnyExtensions {
-                attributes,
-                elements,
-            },
-        ));
+        self.entries.push((index, content));
     }
 }
-
-#[cfg(not(feature = "any"))]
-impl ItemTable for ItemAttributeExtensions {}
-
-#[cfg(not(feature = "any"))]
-impl ItemTable for ItemAnyExtensions {}
 
 /// No table, for entries whose schema type allows no foreign content: what is read is dropped
 /// and nothing is written.
@@ -496,83 +505,14 @@ impl ItemTable for () {
     }
 
     #[cfg(all(feature = "any", feature = "read"))]
-    fn push_read(&mut self, _: usize, attributes: AnyAttributes, elements: Vec<AnyElement>) {
-        let attributes = attributes
+    fn push_read(&mut self, _: usize, content: AnyExtensions) {
+        let attributes = content
+            .attributes
             .iter()
             .map(crate::model::domain::any::AnyAttribute::ns);
-        for ns in attributes.chain(elements.iter().map(AnyElement::ns)) {
+        for ns in attributes.chain(content.elements.iter().map(AnyElement::ns)) {
             crate::model::domain::skipped::skip(ns, "");
         }
-    }
-}
-
-/// Collects the foreign content of one list entry while it is read. Empty and free without the
-/// `any` feature.
-#[cfg(feature = "read")]
-#[derive(Default)]
-pub(crate) struct ItemCapture {
-    #[cfg(feature = "any")]
-    attributes: AnyAttributes,
-    #[cfg(feature = "any")]
-    elements: Vec<AnyElement>,
-}
-
-#[cfg(feature = "read")]
-impl ItemCapture {
-    /// Keeps the attribute if it is in a namespace foreign to `own`, reporting it as skipped
-    /// without the `any` feature.
-    #[inline]
-    pub(crate) fn attribute(
-        &mut self,
-        id: instant_xml::Id<'_>,
-        own: &str,
-        prefix: Option<&str>,
-        value: &str,
-    ) {
-        #[cfg(feature = "any")]
-        crate::model::domain::any::read::capture_attribute(
-            &mut self.attributes,
-            id,
-            own,
-            prefix,
-            value,
-        );
-        #[cfg(not(feature = "any"))]
-        {
-            crate::model::domain::skipped::skip(id.ns, own);
-            let _ = (prefix, value);
-        }
-    }
-
-    /// Reads the child element `id` whose start tag was just consumed into `nested`, keeping it
-    /// if it is in a namespace foreign to `own` and skipping it otherwise, reporting it as skipped if
-    /// it is foreign.
-    #[inline]
-    pub(crate) fn element<'xml>(
-        &mut self,
-        nested: &mut instant_xml::Deserializer<'_, 'xml>,
-        id: instant_xml::Id<'xml>,
-        own: &str,
-    ) -> Result<(), instant_xml::Error> {
-        #[cfg(feature = "any")]
-        if crate::model::domain::any::is_foreign_for(id.ns, own) {
-            let element = crate::model::domain::any::read::read_element(nested, id)?;
-            self.elements.push(element);
-            return Ok(());
-        }
-        crate::model::domain::skipped::skip(id.ns, own);
-        nested.ignore()
-    }
-
-    /// Records the captured content, if any, for the entry at `index` of `table`.
-    #[inline]
-    pub(crate) fn store<T: ItemTable>(self, table: &mut T, index: usize) {
-        #[cfg(feature = "any")]
-        if !self.attributes.is_empty() || !self.elements.is_empty() {
-            table.push_read(index, self.attributes, self.elements);
-        }
-        #[cfg(not(feature = "any"))]
-        let _ = (table, index);
     }
 }
 

@@ -578,6 +578,25 @@ pub(crate) mod write {
             }
         }
 
+        /// Returns the prefix already in scope for `ns`: `xml`, one declared for foreign content,
+        /// one the serializer knows, or one declared on the document root.
+        fn lookup<W: fmt::Write + ?Sized>(
+            &self,
+            serializer: &Serializer<'_, W>,
+            ns: &str,
+        ) -> Option<String> {
+            if ns == XML_NS {
+                return Some("xml".to_owned());
+            }
+            if let Some((prefix, _)) = self.prefixes.iter().rev().find(|(_, uri)| uri == ns) {
+                return Some(prefix.clone());
+            }
+            if let Some(prefix) = serializer.prefix(ns) {
+                return Some(prefix.to_owned());
+            }
+            DocumentPrefixes::prefix_for(ns)
+        }
+
         /// Returns the prefix for `ns` and whether it still has to be declared.
         fn resolve<W: fmt::Write + ?Sized>(
             &mut self,
@@ -585,19 +604,7 @@ pub(crate) mod write {
             ns: &str,
             hint: Option<&str>,
         ) -> (String, bool) {
-            if ns == XML_NS {
-                return ("xml".to_owned(), false);
-            }
-
-            if let Some((prefix, _)) = self.prefixes.iter().rev().find(|(_, uri)| uri == ns) {
-                return (prefix.clone(), false);
-            }
-
-            if let Some(prefix) = serializer.prefix(ns) {
-                return (prefix.to_owned(), false);
-            }
-
-            if let Some(prefix) = DocumentPrefixes::prefix_for(ns) {
+            if let Some(prefix) = self.lookup(serializer, ns) {
                 return (prefix, false);
             }
 
@@ -667,17 +674,7 @@ pub(crate) mod write {
         let mut scope = ForeignScope::new(serializer);
         scope.prefixes.extend(declared.iter().cloned());
 
-        let names = attributes
-            .iter()
-            .map(|a| (a.ns(), a.prefix_hint()))
-            .chain(elements.iter().map(|e| (e.ns(), e.prefix_hint())));
-        if let Some((ns, _)) = names.clone().find(|(ns, _)| !is_foreign_for(ns, own)) {
-            return Err(not_foreign(ns));
-        }
-
-        for (prefix, ns) in scope.declare_all(serializer, names) {
-            serializer.write_attr(&qualified("xmlns", &prefix), "", ns.as_str())?;
-        }
+        declare_foreign(serializer, &mut scope, own, names(attributes, elements))?;
 
         for attribute in attributes.iter() {
             write_attribute(serializer, &mut scope, attribute)?;
@@ -726,18 +723,33 @@ pub(crate) mod write {
 
         let names: Vec<(&str, Option<&str>)> = table
             .entry_parts()
-            .flat_map(|(_, attributes, elements)| {
-                attributes
-                    .iter()
-                    .map(|a| (a.ns(), a.prefix_hint()))
-                    .chain(elements.iter().map(|e| (e.ns(), e.prefix_hint())))
-            })
+            .flat_map(|(_, attributes, elements)| names(attributes, elements))
             .collect();
-        if let Some((ns, _)) = names.iter().find(|(ns, _)| !is_foreign_for(ns, own)) {
+        declare_foreign(serializer, scope, own, names.iter().copied())
+    }
+
+    /// The `(namespace, prefix hint)` pairs of foreign attributes and the top-level foreign
+    /// elements.
+    fn names<'a>(
+        attributes: &'a AnyAttributes,
+        elements: &'a [AnyElement],
+    ) -> impl Iterator<Item = (&'a str, Option<&'a str>)> + Clone {
+        let attributes = attributes.iter().map(|a| (a.ns(), a.prefix_hint()));
+        attributes.chain(elements.iter().map(|e| (e.ns(), e.prefix_hint())))
+    }
+
+    /// Checks that the namespaces in `names` are foreign to `own`, and declares on the open
+    /// start tag those not in scope yet.
+    fn declare_foreign<'a, W: fmt::Write + ?Sized>(
+        serializer: &mut Serializer<'_, W>,
+        scope: &mut ForeignScope,
+        own: &str,
+        names: impl Iterator<Item = (&'a str, Option<&'a str>)> + Clone,
+    ) -> Result<(), Error> {
+        if let Some((ns, _)) = names.clone().find(|(ns, _)| !is_foreign_for(ns, own)) {
             return Err(not_foreign(ns));
         }
-
-        for (prefix, ns) in scope.declare_all(serializer, names.iter().copied()) {
+        for (prefix, ns) in scope.declare_all(serializer, names) {
             serializer.write_attr(&qualified("xmlns", &prefix), "", ns.as_str())?;
         }
         Ok(())
@@ -752,21 +764,10 @@ pub(crate) mod write {
     ) -> Result<(), Error> {
         for attribute in attributes.iter() {
             let ns = attribute.ns();
-            let name = match ns {
-                XML_NS => qualified("xml", attribute.name()),
-                _ => {
-                    let prefix = scope
-                        .prefixes
-                        .iter()
-                        .rev()
-                        .find(|(_, uri)| uri == ns)
-                        .map(|(prefix, _)| prefix.as_str())
-                        .or_else(|| serializer.prefix(ns))
-                        .ok_or_else(|| not_foreign(ns))?;
-                    qualified(prefix, attribute.name())
-                }
-            };
-            serializer.write_attr(&name, "", attribute.value())?;
+            let prefix = scope
+                .lookup(serializer, ns)
+                .ok_or_else(|| not_foreign(ns))?;
+            serializer.write_attr(&qualified(&prefix, attribute.name()), "", attribute.value())?;
         }
         Ok(())
     }
@@ -923,19 +924,20 @@ pub(crate) mod namespaces {
 
         /// Records the foreign attributes and elements of a slot.
         pub(crate) fn slot(&mut self, slot: &'a impl AnySlot) {
-            self.attributes(slot.slot_attributes());
-            for element in slot.slot_elements() {
-                self.element(element);
-            }
+            self.content(slot.slot_attributes(), slot.slot_elements());
         }
 
         /// Records the foreign content of every entry in a per-entry table.
         pub(crate) fn table(&mut self, table: &'a impl ItemTable) {
             for (_, attributes, elements) in table.entry_parts() {
-                self.attributes(attributes);
-                for element in elements {
-                    self.element(element);
-                }
+                self.content(attributes, elements);
+            }
+        }
+
+        fn content(&mut self, attributes: &'a AnyAttributes, elements: &'a [AnyElement]) {
+            self.attributes(attributes);
+            for element in elements {
+                self.element(element);
             }
         }
     }
