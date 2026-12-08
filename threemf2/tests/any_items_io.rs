@@ -2,10 +2,13 @@
 //! the list element in an `ItemAttributeExtensions` / `ItemAnyExtensions` table, with the `any`
 //! feature.
 
+mod common;
+
 #[cfg(all(feature = "any", feature = "read", feature = "write"))]
 mod tests {
     use pretty_assertions::assert_eq;
 
+    use crate::common::{ACME_NS, xml_roundtrip};
     use threemf2::model::domain::{
         any::{AnyAttributes, AnyElement},
         any_extensions::{ItemAnyExtensions, ItemAttributeExtensions},
@@ -16,9 +19,8 @@ mod tests {
         MATERIAL_NS, SLICE_NS,
     };
 
-    const ACME_NS: &str = "http://acme.example/3mf/2026";
-
-    fn acme(value: &str) -> AnyAttributes {
+    /// The attribute set `acme:w="value"`.
+    fn acme_w(value: &str) -> AnyAttributes {
         let mut attributes = AnyAttributes::new();
         attributes.set(ACME_NS, "w", value).unwrap();
         attributes
@@ -71,7 +73,7 @@ mod tests {
         let mut value = instant_xml::from_str::<T>(xml).expect("read");
         assert_eq!(
             table(&mut value).attributes_of(0),
-            Some(&acme("2")),
+            Some(&acme_w("2")),
             "{tag}: table"
         );
         assert_eq!(table(&mut value).count(), 1, "{tag}: only the first entry");
@@ -235,7 +237,7 @@ mod tests {
         let a = format!(r#"xmlns:acme="{ACME_NS}""#);
 
         // Elements only, attributes and elements, and a plain entry after them.
-        let lattice: beamlattice::BeamLattice = roundtrip(&format!(
+        let lattice: beamlattice::BeamLattice = xml_roundtrip(&format!(
             r#"<beamlattice xmlns="{BEAM_LATTICE_NS}" xmlns:b2="{BEAM_LATTICE_BALLS_NS}" {a} minlength="0.0001" radius="1"><beams><beam v1="0" v2="1"><acme:strain v="0.1">x<acme:part/></acme:strain></beam><beam v1="1" v2="2" acme:w="2"><acme:note/></beam><beam v1="2" v2="0" /></beams><b2:balls><b2:ball vindex="0"><acme:note/></b2:ball></b2:balls><beamsets><beamset><ref index="0"><acme:note/></ref><b2:ballref index="0" acme:w="3"><acme:note/></b2:ballref></beamset></beamsets></beamlattice>"#
         ));
         let beams = &lattice.beams.beam_any_extensions;
@@ -267,7 +269,7 @@ mod tests {
             "plain entries stay self-closing: {written}"
         );
 
-        let set: triangle_set::TriangleSet = roundtrip(&format!(
+        let set: triangle_set::TriangleSet = xml_roundtrip(&format!(
             r#"<triangleset xmlns="{CORE_TRIANGLESET_NS}" {a} name="A" identifier="a"><ref index="2"><acme:note/></ref><refrange startindex="3" endindex="5"><acme:note n="1"/><acme:note n="2"/></refrange></triangleset>"#
         ));
         assert_eq!(
@@ -313,17 +315,6 @@ mod tests {
         assert!(instant_xml::to_string(&beams).is_err());
     }
 
-    fn roundtrip<T>(xml: &str) -> T
-    where
-        T: for<'xml> instant_xml::FromXml<'xml> + instant_xml::ToXml + PartialEq + std::fmt::Debug,
-    {
-        let value = instant_xml::from_str::<T>(xml).expect("read");
-        let written = instant_xml::to_string(&value).expect("write");
-        let reread = instant_xml::from_str::<T>(&written).expect("read back");
-        assert_eq!(reread, value, "round trip; written: {written}");
-        value
-    }
-
     #[test]
     fn entry_attributes_are_read_inside_a_whole_mesh() {
         let mesh: mesh::Mesh = instant_xml::from_str(&format!(
@@ -352,7 +343,7 @@ mod tests {
             any_extensions: Default::default(),
             vertex_any_extensions: Default::default(),
         };
-        vertices.vertex_any_extensions.insert(1, acme("2"));
+        vertices.vertex_any_extensions.insert(1, acme_w("2"));
 
         let error = instant_xml::to_string(&vertices).expect_err("stale index");
         assert!(error.to_string().contains("`vertex` 1"), "{error}");
@@ -380,71 +371,53 @@ mod tests {
 mod package_tests {
     use pretty_assertions::assert_eq;
 
+    use crate::common::{ACME_NS, acme, package_roundtrip, triangle_object};
     use threemf2::model::{
-        builder::{ModelBuilder, Unit},
+        builder::{MeshObjectBuilder, MeshObjectError, ModelBuilder, Unit},
+        domain::{any::AnyElement, model::Model},
         query::get_mesh_objects_from_model,
     };
-    use threemf2::package::{ThreemfPackage, ThreemfPackageBuilder};
 
-    use std::io::Cursor;
-
-    const ACME_NS: &str = "http://acme.example/3mf/2026";
+    /// A model with one triangle object, set up by `f`, and a build item for it.
+    fn mesh_model(
+        mut builder: ModelBuilder,
+        f: impl FnOnce(&mut MeshObjectBuilder) -> Result<(), MeshObjectError>,
+    ) -> Model {
+        let object = triangle_object(&mut builder, f);
+        builder.add_build(None).unwrap();
+        builder.add_build_item(object).unwrap();
+        builder.build().unwrap()
+    }
 
     #[test]
     fn builder_entry_attributes_survive_a_package_roundtrip() {
-        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
-        let object = builder
-            .add_mesh_object(|obj| {
-                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-                    .add_triangle(&[0, 1, 2]);
-                obj.vertex_any_extensions_mut()
-                    .entry(2)
-                    .set(ACME_NS, "weight", "0.5")?;
-                obj.triangle_any_extensions_mut()
-                    .entry(0)
-                    .set(ACME_NS, "face", "top")?;
-                obj.add_beam_lattice(|lattice| {
-                    lattice.minlength(0.0001).radius(1.0).add_beam(0, 1);
-                    let beam = lattice.beam_any_extensions_mut().entry(0);
-                    beam.attributes_mut().set(ACME_NS, "load", "12").unwrap();
-                    beam.push_element(
-                        threemf2::model::domain::any::AnyElement::new(ACME_NS, "strain")
-                            .unwrap()
-                            .with_text("0.1"),
-                    )
-                    .unwrap();
-                });
-                Ok(())
-            })
-            .unwrap();
-        builder.add_build(None).unwrap();
-        builder.add_build_item(object).unwrap();
+        let model = mesh_model(ModelBuilder::new(Unit::Millimeter, true), |obj| {
+            obj.vertex_any_extensions_mut()
+                .entry(2)
+                .set(ACME_NS, "weight", "0.5")?;
+            obj.triangle_any_extensions_mut()
+                .entry(0)
+                .set(ACME_NS, "face", "top")?;
+            obj.add_beam_lattice(|lattice| {
+                lattice.minlength(0.0001).radius(1.0).add_beam(0, 1);
+                let beam = lattice.beam_any_extensions_mut().entry(0);
+                beam.attributes_mut().set(ACME_NS, "load", "12").unwrap();
+                let strain = AnyElement::new(ACME_NS, "strain").unwrap().with_text("0.1");
+                beam.push_element(strain).unwrap();
+            });
+            Ok(())
+        });
 
-        let mut package_builder = ThreemfPackageBuilder::new();
-        package_builder.set_root_model(builder.build().unwrap());
-        let mut buf = Cursor::new(Vec::new());
-        package_builder
-            .build()
-            .unwrap()
-            .write(&mut buf)
-            .expect("write package");
-        buf.set_position(0);
-
-        let package = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        let package = package_roundtrip(model);
         let mesh = get_mesh_objects_from_model(&package.root).next().unwrap();
         let vertices = mesh.vertex_any_extensions();
         assert_eq!(vertices.len(), 1);
-        assert_eq!(vertices.get(2).unwrap().get(ACME_NS, "weight"), Some("0.5"));
-        assert_eq!(
-            mesh.triangle_any_extensions()
-                .get(0)
-                .unwrap()
-                .get(ACME_NS, "face"),
-            Some("top")
-        );
+        assert_eq!(acme(vertices.get(2).unwrap(), "weight"), Some("0.5"));
+        let triangle = mesh.triangle_any_extensions().get(0).unwrap();
+        assert_eq!(acme(triangle, "face"), Some("top"));
         let lattice = mesh.lattice().unwrap();
         let beam = lattice.beam_any_extensions().get(0).unwrap();
-        assert_eq!(beam.attributes().get(ACME_NS, "load"), Some("12"));
+        assert_eq!(acme(beam.attributes(), "load"), Some("12"));
         assert_eq!(beam.elements()[0].name(), "strain");
         assert_eq!(beam.elements()[0].text(), "0.1");
     }
@@ -458,58 +431,36 @@ mod package_tests {
             prefix: "acme".into(),
             uri: ACME_NS.into(),
         });
-        let object = builder
-            .add_mesh_object(|obj| {
-                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-                    .add_triangle(&[0, 1, 2]);
-                obj.vertex_any_extensions_mut()
-                    .entry(2)
-                    .set(ACME_NS, "weight", "0.5")?;
-                Ok(())
-            })
-            .unwrap();
-        builder.add_build(None).unwrap();
-        builder.add_build_item(object).unwrap();
-        let model = builder.build().unwrap();
+        let model = mesh_model(builder, |obj| {
+            obj.vertex_any_extensions_mut()
+                .entry(2)
+                .set(ACME_NS, "weight", "0.5")?;
+            Ok(())
+        });
 
         // The entry uses the prefix declared on <model> instead of declaring its own.
         let xml = instant_xml::to_string(&model).expect("write model");
         assert_eq!(xml.matches(&format!("=\"{ACME_NS}\"")).count(), 1, "{xml}");
         assert!(xml.contains(r#"acme:weight="0.5""#), "{xml}");
 
-        let mut package_builder = ThreemfPackageBuilder::new();
-        package_builder.set_root_model(model.clone());
-        let mut buf = Cursor::new(Vec::new());
-        package_builder
-            .build()
-            .unwrap()
-            .write(&mut buf)
-            .expect("write package");
-        buf.set_position(0);
-
-        let package = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
-        assert_eq!(package.root.resources, model.resources);
+        assert_eq!(
+            package_roundtrip(model.clone()).root.resources,
+            model.resources
+        );
     }
 
     #[test]
     fn builder_rejects_entry_attributes_past_the_last_entry() {
-        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
-        let object = builder
-            .add_mesh_object(|obj| {
-                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-                    .add_triangle(&[0, 1, 2]);
-                obj.vertex_any_extensions_mut()
-                    .entry(3)
-                    .set(ACME_NS, "weight", "0.5")?;
-                Ok(())
-            })
-            .unwrap();
-        builder.add_build(None).unwrap();
-        builder.add_build_item(object).unwrap();
+        let model = mesh_model(ModelBuilder::new(Unit::Millimeter, true), |obj| {
+            obj.vertex_any_extensions_mut()
+                .entry(3)
+                .set(ACME_NS, "weight", "0.5")?;
+            Ok(())
+        });
 
-        let mut package_builder = ThreemfPackageBuilder::new();
-        package_builder.set_root_model(builder.build().unwrap());
-        let mut buf = Cursor::new(Vec::new());
-        assert!(package_builder.build().unwrap().write(&mut buf).is_err());
+        let mut package = threemf2::package::ThreemfPackageBuilder::new();
+        package.set_root_model(model);
+        let mut buf = std::io::Cursor::new(Vec::new());
+        assert!(package.build().unwrap().write(&mut buf).is_err());
     }
 }

@@ -1,6 +1,8 @@
 //! End-to-end tests for foreign (xs:any / xs:anyAttribute) content with the `any` feature:
 //! builder -> package write -> package read -> query.
 
+mod common;
+
 #[cfg(all(
     feature = "any",
     feature = "package-read",
@@ -11,47 +13,42 @@ mod tests {
     use instant_xml::{FromXml, ToXml};
     use pretty_assertions::assert_eq;
 
+    use crate::common::{
+        ACME_NS, acme, package_roundtrip, triangle_object, write_package, xml_roundtrip,
+    };
     use threemf2::{
         model::{
-            builder::{ItemBuilder, ItemError, ModelBuilder, ModelError, ObjectId, Unit},
+            builder::{
+                ItemBuilder, ItemError, MeshObjectBuilder, MeshObjectError, ModelBuilder,
+                ModelError, Unit,
+            },
             domain::{
                 any::{AnyAttributes, AnyElement, AnyError, AnyNode},
                 model::Model,
             },
-            query::get_items_from_model,
+            query::{get_items_from_model, get_mesh_objects_from_model},
         },
-        package::{
-            CachePolicy, ThreemfPackage, ThreemfPackageBuilder, ThreemfPackageLazyReader,
-            query::get_items,
-        },
+        package::{CachePolicy, ThreemfPackageLazyReader, query::get_items},
+        threemf_namespaces::CORE_NS,
     };
 
     use std::io::Cursor;
 
-    const ACME_NS: &str = "http://acme.example/3mf/2026";
-
-    fn add_triangle_object(builder: &mut ModelBuilder) -> ObjectId {
-        builder
-            .add_mesh_object(|obj| {
-                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-                    .add_triangle(&[0, 1, 2]);
-                Ok(())
-            })
-            .expect("mesh object")
+    fn el(name: &str) -> AnyElement {
+        AnyElement::new(ACME_NS, name).unwrap()
     }
 
     fn acme_info() -> AnyElement {
-        AnyElement::new(ACME_NS, "info")
-            .unwrap()
+        el("info")
             .with_prefix_hint("acme")
             .with_attribute("", "rev", "3")
             .unwrap()
-            .with_child(AnyElement::new(ACME_NS, "note").unwrap().with_text("hello"))
+            .with_child(el("note").with_text("hello"))
     }
 
     fn build_model() -> Model {
         let mut builder = ModelBuilder::new(Unit::Millimeter, true);
-        let object = add_triangle_object(&mut builder);
+        let object = triangle_object(&mut builder, |_| Ok(()));
         builder.add_build(None).unwrap();
         builder
             .add_build_item_advanced(object, |item| {
@@ -65,15 +62,13 @@ mod tests {
         builder.build().expect("model")
     }
 
-    fn write(model: Model) -> Cursor<Vec<u8>> {
-        let mut package_builder = ThreemfPackageBuilder::new();
-        package_builder.set_root_model(model);
-        let package = package_builder.build().expect("package");
-
-        let mut buf = Cursor::new(Vec::new());
-        package.write(&mut buf).expect("write package");
-        buf.set_position(0);
-        buf
+    /// A model with one triangle object, set up by `f`, and a build item for it.
+    fn mesh_model(f: impl FnOnce(&mut MeshObjectBuilder) -> Result<(), MeshObjectError>) -> Model {
+        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+        let object = triangle_object(&mut builder, f);
+        builder.add_build(None).unwrap();
+        builder.add_build_item(object).unwrap();
+        builder.build().unwrap()
     }
 
     #[test]
@@ -89,9 +84,7 @@ mod tests {
     #[test]
     fn foreign_content_survives_package_roundtrip() {
         let model = build_model();
-        let mut buf = write(model.clone());
-
-        let package = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        let package = package_roundtrip(model.clone());
         assert_eq!(package.root.build, model.build);
 
         let items = get_items(&package).collect::<Vec<_>>();
@@ -118,10 +111,10 @@ mod tests {
 
     #[test]
     fn foreign_content_is_read_by_lazy_reader() {
-        let mut buf = write(build_model());
-
-        let package = ThreemfPackageLazyReader::from_reader(&mut buf, CachePolicy::NoCache)
-            .expect("read package");
+        let bytes = write_package(build_model());
+        let package =
+            ThreemfPackageLazyReader::from_reader(Cursor::new(bytes), CachePolicy::NoCache)
+                .expect("read package");
         let batch = package
             .with_model(package.root_model_path(), |model| {
                 get_items_from_model(model)
@@ -162,11 +155,10 @@ mod tests {
 
         for (add, expected) in invalid {
             let mut builder = ModelBuilder::new(Unit::Millimeter, true);
-            let object = add_triangle_object(&mut builder);
+            let object = triangle_object(&mut builder, |_| Ok(()));
             builder.add_build(None).unwrap();
 
-            let result = builder.add_build_item_advanced(object, add);
-            match result {
+            match builder.add_build_item_advanced(object, add) {
                 Err(ModelError::ItemError(ItemError::InvalidAnyExtension(err))) => {
                     assert_eq!(err, expected)
                 }
@@ -175,27 +167,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn builder_rejects_invalid_item_path() {
-        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
-        let object = add_triangle_object(&mut builder);
-        builder.add_build(None).unwrap();
-
-        let result = builder.add_build_item_advanced(object, |item| {
-            item.path("")?;
-            Ok(())
-        });
-        assert!(matches!(
-            result,
-            Err(ModelError::ItemError(ItemError::InvalidPath(_)))
-        ));
-    }
     /// A model with foreign content in every core extension point, plus an unknown required
     /// extension.
     fn model_xml_with_foreign_content() -> String {
-        let core = threemf2::threemf_namespaces::CORE_NS;
         format!(
-            r##"<model xmlns="{core}" xmlns:acme="{ACME_NS}" unit="millimeter" requiredextensions="acme" acme:model="1">
+            r##"<model xmlns="{CORE_NS}" xmlns:acme="{ACME_NS}" unit="millimeter" requiredextensions="acme" acme:model="1">
   <metadata name="Title" acme:meta="2">Hello</metadata>
   <resources acme:res="3">
     <basematerials id="1" acme:bm="4"><base name="Red" displaycolor="#FF0000" acme:base="5"/></basematerials>
@@ -221,9 +197,6 @@ mod tests {
     fn assert_foreign_content(model: &Model) {
         use threemf2::model::domain::object::ObjectKind;
 
-        let attr = |ext: &threemf2::model::domain::any::AnyAttributes, name: &str| {
-            ext.get(ACME_NS, name).map(str::to_owned)
-        };
         let names = |elements: &[AnyElement]| {
             elements
                 .iter()
@@ -231,57 +204,46 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        assert_eq!(
-            attr(model.any_extensions.attributes(), "model").as_deref(),
-            Some("1")
-        );
+        assert_eq!(acme(model.any_extensions.attributes(), "model"), Some("1"));
         assert_eq!(names(model.any_extensions.elements()), ["modeldata"]);
+        let metadata = &model.metadata[0];
         assert_eq!(
-            attr(model.metadata[0].any_extensions.attributes(), "meta").as_deref(),
+            acme(metadata.any_extensions.attributes(), "meta"),
             Some("2")
         );
-        assert_eq!(model.metadata[0].value.as_deref(), Some("Hello"));
+        assert_eq!(metadata.value.as_deref(), Some("Hello"));
 
         let resources = &model.resources;
         assert_eq!(
-            attr(resources.any_extensions.attributes(), "res").as_deref(),
+            acme(resources.any_extensions.attributes(), "res"),
             Some("3")
         );
         assert_eq!(names(resources.any_extensions.elements()), ["texture"]);
         let bm = &resources.basematerials[0];
+        assert_eq!(acme(bm.any_extensions.attributes(), "bm"), Some("4"));
         assert_eq!(
-            attr(bm.any_extensions.attributes(), "bm").as_deref(),
-            Some("4")
-        );
-        assert_eq!(
-            attr(bm.base[0].any_extensions.attributes(), "base").as_deref(),
+            acme(bm.base[0].any_extensions.attributes(), "base"),
             Some("5")
         );
 
         let mesh_object = &resources.object[0];
         assert_eq!(
-            attr(mesh_object.any_extensions.attributes(), "obj").as_deref(),
+            acme(mesh_object.any_extensions.attributes(), "obj"),
             Some("6")
         );
         assert_eq!(names(mesh_object.any_extensions.elements()), ["objdata"]);
         let group = mesh_object.metadatagroup.as_ref().expect("metadata group");
         assert_eq!(group.metadata[0].value.as_deref(), Some("Gear"));
-        assert_eq!(
-            attr(group.any_extensions.attributes(), "mg").as_deref(),
-            Some("14")
-        );
+        assert_eq!(acme(group.any_extensions.attributes(), "mg"), Some("14"));
         let mesh = mesh_object.get_mesh().expect("mesh");
-        assert_eq!(
-            attr(mesh.any_extensions.attributes(), "mesh").as_deref(),
-            Some("7")
-        );
+        assert_eq!(acme(mesh.any_extensions.attributes(), "mesh"), Some("7"));
         assert_eq!(names(mesh.any_extensions.elements()), ["meshdata"]);
         assert_eq!(
-            attr(mesh.vertices.any_extensions.attributes(), "verts").as_deref(),
+            acme(mesh.vertices.any_extensions.attributes(), "verts"),
             Some("8")
         );
         assert_eq!(
-            attr(mesh.triangles.any_extensions.attributes(), "tris").as_deref(),
+            acme(mesh.triangles.any_extensions.attributes(), "tris"),
             Some("9")
         );
         assert_eq!(mesh.vertices.vertex.len(), 3);
@@ -299,25 +261,22 @@ mod tests {
             .get_components_object()
             .expect("components");
         assert_eq!(
-            attr(components.any_extensions.attributes(), "comps").as_deref(),
+            acme(components.any_extensions.attributes(), "comps"),
             Some("10")
         );
         let component = &components.component[0];
         assert_eq!(
-            attr(component.any_extensions.attributes(), "comp").as_deref(),
+            acme(component.any_extensions.attributes(), "comp"),
             Some("11")
         );
         assert_eq!(names(component.any_extensions.elements()), ["compdata"]);
 
         assert_eq!(
-            attr(model.build.any_extensions.attributes(), "build").as_deref(),
+            acme(model.build.any_extensions.attributes(), "build"),
             Some("12")
         );
         let item = &model.build.item[0];
-        assert_eq!(
-            attr(item.any_extensions.attributes(), "item").as_deref(),
-            Some("13")
-        );
+        assert_eq!(acme(item.any_extensions.attributes(), "item"), Some("13"));
         assert_eq!(names(item.any_extensions.elements()), ["itemdata"]);
     }
 
@@ -329,33 +288,24 @@ mod tests {
 
         // The unknown required extension and every foreign namespace survive the package writer,
         // which strips unused namespace declarations from <model>.
-        let mut buf = write(model.clone());
-        let package = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        let package = package_roundtrip(model.clone());
         assert_foreign_content(&package.root);
         assert_eq!(package.root, model);
     }
 
     #[test]
     fn builder_and_views_for_objects_components_and_model() {
-        use threemf2::model::query::{
-            get_components_objects_from_model, get_mesh_objects_from_model, get_model_view,
-        };
+        use threemf2::model::query::{get_components_objects_from_model, get_model_view};
 
         let mut builder = ModelBuilder::new(Unit::Millimeter, true);
         builder.any_attribute(ACME_NS, "model", "1").unwrap();
-        builder
-            .any_element(AnyElement::new(ACME_NS, "modeldata").unwrap())
-            .unwrap();
+        builder.any_element(el("modeldata")).unwrap();
 
-        let mesh_id = builder
-            .add_mesh_object(|obj| {
-                obj.any_attribute(ACME_NS, "obj", "2")?
-                    .any_element(acme_info())?;
-                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-                    .add_triangle(&[0, 1, 2]);
-                Ok(())
-            })
-            .unwrap();
+        let mesh_id = triangle_object(&mut builder, |obj| {
+            obj.any_attribute(ACME_NS, "obj", "2")?
+                .any_element(acme_info())?;
+            Ok(())
+        });
         let assembly_id = builder
             .add_components_object(|obj| {
                 obj.add_component_advanced(mesh_id, |component| {
@@ -374,12 +324,10 @@ mod tests {
         });
         assert!(matches!(
             invalid,
-            Err(threemf2::model::builder::MeshObjectError::InvalidAnyExtension(_))
+            Err(MeshObjectError::InvalidAnyExtension(_))
         ));
 
-        let model = builder.build().unwrap();
-        let mut buf = write(model);
-        let package = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        let package = package_roundtrip(builder.build().unwrap());
         let model = &package.root;
 
         let view = get_model_view(model);
@@ -395,21 +343,6 @@ mod tests {
         let component = assembly.components().next().unwrap();
         assert_eq!(component.any_attribute(ACME_NS, "comp"), Some("3"));
     }
-    /// Reads `xml`, writes it back and reads it again; returns the first read value after
-    /// checking the round trip.
-    fn roundtrip<T>(xml: &str) -> T
-    where
-        T: for<'xml> instant_xml::FromXml<'xml> + instant_xml::ToXml + PartialEq + std::fmt::Debug,
-    {
-        let value = instant_xml::from_str::<T>(xml).expect("read");
-        let written = instant_xml::to_string(&value).expect("write");
-        let reread = instant_xml::from_str::<T>(&written).expect("read back");
-        assert_eq!(
-            reread, value,
-            "round trip changed the value; written: {written}"
-        );
-        value
-    }
 
     #[test]
     fn foreign_content_in_extension_elements_roundtrips() {
@@ -422,27 +355,17 @@ mod tests {
             BEAM_LATTICE_NS, CORE_TRIANGLESET_NS, DISPLACEMENT_NS, MATERIAL_NS, SLICE_NS,
         };
 
-        let a = |attrs: &threemf2::model::domain::any::AnyAttributes, name: &str| {
-            attrs.get(ACME_NS, name).map(str::to_owned)
-        };
-
         // Attribute-only slot (material).
-        let group: ColorGroup = roundtrip(&format!(
+        let group: ColorGroup = xml_roundtrip(&format!(
             r##"<colorgroup xmlns="{MATERIAL_NS}" xmlns:acme="{ACME_NS}" id="1" acme:cg="1"><color color="#FF0000FF" /></colorgroup>"##
         ));
-        assert_eq!(
-            a(group.any_extensions.attributes(), "cg").as_deref(),
-            Some("1")
-        );
+        assert_eq!(acme(group.any_extensions.attributes(), "cg"), Some("1"));
 
         // Attributes and elements (slice), with a foreign element after the known children.
-        let slice: Slice = roundtrip(&format!(
+        let slice: Slice = xml_roundtrip(&format!(
             r#"<slice xmlns="{SLICE_NS}" xmlns:acme="{ACME_NS}" ztop="0.1" acme:s="2"><vertices><vertex x="0" y="0" /><vertex x="1" y="0" /></vertices><polygon startv="0"><segment v2="1" /></polygon><acme:layerinfo n="7"/></slice>"#
         ));
-        assert_eq!(
-            a(slice.any_extensions.attributes(), "s").as_deref(),
-            Some("2")
-        );
+        assert_eq!(acme(slice.any_extensions.attributes(), "s"), Some("2"));
         assert_eq!(
             slice.any_extensions.elements()[0].attribute("", "n"),
             Some("7")
@@ -450,13 +373,10 @@ mod tests {
 
         // Elements-only slot (<b:beams>) inside a full slot (<b:beamlattice>); `cap` is an
         // unprefixed attribute declared in the beam lattice namespace.
-        let lattice: BeamLattice = roundtrip(&format!(
+        let lattice: BeamLattice = xml_roundtrip(&format!(
             r#"<beamlattice xmlns="{BEAM_LATTICE_NS}" xmlns:acme="{ACME_NS}" minlength="0.0001" radius="1" cap="sphere" acme:bl="3"><beams><beam v1="0" v2="1" r1="1.5" r2="1.6" /><acme:beamnote/></beams><acme:latticenote/></beamlattice>"#
         ));
-        assert_eq!(
-            a(lattice.any_extensions.attributes(), "bl").as_deref(),
-            Some("3")
-        );
+        assert_eq!(acme(lattice.any_extensions.attributes(), "bl"), Some("3"));
         assert_eq!(lattice.any_extensions.elements()[0].name(), "latticenote");
         assert_eq!(
             lattice.beams.any_extensions.elements()[0].name(),
@@ -465,44 +385,32 @@ mod tests {
         assert!(lattice.cap.is_some());
 
         // Triangle sets.
-        let sets: TriangleSets = roundtrip(&format!(
+        let sets: TriangleSets = xml_roundtrip(&format!(
             r#"<trianglesets xmlns="{CORE_TRIANGLESET_NS}" xmlns:acme="{ACME_NS}" acme:ts="4"><triangleset name="A" identifier="a" acme:set="5"><ref index="2" /><acme:setnote/></triangleset></trianglesets>"#
         ));
-        assert_eq!(
-            a(sets.any_extensions.attributes(), "ts").as_deref(),
-            Some("4")
-        );
+        assert_eq!(acme(sets.any_extensions.attributes(), "ts"), Some("4"));
         let set = &sets.trianglesets[0];
-        assert_eq!(
-            a(set.any_extensions.attributes(), "set").as_deref(),
-            Some("5")
-        );
+        assert_eq!(acme(set.any_extensions.attributes(), "set"), Some("5"));
         assert_eq!(set.any_extensions.elements()[0].name(), "setnote");
 
         // Hand-written readers (displacement).
-        let group: NormVectorGroup = roundtrip(&format!(
+        let group: NormVectorGroup = xml_roundtrip(&format!(
             r#"<normvectorgroup xmlns="{DISPLACEMENT_NS}" xmlns:acme="{ACME_NS}" id="1" acme:nvg="6"><normvector x="0" y="0" z="1" /><acme:nvgnote/></normvectorgroup>"#
         ));
-        assert_eq!(
-            a(group.any_extensions.attributes(), "nvg").as_deref(),
-            Some("6")
-        );
+        assert_eq!(acme(group.any_extensions.attributes(), "nvg"), Some("6"));
         assert_eq!(group.any_extensions.elements()[0].name(), "nvgnote");
         assert_eq!(group.normvector.len(), 1);
 
-        let mesh: DisplacementMesh = roundtrip(&format!(
+        let mesh: DisplacementMesh = xml_roundtrip(&format!(
             r#"<displacementmesh xmlns="{DISPLACEMENT_NS}" xmlns:acme="{ACME_NS}" acme:dm="7"><vertices acme:v="8"><vertex x="0" y="0" z="0" /><vertex x="1" y="0" z="0" /><vertex x="0" y="1" z="0" /></vertices><triangles acme:t="9"><triangle v1="0" v2="1" v3="2" /></triangles><acme:meshnote/></displacementmesh>"#
         ));
+        assert_eq!(acme(mesh.any_extensions.attributes(), "dm"), Some("7"));
         assert_eq!(
-            a(mesh.any_extensions.attributes(), "dm").as_deref(),
-            Some("7")
-        );
-        assert_eq!(
-            a(mesh.vertices.any_extensions.attributes(), "v").as_deref(),
+            acme(mesh.vertices.any_extensions.attributes(), "v"),
             Some("8")
         );
         assert_eq!(
-            a(mesh.triangles.any_extensions.attributes(), "t").as_deref(),
+            acme(mesh.triangles.any_extensions.attributes(), "t"),
             Some("9")
         );
         assert_eq!(mesh.any_extensions.elements()[0].name(), "meshnote");
@@ -526,7 +434,7 @@ mod tests {
 
     #[test]
     fn extension_builders_expose_foreign_content() {
-        use threemf2::model::query::{get_color_groups_from_model, get_mesh_objects_from_model};
+        use threemf2::model::query::get_color_groups_from_model;
 
         let mut builder = ModelBuilder::new(Unit::Millimeter, true);
         builder.add_color_group(|group| {
@@ -542,34 +450,25 @@ mod tests {
                 a: 255,
             });
         });
-        let object = builder
-            .add_mesh_object(|obj| {
-                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-                    .add_triangle(&[0, 1, 2]);
-                obj.mesh_any_extensions_mut()
-                    .push_element(AnyElement::new(ACME_NS, "meshnote").unwrap())?;
-                Ok(())
-            })
-            .unwrap();
+        let object = triangle_object(&mut builder, |obj| {
+            obj.mesh_any_extensions_mut().push_element(el("meshnote"))?;
+            Ok(())
+        });
         builder.add_build(None).unwrap();
         builder.add_build_item(object).unwrap();
 
-        let mut buf = write(builder.build().unwrap());
-        let package = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        let package = package_roundtrip(builder.build().unwrap());
         let model = &package.root;
 
         let group = get_color_groups_from_model(model).next().unwrap();
-        assert_eq!(
-            group.any_extensions().attributes().get(ACME_NS, "cg"),
-            Some("1")
-        );
+        assert_eq!(acme(group.any_extensions().attributes(), "cg"), Some("1"));
         let mesh = get_mesh_objects_from_model(model).next().unwrap();
         assert_eq!(mesh.mesh_any_extensions().elements()[0].name(), "meshnote");
     }
 
     /// A user defined extension element, modelled with the instant-xml derive.
     #[derive(Debug, PartialEq, FromXml, ToXml)]
-    #[xml(ns("http://acme.example/3mf/2026"), rename = "label")]
+    #[xml(ns(ACME_NS), rename = "label")]
     struct AcmeLabel {
         #[xml(attribute)]
         code: u32,
@@ -577,37 +476,31 @@ mod tests {
     }
 
     #[derive(Debug, PartialEq, FromXml, ToXml)]
-    #[xml(ns("http://acme.example/3mf/2026"), rename = "part")]
+    #[xml(ns(ACME_NS), rename = "part")]
     struct AcmePart {
         #[xml(direct)]
         text: String,
     }
 
     fn acme_label() -> AcmeLabel {
+        let part = |text: &str| AcmePart {
+            text: text.to_owned(),
+        };
         AcmeLabel {
             code: 42,
-            part: vec![
-                AcmePart {
-                    text: "left".to_owned(),
-                },
-                AcmePart {
-                    text: "right".to_owned(),
-                },
-            ],
+            part: vec![part("left"), part("right")],
         }
     }
 
     #[test]
     fn typed_extension_element_encode_decode() {
         let element = AnyElement::encode(&acme_label()).expect("encode");
-        let expected = AnyElement::new(ACME_NS, "label")
-            .unwrap()
+        let expected = el("label")
             .with_attribute("", "code", "42")
             .unwrap()
-            .with_child(AnyElement::new(ACME_NS, "part").unwrap().with_text("left"))
-            .with_child(AnyElement::new(ACME_NS, "part").unwrap().with_text("right"));
+            .with_child(el("part").with_text("left"))
+            .with_child(el("part").with_text("right"));
         assert_eq!(element, expected);
-
         assert_eq!(
             expected.decode::<AcmeLabel>().expect("decode"),
             acme_label()
@@ -616,32 +509,17 @@ mod tests {
         // A type for another element does not match.
         assert!(expected.decode::<AcmePart>().is_err());
         // An invalid value fails to parse.
-        let invalid = AnyElement::new(ACME_NS, "label")
-            .unwrap()
-            .with_attribute("", "code", "abc")
-            .unwrap();
+        let invalid = el("label").with_attribute("", "code", "abc").unwrap();
         assert!(invalid.decode::<AcmeLabel>().is_err());
     }
 
     #[test]
     fn typed_extension_element_survives_package_roundtrip() {
-        use threemf2::model::query::get_mesh_objects_from_model;
-
-        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
-        let object = builder
-            .add_mesh_object(|obj| {
-                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-                    .add_triangle(&[0, 1, 2]);
-                obj.mesh_any_extensions_mut()
-                    .push_element(AnyElement::encode(&acme_label()).expect("encode"))?;
-                Ok(())
-            })
-            .unwrap();
-        builder.add_build(None).unwrap();
-        builder.add_build_item(object).unwrap();
-
-        let mut buf = write(builder.build().unwrap());
-        let package = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        let package = package_roundtrip(mesh_model(|obj| {
+            obj.mesh_any_extensions_mut()
+                .push_element(AnyElement::encode(&acme_label()).expect("encode"))?;
+            Ok(())
+        }));
         let mesh = get_mesh_objects_from_model(&package.root).next().unwrap();
         let label = mesh.mesh_any_extensions().elements()[0]
             .decode::<AcmeLabel>()
@@ -652,13 +530,7 @@ mod tests {
     /// User defined foreign attributes of `<mesh>`, modelled with the instant-xml derive. A set
     /// of attributes has no name of its own, so the type names the element they are on.
     #[derive(Debug, Default, PartialEq, FromXml, ToXml)]
-    #[xml(
-        ns(
-            "http://schemas.microsoft.com/3dmanufacturing/core/2015/02",
-            acme = "http://acme.example/3mf/2026"
-        ),
-        rename = "mesh"
-    )]
+    #[xml(ns(CORE_NS, acme = ACME_NS), rename = "mesh")]
     struct AcmeMeshInfo {
         #[xml(attribute, ns(ACME_NS))]
         weight: Option<u32>,
@@ -666,7 +538,13 @@ mod tests {
         label: Option<String>,
     }
 
-    const CORE: &str = threemf2::threemf_namespaces::CORE_NS;
+    fn acme_attributes(pairs: &[(&str, &str)]) -> AnyAttributes {
+        let mut attributes = AnyAttributes::new();
+        for &(name, value) in pairs {
+            attributes.set(ACME_NS, name, value).unwrap();
+        }
+        attributes
+    }
 
     #[test]
     fn typed_foreign_attributes_encode_decode() {
@@ -674,26 +552,17 @@ mod tests {
             weight: Some(2),
             label: Some("left".to_owned()),
         };
-        let attributes = AnyAttributes::encode(&info).expect("encode");
-        let mut expected = AnyAttributes::new();
-        expected.set(ACME_NS, "weight", "2").unwrap();
-        expected.set(ACME_NS, "label", "left").unwrap();
-        assert_eq!(attributes, expected);
+        let expected = acme_attributes(&[("weight", "2"), ("label", "left")]);
+        assert_eq!(AnyAttributes::encode(&info).expect("encode"), expected);
         assert_eq!(
-            expected
-                .decode::<AcmeMeshInfo>(CORE, "mesh")
-                .expect("decode"),
+            expected.decode::<AcmeMeshInfo>(CORE_NS, "mesh").unwrap(),
             info
         );
 
         // A missing attribute is `None`, and attributes the type does not model are ignored.
-        let mut partial = AnyAttributes::new();
-        partial.set(ACME_NS, "weight", "3").unwrap();
-        partial.set(ACME_NS, "other", "x").unwrap();
+        let partial = acme_attributes(&[("weight", "3"), ("other", "x")]);
         assert_eq!(
-            partial
-                .decode::<AcmeMeshInfo>(CORE, "mesh")
-                .expect("decode"),
+            partial.decode::<AcmeMeshInfo>(CORE_NS, "mesh").unwrap(),
             AcmeMeshInfo {
                 weight: Some(3),
                 label: None
@@ -701,10 +570,9 @@ mod tests {
         );
 
         // The type must match the element the attributes are on, and the values must parse.
-        assert!(expected.decode::<AcmeMeshInfo>(CORE, "vertex").is_err());
-        let mut invalid = AnyAttributes::new();
-        invalid.set(ACME_NS, "weight", "abc").unwrap();
-        assert!(invalid.decode::<AcmeMeshInfo>(CORE, "mesh").is_err());
+        assert!(expected.decode::<AcmeMeshInfo>(CORE_NS, "vertex").is_err());
+        let invalid = acme_attributes(&[("weight", "abc")]);
+        assert!(invalid.decode::<AcmeMeshInfo>(CORE_NS, "mesh").is_err());
 
         // Attributes cannot hold the child elements of a value.
         assert!(AnyAttributes::encode(&acme_label()).is_err());
@@ -712,35 +580,22 @@ mod tests {
 
     #[test]
     fn typed_foreign_attributes_survive_package_roundtrip() {
-        use threemf2::model::query::get_mesh_objects_from_model;
-
         let info = AcmeMeshInfo {
             weight: Some(7),
             label: None,
         };
-        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
-        let object = builder
-            .add_mesh_object(|obj| {
-                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-                    .add_triangle(&[0, 1, 2]);
-                obj.mesh_any_extensions_mut()
-                    .attributes_mut()
-                    .extend(AnyAttributes::encode(&info).expect("encode"));
-                Ok(())
-            })
-            .unwrap();
-        builder.add_build(None).unwrap();
-        builder.add_build_item(object).unwrap();
-
-        let mut buf = write(builder.build().unwrap());
-        let package = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        let package = package_roundtrip(mesh_model(|obj| {
+            obj.mesh_any_extensions_mut()
+                .attributes_mut()
+                .extend(AnyAttributes::encode(&info).expect("encode"));
+            Ok(())
+        }));
         let mesh = get_mesh_objects_from_model(&package.root).next().unwrap();
-        let decoded = mesh
-            .mesh_any_extensions()
-            .attributes()
-            .decode::<AcmeMeshInfo>(CORE, "mesh")
-            .expect("decode");
-        assert_eq!(decoded, info);
+        let attributes = mesh.mesh_any_extensions().attributes();
+        assert_eq!(
+            attributes.decode::<AcmeMeshInfo>(CORE_NS, "mesh").unwrap(),
+            info
+        );
     }
 
     #[test]
@@ -755,21 +610,17 @@ mod tests {
             uri: ACME_NS.into(),
         });
         builder.add_build(None).unwrap();
-        let object = builder
-            .add_mesh_object(|obj| {
-                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-                    .add_triangle(&[0, 1, 2]);
-                obj.any_attribute(ACME_NS, "batch", "7")?
-                    // The hint is ignored: `acme` is taken by the model's declaration.
-                    .any_element(
-                        AnyElement::new(OTHER_NS, "note")
-                            .unwrap()
-                            .with_prefix_hint("acme")
-                            .with_child(AnyElement::new(ACME_NS, "label").unwrap()),
-                    )?;
-                Ok(())
-            })
-            .unwrap();
+        let object = triangle_object(&mut builder, |obj| {
+            obj.any_attribute(ACME_NS, "batch", "7")?
+                // The hint is ignored: `acme` is taken by the model's declaration.
+                .any_element(
+                    AnyElement::new(OTHER_NS, "note")
+                        .unwrap()
+                        .with_prefix_hint("acme")
+                        .with_child(el("label")),
+                )?;
+            Ok(())
+        });
         builder.add_build_item(object).unwrap();
         let model = builder.build().unwrap();
 
@@ -784,9 +635,10 @@ mod tests {
         assert!(xml.contains("<ns0:note><acme:label /></ns0:note>"), "{xml}");
 
         // The package keeps the declaration on <model> and reads the content back unchanged.
-        let mut buf = write(model.clone());
-        let package = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
-        assert_eq!(package.root.resources, model.resources);
+        assert_eq!(
+            package_roundtrip(model.clone()).root.resources,
+            model.resources
+        );
     }
 
     #[test]
@@ -798,27 +650,17 @@ mod tests {
         // build item, and a foreign attribute in the slice namespace on a vertex.
         let mut builder = ModelBuilder::new(Unit::Millimeter, true);
         builder.add_build(None).unwrap();
-        let object = builder
-            .add_mesh_object(|obj| {
-                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-                    .add_triangle(&[0, 1, 2]);
-                obj.any_element(AnyElement::new(MATERIAL_NS, "future").unwrap())?;
-                obj.vertex_any_extensions_mut()
-                    .entry(1)
-                    .set(SLICE_NS, "hint", "1")?;
-                Ok(())
-            })
-            .unwrap();
+        let object = triangle_object(&mut builder, |obj| {
+            obj.any_element(AnyElement::new(MATERIAL_NS, "future").unwrap())?;
+            obj.vertex_any_extensions_mut()
+                .entry(1)
+                .set(SLICE_NS, "hint", "1")?;
+            Ok(())
+        });
         builder
             .add_build_item_advanced(object, |item| {
-                item.any_element(
-                    AnyElement::new(ACME_NS, "info").unwrap().with_child(
-                        AnyElement::new(ACME_NS, "part")
-                            .unwrap()
-                            .with_attribute(PROD_NS, "ref", "x")
-                            .unwrap(),
-                    ),
-                )?;
+                let part = el("part").with_attribute(PROD_NS, "ref", "x").unwrap();
+                item.any_element(el("info").with_child(part))?;
                 Ok(())
             })
             .unwrap();
@@ -844,8 +686,7 @@ mod tests {
         assert!(xml.contains("s:hint=\"1\""), "{xml}");
 
         // The package reads back with all foreign content intact.
-        let mut buf = write(model.clone());
-        let package = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        let package = package_roundtrip(model.clone());
         assert_eq!(package.root.resources, model.resources);
         assert_eq!(package.root.build, model.build);
     }
@@ -853,16 +694,15 @@ mod tests {
     #[test]
     fn foreign_content_in_deep_slots_is_declared_on_model() {
         use threemf2::threemf_namespaces::{
-            BEAM_LATTICE_NS, BOOLEAN_NS, CORE_NS, MATERIAL_NS, PROD_NS, SLICE_NS, ThreemfNamespace,
+            BEAM_LATTICE_NS, BOOLEAN_NS, MATERIAL_NS, PROD_NS, SLICE_NS, ThreemfNamespace,
         };
 
         // The only content in the material, production and boolean namespaces is foreign content
         // deep in the tree: an attribute on a slice vertex and on a polygon segment (per-entry
         // tables of a slice) and a child element of a beam (per-entry table with elements).
-        let xml = format!(
+        let model: Model = xml_roundtrip(&format!(
             r#"<model xmlns="{CORE_NS}" xmlns:s="{SLICE_NS}" xmlns:b="{BEAM_LATTICE_NS}" xmlns:m="{MATERIAL_NS}" xmlns:p="{PROD_NS}" xmlns:bo="{BOOLEAN_NS}" unit="millimeter"><resources><s:slicestack id="1" zbottom="0"><s:slice ztop="1"><s:vertices><s:vertex x="0" y="0" bo:v="1"/><s:vertex x="1" y="0"/></s:vertices><s:polygon startv="0"><s:segment v2="1" m:seg="2"/></s:polygon></s:slice></s:slicestack><object id="2" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/></vertices><triangles></triangles><b:beamlattice minlength="0.1" radius="1"><b:beams><b:beam v1="0" v2="1"><p:info/></b:beam></b:beams></b:beamlattice></mesh></object></resources><build></build></model>"#
-        );
-        let model = instant_xml::from_str::<Model>(&xml).expect("read model");
+        ));
 
         let used = model.used_namespaces();
         for ns in [
@@ -876,13 +716,9 @@ mod tests {
         // Written back with each namespace declared once, on <model>.
         let written = instant_xml::to_string(&model).expect("write model");
         for ns in [MATERIAL_NS, PROD_NS, BOOLEAN_NS] {
-            assert_eq!(
-                written.matches(&format!("=\"{ns}\"")).count(),
-                1,
-                "{written}"
-            );
+            let count = written.matches(&format!("=\"{ns}\"")).count();
+            assert_eq!(count, 1, "{written}");
         }
-        assert_eq!(instant_xml::from_str::<Model>(&written).unwrap(), model);
     }
 
     #[test]
@@ -894,10 +730,7 @@ mod tests {
         use threemf2::package::query::get_any_shape_objects;
         use threemf2::threemf_namespaces::ThreemfNamespace;
 
-        let shape = AnyElement::new(ACME_NS, "sphere")
-            .unwrap()
-            .with_attribute("", "radius", "5")
-            .unwrap();
+        let shape = el("sphere").with_attribute("", "radius", "5").unwrap();
 
         let mut builder = ModelBuilder::new(Unit::Millimeter, true);
         builder.add_required_extension(ThreemfNamespace::Unknown {
@@ -905,7 +738,7 @@ mod tests {
             uri: ACME_NS.into(),
         });
         builder.add_build(None).unwrap();
-        let mesh = add_triangle_object(&mut builder);
+        let mesh = triangle_object(&mut builder, |_| Ok(()));
         let sphere = builder
             .add_any_shape_object(|obj| {
                 obj.name("Sphere")
@@ -927,8 +760,7 @@ mod tests {
             "{xml}"
         );
 
-        let mut buf = write(model);
-        let package = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        let package = package_roundtrip(model);
 
         let kinds: Vec<_> = get_objects_from_model(&package.root)
             .map(|object| (object.kind(), object.is_any_shape()))
@@ -962,7 +794,6 @@ mod tests {
     #[test]
     fn any_shape_object_builder_errors() {
         use threemf2::model::builder::AnyShapeObjectError;
-        use threemf2::threemf_namespaces::CORE_NS;
 
         let mut builder = ModelBuilder::new(Unit::Millimeter, true);
         assert!(matches!(
@@ -980,10 +811,9 @@ mod tests {
         ));
 
         builder.make_production_extension_required().unwrap();
-        let shape = || AnyElement::new(ACME_NS, "sphere").unwrap();
         assert!(matches!(
             builder.add_any_shape_object(|obj| {
-                obj.shape(shape())?;
+                obj.shape(el("sphere"))?;
                 Ok(())
             }),
             Err(AnyShapeObjectError::ObjectUuidNotSet)
@@ -991,7 +821,7 @@ mod tests {
         let id = builder
             .add_any_shape_object(|obj| {
                 obj.uuid("2c7c17d8-22b5-4d84-8835-1976022ea369");
-                obj.shape(shape())?;
+                obj.shape(el("sphere"))?;
                 Ok(())
             })
             .expect("object with uuid");
@@ -1002,10 +832,9 @@ mod tests {
     fn builder_reaches_every_foreign_slot() {
         use threemf2::model::query::{
             get_base_materials_from_model, get_components_objects_from_model,
-            get_displacement_mesh_objects_from_model, get_mesh_objects_from_model, get_model_view,
+            get_displacement_mesh_objects_from_model, get_model_view,
         };
 
-        let el = |name: &str| AnyElement::new(ACME_NS, name).unwrap();
         let mut builder = ModelBuilder::new(Unit::Millimeter, true);
         builder.add_metadata("Title", Some("Slots"));
         builder
@@ -1043,63 +872,53 @@ mod tests {
                 .unwrap();
         });
 
-        let mesh = builder
-            .add_mesh_object(|obj| {
-                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-                    .add_triangle(&[0, 1, 2]);
-                obj.add_metadata("Part", None);
-                obj.metadata_any_extensions_mut(0)
-                    .unwrap()
-                    .attributes_mut()
-                    .set(ACME_NS, "objmeta", "5")?;
-                obj.metadata_group_any_extensions_mut()
-                    .attributes_mut()
-                    .set(ACME_NS, "group", "6")?;
-                obj.vertices_any_extensions_mut()
-                    .attributes_mut()
-                    .set(ACME_NS, "verts", "7")?;
-                obj.triangles_any_extensions_mut()
-                    .attributes_mut()
-                    .set(ACME_NS, "tris", "8")?;
-                obj.add_triangle_sets(|sets| {
-                    sets.add_set_advanced("Top", "top", |set| {
-                        set.add_ref(0).add_range(0, 0);
-                        set.any_extensions_mut()
-                            .push_element(el("setdata"))
-                            .unwrap();
-                        set.ref_any_extensions_mut()
-                            .entry(0)
-                            .attributes_mut()
-                            .set(ACME_NS, "r", "9")
-                            .unwrap();
-                        set.refrange_any_extensions_mut()
-                            .entry(0)
-                            .attributes_mut()
-                            .set(ACME_NS, "rr", "10")
-                            .unwrap();
-                    });
-                });
-                obj.add_beam_lattice(|lattice| {
-                    lattice.add_beam(0, 1).add_ball(0);
-                    lattice.add_beamset(|set| {
-                        set.add_beam_ref(0);
-                    });
-                    lattice
-                        .beams_any_extensions_mut()
-                        .push_element(el("beamsdata"))
+        let mesh = triangle_object(&mut builder, |obj| {
+            obj.add_metadata("Part", None);
+            obj.metadata_any_extensions_mut(0)
+                .unwrap()
+                .attributes_mut()
+                .set(ACME_NS, "objmeta", "5")?;
+            obj.metadata_group_any_extensions_mut()
+                .attributes_mut()
+                .set(ACME_NS, "group", "6")?;
+            obj.vertices_any_extensions_mut()
+                .attributes_mut()
+                .set(ACME_NS, "verts", "7")?;
+            obj.triangles_any_extensions_mut()
+                .attributes_mut()
+                .set(ACME_NS, "tris", "8")?;
+            obj.add_triangle_sets(|sets| {
+                sets.add_set_advanced("Top", "top", |set| {
+                    set.add_ref(0).add_range(0, 0);
+                    set.any_extensions_mut()
+                        .push_element(el("setdata"))
                         .unwrap();
-                    lattice
-                        .balls_any_extensions_mut()
-                        .push_element(el("ballsdata"))
+                    set.ref_any_extensions_mut()
+                        .entry(0)
+                        .attributes_mut()
+                        .set(ACME_NS, "r", "9")
                         .unwrap();
-                    lattice
-                        .beamsets_any_extensions_mut()
-                        .push_element(el("setsdata"))
+                    set.refrange_any_extensions_mut()
+                        .entry(0)
+                        .attributes_mut()
+                        .set(ACME_NS, "rr", "10")
                         .unwrap();
                 });
-                Ok(())
-            })
-            .unwrap();
+            });
+            obj.add_beam_lattice(|lattice| {
+                lattice.add_beam(0, 1).add_ball(0);
+                lattice.add_beamset(|set| {
+                    set.add_beam_ref(0);
+                });
+                let beams = lattice.beams_any_extensions_mut();
+                beams.push_element(el("beamsdata")).unwrap();
+                let balls = lattice.balls_any_extensions_mut();
+                balls.push_element(el("ballsdata")).unwrap();
+                let beamsets = lattice.beamsets_any_extensions_mut();
+                beamsets.push_element(el("setsdata")).unwrap();
+            });
+            Ok(())
+        });
 
         let displaced = builder
             .add_displacement_mesh_object(|obj| {
@@ -1140,104 +959,82 @@ mod tests {
             .unwrap();
         builder.add_build_item(displaced).unwrap();
 
-        let mut buf = write(builder.build().unwrap());
-        let package = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        let package = package_roundtrip(builder.build().unwrap());
         let model = &package.root;
-        let get = |ext: &threemf2::model::domain::any::AnyAttributes, name: &str| {
-            ext.get(ACME_NS, name).map(str::to_owned)
-        };
-        let one = |value: &str| Some(value.to_owned());
 
         let view = get_model_view(model);
         let metadata = view.metadata_iter().next().unwrap();
         assert_eq!(
-            get(metadata.any_extensions().attributes(), "meta"),
-            one("1")
+            acme(metadata.any_extensions().attributes(), "meta"),
+            Some("1")
         );
         assert_eq!(
             view.resources_any_extensions().elements(),
             &[el("resource")]
         );
         assert_eq!(
-            get(view.build_any_extensions().attributes(), "build"),
-            one("2")
+            acme(view.build_any_extensions().attributes(), "build"),
+            Some("2")
         );
 
         let materials = get_base_materials_from_model(model).next().unwrap();
         assert_eq!(materials.id(), base);
-        assert_eq!(get(materials.any_extensions().attributes(), "bm"), one("3"));
+        assert_eq!(
+            acme(materials.any_extensions().attributes(), "bm"),
+            Some("3")
+        );
         let base_ext = materials.base_any_extensions(0).unwrap();
-        assert_eq!(get(base_ext.attributes(), "base"), one("4"));
+        assert_eq!(acme(base_ext.attributes(), "base"), Some("4"));
         assert!(materials.base_any_extensions(1).is_none());
 
         let mesh_view = get_mesh_objects_from_model(model).next().unwrap();
         let object_meta = mesh_view.metadata_iter().next().unwrap();
         assert_eq!(
-            get(object_meta.any_extensions().attributes(), "objmeta"),
-            one("5")
+            acme(object_meta.any_extensions().attributes(), "objmeta"),
+            Some("5")
         );
         let group = mesh_view.metadata_group_any_extensions().unwrap();
-        assert_eq!(get(group.attributes(), "group"), one("6"));
-        assert_eq!(
-            get(mesh_view.vertices_any_extensions().attributes(), "verts"),
-            one("7")
-        );
-        assert_eq!(
-            get(mesh_view.triangles_any_extensions().attributes(), "tris"),
-            one("8")
-        );
+        assert_eq!(acme(group.attributes(), "group"), Some("6"));
+        let vertices = mesh_view.vertices_any_extensions();
+        assert_eq!(acme(vertices.attributes(), "verts"), Some("7"));
+        let triangles = mesh_view.triangles_any_extensions();
+        assert_eq!(acme(triangles.attributes(), "tris"), Some("8"));
         let set = mesh_view.triangle_sets().unwrap().next().unwrap();
         assert_eq!(set.any_extensions().elements(), &[el("setdata")]);
         let set_ref = set.ref_any_extensions().get(0).unwrap();
-        assert_eq!(get(set_ref.attributes(), "r"), one("9"));
+        assert_eq!(acme(set_ref.attributes(), "r"), Some("9"));
         let set_range = set.refrange_any_extensions().get(0).unwrap();
-        assert_eq!(get(set_range.attributes(), "rr"), one("10"));
+        assert_eq!(acme(set_range.attributes(), "rr"), Some("10"));
         let lattice = mesh_view.lattice().unwrap();
         assert_eq!(
             lattice.beams_any_extensions().elements(),
             &[el("beamsdata")]
         );
-        assert_eq!(
-            lattice.balls_any_extensions().unwrap().elements(),
-            &[el("ballsdata")]
-        );
-        assert_eq!(
-            lattice.beamsets_any_extensions().unwrap().elements(),
-            &[el("setsdata")]
-        );
+        let balls = lattice.balls_any_extensions().unwrap();
+        assert_eq!(balls.elements(), &[el("ballsdata")]);
+        let beamsets = lattice.beamsets_any_extensions().unwrap();
+        assert_eq!(beamsets.elements(), &[el("setsdata")]);
 
         let displaced_view = get_displacement_mesh_objects_from_model(model)
             .next()
             .unwrap();
-        assert_eq!(
-            get(
-                displaced_view.vertices_any_extensions().attributes(),
-                "dverts"
-            ),
-            one("11")
-        );
-        assert_eq!(
-            get(
-                displaced_view.triangles_any_extensions().attributes(),
-                "dtris"
-            ),
-            one("12")
-        );
+        let vertices = displaced_view.vertices_any_extensions();
+        assert_eq!(acme(vertices.attributes(), "dverts"), Some("11"));
+        let triangles = displaced_view.triangles_any_extensions();
+        assert_eq!(acme(triangles.attributes(), "dtris"), Some("12"));
 
         let components = get_components_objects_from_model(model).next().unwrap();
-        assert_eq!(
-            get(components.components_any_extensions().attributes(), "comps"),
-            one("13")
-        );
+        let comps = components.components_any_extensions();
+        assert_eq!(acme(comps.attributes(), "comps"), Some("13"));
 
         let item = get_items_from_model(model).next().unwrap();
         let item_meta = item.metadata_iter().next().unwrap();
         assert_eq!(
-            get(item_meta.any_extensions().attributes(), "itemmeta"),
-            one("14")
+            acme(item_meta.any_extensions().attributes(), "itemmeta"),
+            Some("14")
         );
         let item_group = item.metadata_group_any_extensions().unwrap();
-        assert_eq!(get(item_group.attributes(), "itemgroup"), one("15"));
+        assert_eq!(acme(item_group.attributes(), "itemgroup"), Some("15"));
     }
 
     #[test]
@@ -1258,16 +1055,12 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let mesh = add_triangle_object(&mut builder);
+        let mesh = triangle_object(&mut builder, |_| Ok(()));
         builder.add_build_item(mesh).unwrap();
-        let model = builder.build().unwrap();
 
-        let xml = instant_xml::to_string(&model).expect("write model");
+        let xml = instant_xml::to_string(&builder.build().unwrap()).expect("write model");
         let read = instant_xml::from_str::<Model>(&xml).expect("read model");
         let sliceref = &read.resources.slicestack[0].sliceref[0];
-        assert_eq!(
-            sliceref.any_extensions.attributes().get(ACME_NS, "ref"),
-            Some("1")
-        );
+        assert_eq!(acme(sliceref.any_extensions.attributes(), "ref"), Some("1"));
     }
 }

@@ -1,3 +1,5 @@
+mod common;
+
 #[cfg(all(feature = "package-read", feature = "package-write"))]
 #[cfg(test)]
 mod tests {
@@ -163,23 +165,19 @@ mod tests {
         builder.add_base_materials(|materials| {
             materials.add_base(TEXT, "#FF0000");
         });
-        let object = builder
-            .add_mesh_object(|obj| {
-                obj.name(TEXT)
-                    .part_number(TEXT)
-                    // Not a UUID, so it is kept as free text.
-                    .uuid(TEXT)
-                    .thumbnail("/Metadata/a&b's.png")
-                    .unwrap();
-                obj.add_metadata(TEXT, Some(TEXT));
-                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-                    .add_triangle(&[0, 1, 2]);
-                obj.add_triangle_sets(|sets| {
-                    sets.add_set(TEXT, TEXT, &[0], &[]);
-                });
-                Ok(())
-            })
-            .unwrap();
+        let object = crate::common::triangle_object(&mut builder, |obj| {
+            obj.name(TEXT)
+                .part_number(TEXT)
+                // Not a UUID, so it is kept as free text.
+                .uuid(TEXT)
+                .thumbnail("/Metadata/a&b's.png")
+                .unwrap();
+            obj.add_metadata(TEXT, Some(TEXT));
+            obj.add_triangle_sets(|sets| {
+                sets.add_set(TEXT, TEXT, &[0], &[]);
+            });
+            Ok(())
+        });
         builder.add_build(None).unwrap();
         builder
             .add_build_item_advanced(object, |item| {
@@ -197,14 +195,7 @@ mod tests {
             "{xml}"
         );
 
-        let mut package_builder = ThreemfPackageBuilder::new();
-        package_builder.set_root_model(model.clone());
-        let package = package_builder.build().expect("package");
-        let mut buf = Cursor::new(Vec::new());
-        package.write(&mut buf).expect("write package");
-        buf.set_position(0);
-
-        let read = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        let read = crate::common::package_roundtrip(model.clone());
         assert_eq!(read.root, model);
     }
 
@@ -236,14 +227,7 @@ mod tests {
             "{xml}"
         );
 
-        let mut package_builder = ThreemfPackageBuilder::new();
-        package_builder.set_root_model(model.clone());
-        let package = package_builder.build().expect("package");
-        let mut buf = Cursor::new(Vec::new());
-        package.write(&mut buf).expect("write package");
-        buf.set_position(0);
-
-        let read = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        let read = crate::common::package_roundtrip(model.clone());
         assert_eq!(read.root.requiredextensions, model.requiredextensions);
     }
 
