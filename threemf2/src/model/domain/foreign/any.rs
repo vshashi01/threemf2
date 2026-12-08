@@ -214,6 +214,73 @@ impl AnyAttributes {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// Inserts all attributes of `other`, replacing existing attributes with the same name; for
+    /// example a set created with [`AnyAttributes::encode`].
+    pub fn extend(&mut self, other: AnyAttributes) {
+        for attribute in other.0 {
+            match self
+                .0
+                .iter_mut()
+                .find(|a| a.is(attribute.ns(), attribute.name()))
+            {
+                Some(existing) => *existing = attribute,
+                None => self.0.push(attribute),
+            }
+        }
+    }
+
+    /// Converts the attributes into a typed value, for example a struct deriving
+    /// `instant_xml::FromXml` whose fields are `#[xml(attribute, ns(...))]`.
+    ///
+    /// Unlike an element, a set of attributes has no name of its own, so `ns` and `name` give
+    /// the element the attributes are on, which `T` must match: such as the core namespace and
+    /// `triangle` for the attributes of a `<triangle>` entry. Attributes `T` does not model are
+    /// ignored. `T` must use the same `instant-xml` version as this crate.
+    ///
+    /// # Errors
+    ///
+    /// Returns the `instant_xml` error if `T` does not match the element or a value fails to parse.
+    #[cfg(all(feature = "read", feature = "write"))]
+    pub fn decode<T: instant_xml::FromXmlOwned>(
+        &self,
+        ns: &str,
+        name: &str,
+    ) -> Result<T, instant_xml::Error> {
+        let mut element =
+            AnyElement::new(ns, name).map_err(|e| instant_xml::Error::Other(e.to_string()))?;
+        element.attributes = self.0.clone();
+        element.decode()
+    }
+
+    /// Creates a set of attributes from a typed value, for example a struct deriving
+    /// `instant_xml::ToXml` whose fields are `#[xml(attribute, ns(...))]`.
+    ///
+    /// The value is written to XML, and the attributes of its root element in a foreign namespace
+    /// are kept; attributes without a namespace belong to the element itself and are dropped.
+    /// Add the result to a slot with [`AnyAttributes::extend`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the value fails to serialize, writes child elements or text (which
+    /// attributes cannot hold), or writes an attribute in a namespace that is not foreign.
+    #[cfg(all(feature = "read", feature = "write"))]
+    pub fn encode<T: instant_xml::ToXml + ?Sized>(value: &T) -> Result<Self, instant_xml::Error> {
+        let element = AnyElement::encode(value)?;
+        if !element.children.is_empty() {
+            return Err(instant_xml::Error::Other(format!(
+                "<{}> has content, which attributes cannot hold",
+                element.name
+            )));
+        }
+        let mut attributes = Self::new();
+        for attribute in element.attributes.into_iter().filter(|a| !a.ns.is_empty()) {
+            attributes
+                .insert(attribute)
+                .map_err(|e| instant_xml::Error::Other(e.to_string()))?;
+        }
+        Ok(attributes)
+    }
 }
 
 /// A node in the content of an [`AnyElement`].

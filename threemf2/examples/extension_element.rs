@@ -1,10 +1,11 @@
 use instant_xml::{FromXml, ToXml};
 use threemf2::model::{
     builder::{ModelBuilder, ObjectType, Unit},
-    domain::any::AnyElement,
+    domain::any::{AnyAttributes, AnyElement},
     query::get_objects_from_model,
 };
 use threemf2::package::{ThreemfPackage, ThreemfPackageBuilder};
+use threemf2::threemf_namespaces::CORE_NS;
 
 use std::{fs::File, path::PathBuf};
 
@@ -30,8 +31,19 @@ struct Note {
     text: String,
 }
 
-/// Creates a custom extension element from a struct, adds it to an object and writes the
-/// package to a 3MF file, then reads the file back and decodes the element again.
+/// Custom foreign attributes of `<object>`, modelled the same way. A set of attributes has no
+/// name of its own, so the struct names the element the attributes are on.
+#[derive(Debug, PartialEq, FromXml, ToXml)]
+#[xml(ns(CORE_NS, acme = ACME_NS), rename = "object")]
+struct Batch {
+    #[xml(attribute, ns(ACME_NS))]
+    batch: String,
+    #[xml(attribute, ns(ACME_NS))]
+    line: Option<u32>,
+}
+
+/// Creates a custom extension element and foreign attributes from structs, adds them to an
+/// object and writes the package to a 3MF file, then reads the file back and decodes them again.
 ///
 /// run with
 /// `cargo run --example extension_element --features any -- [output.3mf]`
@@ -59,6 +71,13 @@ fn main() {
         .expect("Error encoding the label")
         .with_prefix_hint("acme");
 
+    // Struct -> AnyAttributes, added to the object below.
+    let batch = Batch {
+        batch: "A-17".to_owned(),
+        line: Some(3),
+    };
+    let batch_attributes = AnyAttributes::encode(&batch).expect("Error encoding the batch");
+
     let mut builder = ModelBuilder::new(Unit::Millimeter, true);
     builder.add_build(None).unwrap();
 
@@ -67,9 +86,11 @@ fn main() {
             obj.object_type(ObjectType::Model);
             obj.add_vertices(&[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]]);
             obj.add_triangle(&[0, 1, 2]);
-            // A foreign attribute and the foreign element on <object>.
-            obj.any_attribute(ACME_NS, "batch", "A-17")?
-                .any_element(element)?;
+            // The foreign attributes and the foreign element on <object>.
+            obj.any_extensions_mut()
+                .attributes_mut()
+                .extend(batch_attributes);
+            obj.any_element(element)?;
             Ok(())
         })
         .unwrap();
@@ -85,7 +106,7 @@ fn main() {
         .expect("Error writing the model into a ThreemfPackage");
     println!("Wrote {}", path.display());
 
-    // Read the file back and turn the foreign element into the struct again.
+    // Read the file back and turn the foreign content into the structs again.
     let file = File::open(&path).expect("Error opening the 3MF file");
     let package = ThreemfPackage::from_reader(file, false).expect("Error reading the 3MF file");
     let object = get_objects_from_model(&package.root)
@@ -93,6 +114,12 @@ fn main() {
         .expect("No object in the model");
 
     println!("acme:batch = {:?}", object.any_attribute(ACME_NS, "batch"));
+    let read: Batch = object
+        .any_attributes()
+        .decode(CORE_NS, "object")
+        .expect("Error decoding the batch");
+    println!("{read:?}");
+    assert_eq!(read, batch);
     for element in object.any_elements_in(ACME_NS) {
         if element.is(ACME_NS, "label") {
             let read: Label = element.decode().expect("Error decoding the label");

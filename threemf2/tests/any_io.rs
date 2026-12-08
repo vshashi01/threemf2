@@ -15,7 +15,7 @@ mod tests {
         model::{
             builder::{ItemBuilder, ItemError, ModelBuilder, ModelError, ObjectId, Unit},
             domain::{
-                any::{AnyElement, AnyError, AnyNode},
+                any::{AnyAttributes, AnyElement, AnyError, AnyNode},
                 model::Model,
             },
             query::get_items_from_model,
@@ -647,6 +647,100 @@ mod tests {
             .decode::<AcmeLabel>()
             .expect("decode");
         assert_eq!(label, acme_label());
+    }
+
+    /// User defined foreign attributes of `<mesh>`, modelled with the instant-xml derive. A set
+    /// of attributes has no name of its own, so the type names the element they are on.
+    #[derive(Debug, Default, PartialEq, FromXml, ToXml)]
+    #[xml(
+        ns(
+            "http://schemas.microsoft.com/3dmanufacturing/core/2015/02",
+            acme = "http://acme.example/3mf/2026"
+        ),
+        rename = "mesh"
+    )]
+    struct AcmeMeshInfo {
+        #[xml(attribute, ns(ACME_NS))]
+        weight: Option<u32>,
+        #[xml(attribute, ns(ACME_NS))]
+        label: Option<String>,
+    }
+
+    const CORE: &str = threemf2::threemf_namespaces::CORE_NS;
+
+    #[test]
+    fn typed_foreign_attributes_encode_decode() {
+        let info = AcmeMeshInfo {
+            weight: Some(2),
+            label: Some("left".to_owned()),
+        };
+        let attributes = AnyAttributes::encode(&info).expect("encode");
+        let mut expected = AnyAttributes::new();
+        expected.set(ACME_NS, "weight", "2").unwrap();
+        expected.set(ACME_NS, "label", "left").unwrap();
+        assert_eq!(attributes, expected);
+        assert_eq!(
+            expected
+                .decode::<AcmeMeshInfo>(CORE, "mesh")
+                .expect("decode"),
+            info
+        );
+
+        // A missing attribute is `None`, and attributes the type does not model are ignored.
+        let mut partial = AnyAttributes::new();
+        partial.set(ACME_NS, "weight", "3").unwrap();
+        partial.set(ACME_NS, "other", "x").unwrap();
+        assert_eq!(
+            partial
+                .decode::<AcmeMeshInfo>(CORE, "mesh")
+                .expect("decode"),
+            AcmeMeshInfo {
+                weight: Some(3),
+                label: None
+            }
+        );
+
+        // The type must match the element the attributes are on, and the values must parse.
+        assert!(expected.decode::<AcmeMeshInfo>(CORE, "vertex").is_err());
+        let mut invalid = AnyAttributes::new();
+        invalid.set(ACME_NS, "weight", "abc").unwrap();
+        assert!(invalid.decode::<AcmeMeshInfo>(CORE, "mesh").is_err());
+
+        // Attributes cannot hold the child elements of a value.
+        assert!(AnyAttributes::encode(&acme_label()).is_err());
+    }
+
+    #[test]
+    fn typed_foreign_attributes_survive_package_roundtrip() {
+        use threemf2::model::query::get_mesh_objects_from_model;
+
+        let info = AcmeMeshInfo {
+            weight: Some(7),
+            label: None,
+        };
+        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+        let object = builder
+            .add_mesh_object(|obj| {
+                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+                    .add_triangle(&[0, 1, 2]);
+                obj.mesh_any_extensions_mut()
+                    .attributes_mut()
+                    .extend(AnyAttributes::encode(&info).expect("encode"));
+                Ok(())
+            })
+            .unwrap();
+        builder.add_build(None).unwrap();
+        builder.add_build_item(object).unwrap();
+
+        let mut buf = write(builder.build().unwrap());
+        let package = ThreemfPackage::from_reader(&mut buf, false).expect("read package");
+        let mesh = get_mesh_objects_from_model(&package.root).next().unwrap();
+        let decoded = mesh
+            .mesh_any_extensions()
+            .attributes()
+            .decode::<AcmeMeshInfo>(CORE, "mesh")
+            .expect("decode");
+        assert_eq!(decoded, info);
     }
 
     #[test]

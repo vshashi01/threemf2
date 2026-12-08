@@ -238,7 +238,7 @@ The fields exist in every build, so struct literals compile the same way with an
 
 List entries are numerous and read in hot loops, so they do not carry their own field. The list element keeps one table that maps an entry's index to its foreign content, and only entries that have foreign content appear in it.
 
-The content itself is owned ([foreign/any.rs](src/model/domain/foreign/any.rs)): `AnyAttribute` / `AnyAttributes` for attributes, and `AnyElement` / `AnyNode` for elements with their full subtree. Names are identified by namespace URI and local name; prefixes are only kept as hints. `AnyElement::encode` / `decode` convert to and from user types that implement `ToXml` / `FromXml`.
+The content itself is owned ([foreign/any.rs](src/model/domain/foreign/any.rs)): `AnyAttribute` / `AnyAttributes` for attributes, and `AnyElement` / `AnyNode` for elements with their full subtree. Names are identified by namespace URI and local name; prefixes are only kept as hints. `AnyElement::encode` / `decode` convert to and from user types that implement `ToXml` / `FromXml`; `AnyAttributes::encode` / `decode` do the same for a set of attributes, which `decode` places on an element named by the caller, since attributes have no name of their own.
 
 **Foreign object shapes.** An extension can replace an object's `<mesh>` or `<components>` with its own shape element. When an object has no known shape, its first foreign element is stored as `ObjectKind::Any`. Without the `any` feature such a shape is skipped, so `Object::kind` is `None`.
 

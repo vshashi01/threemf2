@@ -75,7 +75,7 @@ The workspace has the `threemf2` crate plus `threemf2-tests` (integration tests 
 - `Object`: 3D objects (meshes, component assemblies, boolean shapes, displacement meshes, or foreign shapes with `any`)
 - `Mesh`: Triangle mesh geometry
 - `Component`: Object references with transforms
-- `AnyElement` / `AnyAttribute`: Foreign XML content (`any` feature); `AnyElement::encode` / `decode` convert to and from user structs
+- `AnyElement` / `AnyAttribute`: Foreign XML content (`any` feature); `AnyElement::encode` / `decode` and `AnyAttributes::encode` / `decode` convert to and from user structs
 
 ### Package I/O
 

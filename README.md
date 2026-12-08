@@ -134,7 +134,7 @@ for object in threemf2::model::query::get_objects_from_model(&package.root) {
 }
 ```
 
-- **Typed extensions**: `AnyElement::encode(&value)` and `element.decode::<T>()` convert between an `AnyElement` and your own struct deriving `instant_xml::ToXml` / `FromXml` (use the same `instant-xml` version as this crate). See [`extension_element.rs`](threemf2/examples/extension_element.rs).
+- **Typed extensions**: `AnyElement::encode(&value)` and `element.decode::<T>()` convert between an `AnyElement` and your own struct deriving `instant_xml::ToXml` / `FromXml` (use the same `instant-xml` version as this crate). Foreign attributes work the same way with `AnyAttributes::encode(&value)` and `attributes.decode::<T>(ns, name)`, where `ns` / `name` give the element the attributes are on (add an encoded set with `AnyAttributes::extend`). See [`extension_element.rs`](threemf2/examples/extension_element.rs).
 - **Namespaces**: foreign content must not use the 3MF core namespace, or the namespace of the extension element that holds it. Its namespaces are declared when written; `with_prefix_hint` picks the prefix, and the prefixes of unknown extensions listed in `requiredextensions` / `recommendedextensions` are reused.
 - **Foreign object shapes**: an object whose shape is a foreign element (instead of a mesh, components or a boolean shape) is read as `ObjectKind::Any`. Build one with `ModelBuilder::add_any_shape_object`, and query them with `get_any_shape_objects`.
 - **Mutable access**: builders give `*_any_extensions_mut()` accessors for each slot, for example `vertices_any_extensions_mut()` on a mesh, and the query views have the matching `*_any_extensions()` getters.
