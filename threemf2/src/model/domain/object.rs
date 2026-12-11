@@ -13,7 +13,7 @@ use crate::{
         OptionalResourceId, OptionalResourceIndex, PathResource, ResourceId, StrResource,
         UuidResource,
     },
-    threemf_namespaces::{BOOLEAN_NS, CORE_NS, PROD_NS, SLICE_NS},
+    threemf_namespaces::{CORE_NS, PROD_NS, SLICE_NS},
 };
 
 #[cfg(feature = "any")]
@@ -23,7 +23,7 @@ use crate::model::domain::metadata::MetadataGroup;
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
 use crate::model::domain::xml::xml_struct;
 #[cfg(feature = "write")]
-use crate::threemf_namespaces::{BOOLEAN_PREFIX, PROD_PREFIX, SLICE_PREFIX};
+use crate::threemf_namespaces::{BOOLEAN_NS, BOOLEAN_PREFIX, PROD_PREFIX, SLICE_PREFIX};
 
 /// Represents a 3D object in a 3MF model, either a mesh, component assembly, or boolean shape.
 ///
