@@ -4,8 +4,15 @@ use instant_xml::ToXml;
 #[cfg(feature = "read")]
 use instant_xml::FromXml;
 
+use crate::model::domain::any_extensions::{
+    AnyAttributeExtensions, AnyExtensions, ItemAttributeExtensions,
+};
 #[cfg(feature = "read")]
 use crate::model::domain::constants;
+#[cfg(any(feature = "read", feature = "write"))]
+use crate::model::domain::xml::xml_item;
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+use crate::model::domain::xml::xml_struct;
 
 use crate::{
     model::domain::{beamlattice::BeamLattice, triangle_set::TriangleSets},
@@ -16,37 +23,48 @@ use crate::{
 };
 
 /// Displacement texture resource.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(
-    any(feature = "write", feature = "read"),
-    xml(ns(DISPLACEMENT_NS), rename = "displacement2d")
-)]
 pub struct Displacement2D {
     /// Unique identifier for this displacement texture.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub id: ResourceId,
 
     /// Path to the displacement texture image inside the package.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub path: PathResource,
 
     /// Color channel to use for displacement.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub channel: Option<ChannelName>,
 
     /// Horizontal tiling style.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub tilestyleu: Option<TileStyle>,
 
     /// Vertical tiling style.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub tilestylev: Option<TileStyle>,
 
     /// Sampling filter for displacement map.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub filter: Option<Filter>,
+
+    /// Foreign attributes (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    Displacement2D {
+        tag: "displacement2d",
+        ns: DISPLACEMENT_NS,
+        force_prefix: false,
+        attributes: {
+            id: ResourceId,
+            path: PathResource,
+            channel: Option<ChannelName>,
+            tilestyleu: Option<TileStyle>,
+            tilestylev: Option<TileStyle>,
+            filter: Option<Filter>,
+        },
+        any: AnyAttributeExtensions,
+    }
 }
 
 /// Displacement channel.
@@ -143,88 +161,36 @@ impl From<String> for Filter {
 }
 
 /// Group of normalized vectors.
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(
-    feature = "write",
-    xml(ns(DISPLACEMENT_NS), rename = "normvectorgroup")
-)]
 pub struct NormVectorGroup {
     /// Unique identifier for this normal vector group.
-    #[cfg_attr(feature = "write", xml(attribute))]
     pub id: ResourceId,
 
     /// Normalized vectors in this group.
     pub normvector: Vec<NormVector>,
+
+    /// Foreign attributes and child elements (`xs:anyAttribute` / `xs:any`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyExtensions,
+
+    /// Foreign attributes of the individual `normvector` entries, by index in [`Self::normvector`].
+    ///
+    /// Only populated with the `any` feature.
+    pub normvector_any_extensions: ItemAttributeExtensions,
 }
 
-#[cfg(feature = "read")]
-impl<'xml> FromXml<'xml> for NormVectorGroup {
-    fn matches(id: instant_xml::Id<'_>, _field: Option<instant_xml::Id<'_>>) -> bool {
-        id == ::instant_xml::Id {
-            ns: DISPLACEMENT_NS,
-            name: "normvectorgroup",
-        }
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+crate::model::domain::xml::xml_list! {
+    NormVectorGroup {
+        tag: "normvectorgroup",
+        ns: DISPLACEMENT_NS,
+        force_prefix: false,
+        attributes: { id: ResourceId = checked },
+        items: normvector: NormVector => normvector_any_extensions,
+        capacity: constants::MAX_VERTEX_BUFFER,
+        any: AnyExtensions,
     }
-
-    fn deserialize<'cx>(
-        into: &mut Self::Accumulator,
-        field: &'static str,
-        deserializer: &mut instant_xml::Deserializer<'cx, 'xml>,
-    ) -> Result<(), instant_xml::Error> {
-        if into.is_some() {
-            return Err(instant_xml::Error::DuplicateValue(field));
-        }
-
-        let mut norm_id: u32 = 0;
-        let mut norm_vectors: Vec<NormVector> = Vec::with_capacity(constants::MAX_VERTEX_BUFFER);
-        while let Some(node) = deserializer.next()
-            && let Ok(node) = node
-        {
-            match node {
-                instant_xml::de::Node::Attribute(attr) => {
-                    let id = deserializer.attribute_id(&attr)?;
-                    if id.name == "id" && !attr.value.is_empty() {
-                        match lexical_core::parse::<u32>(attr.value.as_bytes()) {
-                            Ok(value) => norm_id = value,
-                            Err(_) => {
-                                return Err(instant_xml::Error::MissingValue(
-                                    "Invalid values as id",
-                                ));
-                            }
-                        }
-                    }
-                }
-                instant_xml::de::Node::Open(element) => {
-                    let mut norm_vector_value: Option<NormVector> = None;
-                    let mut nested = deserializer.nested(element);
-                    if <NormVector as instant_xml::FromXml>::deserialize(
-                        &mut norm_vector_value,
-                        field,
-                        &mut nested,
-                    )
-                    .is_ok()
-                        && let Some(vector) = norm_vector_value
-                    {
-                        norm_vectors.push(vector);
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        norm_vectors.shrink_to_fit();
-        *into = Some(Self {
-            id: norm_id,
-            normvector: norm_vectors,
-        });
-
-        Ok(())
-    }
-
-    type Accumulator = Option<Self>;
-
-    const KIND: instant_xml::Kind = instant_xml::Kind::Element;
 }
 
 /// Normalized displacement vector.
@@ -245,135 +211,111 @@ pub struct NormVector {
     pub z: Double,
 }
 
-#[cfg(feature = "read")]
-impl<'xml> FromXml<'xml> for NormVector {
-    #[inline]
-    fn matches(id: ::instant_xml::Id<'_>, _: Option<::instant_xml::Id<'_>>) -> bool {
-        id == ::instant_xml::Id {
-            ns: DISPLACEMENT_NS,
-            name: "normvector",
-        }
+#[cfg(any(feature = "read", feature = "write"))]
+crate::model::domain::xml::fast_item! {
+    NormVector {
+        tag: "normvector",
+        ns: DISPLACEMENT_NS,
+        force_prefix: false,
+        attributes: {
+            x: Double = number,
+            y: Double = number,
+            z: Double = number,
+        },
     }
-    fn deserialize<'cx>(
-        into: &mut Self::Accumulator,
-        _: &'static str,
-        deserializer: &mut ::instant_xml::Deserializer<'cx, 'xml>,
-    ) -> ::std::result::Result<(), ::instant_xml::Error> {
-        use ::instant_xml::Error;
-        use ::instant_xml::de::Node;
-        let mut x: f64 = 0.0;
-        let mut y: f64 = 0.0;
-        let mut z: f64 = 0.0;
-
-        while let Some(node) = deserializer.next() {
-            let node = node?;
-            match node {
-                Node::Attribute(attr) => {
-                    let id = deserializer.attribute_id(&attr)?;
-
-                    match id.name.as_bytes().first() {
-                        Some(b'x') => {
-                            x = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default()
-                        }
-                        Some(b'y') => {
-                            y = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default()
-                        }
-                        Some(b'z') => {
-                            z = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default()
-                        }
-                        _ => {}
-                    };
-                }
-                Node::Open(data) => {
-                    let mut nested = deserializer.nested(data);
-                    nested.ignore()?;
-                }
-                Node::Text(_) => {}
-                _ => {
-                    return Err(Error::UnexpectedNode("Unexpected".to_owned()));
-                }
-            }
-        }
-
-        *into = Some(Self {
-            x: Double::new(x),
-            y: Double::new(y),
-            z: Double::new(z),
-        });
-        Ok(())
-    }
-
-    type Accumulator = Option<Self>;
-    const KIND: ::instant_xml::Kind = ::instant_xml::Kind::Element;
 }
 
 /// Group of displacement map coordinates.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(
-    any(feature = "write", feature = "read"),
-    xml(ns(DISPLACEMENT_NS), rename = "disp2dgroup")
-)]
 pub struct Disp2DGroup {
     /// Unique identifier for this displacement coordinate group.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub id: ResourceId,
 
     /// Reference to the displacement texture resource.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub dispid: ResourceId,
 
     /// Reference to the normal vector group.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub nid: ResourceId,
 
     /// Maximum displacement height.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub height: Double,
 
     /// Optional displacement offset.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub offset: Option<Double>,
 
     /// Displacement coordinates for this group.
     pub disp2dcoord: Vec<Disp2DCoord>,
+
+    /// Foreign attributes and child elements (`xs:anyAttribute` / `xs:any`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyExtensions,
+
+    /// Foreign attributes of the individual `disp2dcoord` entries, by index in [`Self::disp2dcoord`].
+    ///
+    /// Only populated with the `any` feature.
+    pub disp2dcoord_any_extensions: ItemAttributeExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    Disp2DGroup {
+        tag: "disp2dgroup",
+        ns: DISPLACEMENT_NS,
+        force_prefix: false,
+        attributes: {
+            id: ResourceId,
+            dispid: ResourceId,
+            nid: ResourceId,
+            height: Double,
+            offset: Option<Double>,
+        },
+        items: {
+            disp2dcoord: Disp2DCoord => disp2dcoord_any_extensions,
+        },
+        any: AnyExtensions,
+    }
 }
 
 /// A displacement map coordinate entry.
-#[cfg_attr(feature = "read", derive(FromXml))]
 #[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone, Copy)]
-#[cfg_attr(
-    any(feature = "write", feature = "read"),
-    xml(ns(DISPLACEMENT_NS), rename = "disp2dcoord")
-)]
+#[cfg_attr(feature = "write", xml(ns(DISPLACEMENT_NS), rename = "disp2dcoord"))]
 pub struct Disp2DCoord {
     /// U texture coordinate.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
+    #[cfg_attr(feature = "write", xml(attribute))]
     pub u: Double,
 
     /// V texture coordinate.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
+    #[cfg_attr(feature = "write", xml(attribute))]
     pub v: Double,
 
     /// Index into the normal vector group.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
+    #[cfg_attr(feature = "write", xml(attribute))]
     pub n: ResourceIndex,
 
     /// Optional scaling factor for displacement.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
+    #[cfg_attr(feature = "write", xml(attribute))]
     pub f: Option<Double>,
 }
 
+#[cfg(any(feature = "read", feature = "write"))]
+xml_item! {
+    Disp2DCoord {
+        tag: "disp2dcoord",
+        ns: DISPLACEMENT_NS,
+        force_prefix: false,
+        attributes: {
+            u: Double,
+            v: Double,
+            n: ResourceIndex,
+            f: Option<Double>,
+        },
+    }
+}
+
 /// Displacement mesh object payload.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(
-    any(feature = "write", feature = "read"),
-    xml(ns(DISPLACEMENT_NS, t = CORE_TRIANGLESET_NS, b = BEAM_LATTICE_NS), rename = "displacementmesh")
-)]
 pub struct DisplacementMesh {
     /// Vertices of the displacement mesh.
     pub vertices: Vertices,
@@ -383,74 +325,62 @@ pub struct DisplacementMesh {
     /// Optional TriangleSets that allows to create identifiable group of triangles
     ///
     /// See [`TriangleSet`](crate::model::domain::triangle_set::TriangleSet) for more details
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(ns(CORE_TRIANGLESET_NS)))]
     pub trianglesets: Option<TriangleSets>,
 
     /// Optional Beam Lattice geometry that is part of this mesh
     ///
     /// See [`BeamLattice`] for more details
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(ns(BEAM_LATTICE_NS)))]
     pub beamlattice: Option<BeamLattice>,
+
+    /// Foreign attributes and child elements (`xs:anyAttribute` / `xs:any`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    DisplacementMesh {
+        tag: "displacementmesh",
+        ns: DISPLACEMENT_NS,
+        prefixes: [("b", BEAM_LATTICE_NS), ("t", CORE_TRIANGLESET_NS)],
+        force_prefix: false,
+        attributes: {
+        },
+        elements: {
+            vertices: Vertices,
+            triangles: Triangles,
+            trianglesets: Option<TriangleSets> => (CORE_TRIANGLESET_NS),
+            beamlattice: Option<BeamLattice> => (BEAM_LATTICE_NS),
+        },
+        any: AnyExtensions,
+    }
 }
 
 /// Collection of displacement mesh vertices.
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(feature = "write", xml(ns(DISPLACEMENT_NS), rename = "vertices"))]
 pub struct Vertices {
     /// Vertex entries in this mesh.
     pub vertex: Vec<Vertex>,
+
+    /// Foreign attributes (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
 }
 
-#[cfg(feature = "read")]
-impl<'xml> FromXml<'xml> for Vertices {
-    fn matches(id: instant_xml::Id<'_>, _field: Option<instant_xml::Id<'_>>) -> bool {
-        id == ::instant_xml::Id {
-            ns: DISPLACEMENT_NS,
-            name: "vertices",
-        }
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+crate::model::domain::xml::xml_list! {
+    Vertices {
+        tag: "vertices",
+        ns: DISPLACEMENT_NS,
+        force_prefix: false,
+        attributes: {},
+        // The schema allows no foreign content on displacement vertices.
+        items: vertex: Vertex,
+        capacity: constants::MAX_VERTEX_BUFFER,
+        any: AnyAttributeExtensions,
     }
-
-    fn deserialize<'cx>(
-        into: &mut Self::Accumulator,
-        field: &'static str,
-        deserializer: &mut instant_xml::Deserializer<'cx, 'xml>,
-    ) -> Result<(), instant_xml::Error> {
-        if into.is_some() {
-            return Err(instant_xml::Error::DuplicateValue(field));
-        }
-
-        let mut vertices: Vec<Vertex> = Vec::with_capacity(constants::MAX_VERTEX_BUFFER);
-
-        while let Some(node) = deserializer.next() {
-            if let Ok(n) = node
-                && let instant_xml::de::Node::Open(element) = n
-            {
-                //println!("This is element value {:?}", element);
-                let mut vertex_value: Option<Vertex> = None;
-                let mut nested = deserializer.nested(element);
-
-                if <Vertex as instant_xml::FromXml>::deserialize(
-                    &mut vertex_value,
-                    "vertex",
-                    &mut nested,
-                )
-                .is_ok()
-                    && let Some(vertex) = vertex_value
-                {
-                    vertices.push(vertex);
-                };
-            }
-        }
-
-        vertices.shrink_to_fit();
-        *into = Some(Vertices { vertex: vertices });
-
-        Ok(())
-    }
-
-    type Accumulator = Option<Self>;
-    const KIND: instant_xml::Kind = instant_xml::Kind::Scalar;
 }
 
 /// A displacement mesh vertex.
@@ -471,141 +401,47 @@ pub struct Vertex {
     pub z: Double,
 }
 
-#[cfg(feature = "read")]
-impl<'xml> FromXml<'xml> for Vertex {
-    #[inline]
-    fn matches(id: ::instant_xml::Id<'_>, _: Option<::instant_xml::Id<'_>>) -> bool {
-        id == ::instant_xml::Id {
-            ns: DISPLACEMENT_NS,
-            name: "vertex",
-        }
+#[cfg(any(feature = "read", feature = "write"))]
+crate::model::domain::xml::fast_item! {
+    Vertex {
+        tag: "vertex",
+        ns: DISPLACEMENT_NS,
+        force_prefix: false,
+        attributes: {
+            x: Double = number,
+            y: Double = number,
+            z: Double = number,
+        },
     }
-    fn deserialize<'cx>(
-        into: &mut Self::Accumulator,
-        _: &'static str,
-        deserializer: &mut ::instant_xml::Deserializer<'cx, 'xml>,
-    ) -> ::std::result::Result<(), ::instant_xml::Error> {
-        use ::instant_xml::Error;
-        use ::instant_xml::de::Node;
-        let mut x: f64 = 0.0;
-        let mut y: f64 = 0.0;
-        let mut z: f64 = 0.0;
-
-        while let Some(node) = deserializer.next() {
-            let node = node?;
-            match node {
-                Node::Attribute(attr) => {
-                    let id = deserializer.attribute_id(&attr)?;
-
-                    match id.name.as_bytes().first() {
-                        Some(b'x') => {
-                            x = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default()
-                        }
-                        Some(b'y') => {
-                            y = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default()
-                        }
-                        Some(b'z') => {
-                            z = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default()
-                        }
-                        _ => {}
-                    };
-                }
-                Node::Open(data) => {
-                    let mut nested = deserializer.nested(data);
-                    nested.ignore()?;
-                }
-                Node::Text(_) => {}
-                _ => {
-                    return Err(Error::UnexpectedNode("Unexpected".to_owned()));
-                }
-            }
-        }
-
-        *into = Some(Self {
-            x: Double::new(x),
-            y: Double::new(y),
-            z: Double::new(z),
-        });
-        Ok(())
-    }
-
-    type Accumulator = Option<Self>;
-    const KIND: ::instant_xml::Kind = ::instant_xml::Kind::Element;
 }
 
 /// Collection of displacement mesh triangles.
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(feature = "write", xml(ns(DISPLACEMENT_NS), rename = "triangles"))]
 pub struct Triangles {
     /// Optional default displacement group id.
-    #[cfg_attr(feature = "write", xml(attribute))]
     pub did: OptionalResourceId,
 
     /// Triangle entries in this mesh.
     pub triangle: Vec<Triangle>,
+
+    /// Foreign attributes (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
 }
 
-#[cfg(feature = "read")]
-impl<'xml> FromXml<'xml> for Triangles {
-    fn matches(id: instant_xml::Id<'_>, _field: Option<instant_xml::Id<'_>>) -> bool {
-        id == ::instant_xml::Id {
-            ns: DISPLACEMENT_NS,
-            name: "triangles",
-        }
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+crate::model::domain::xml::xml_list! {
+    Triangles {
+        tag: "triangles",
+        ns: DISPLACEMENT_NS,
+        force_prefix: false,
+        attributes: { did: OptionalResourceId = bytes },
+        // The schema allows no foreign content on displacement triangles.
+        items: triangle: Triangle,
+        capacity: constants::MAX_TRIANGLE_BUFFER,
+        any: AnyAttributeExtensions,
     }
-
-    fn deserialize<'cx>(
-        into: &mut Self::Accumulator,
-        field: &'static str,
-        deserializer: &mut instant_xml::Deserializer<'cx, 'xml>,
-    ) -> Result<(), instant_xml::Error> {
-        if into.is_some() {
-            return Err(instant_xml::Error::DuplicateValue(field));
-        }
-
-        let mut did = OptionalResourceId::none();
-        let mut triangles: Vec<Triangle> = Vec::with_capacity(constants::MAX_TRIANGLE_BUFFER);
-        while let Some(node) = deserializer.next()
-            && let Ok(node) = node
-        {
-            match node {
-                instant_xml::de::Node::Attribute(attr) => {
-                    let id = deserializer.attribute_id(&attr)?;
-                    if id.name == "did" && !attr.value.is_empty() {
-                        did = attr.value.as_bytes().into();
-                    }
-                }
-                instant_xml::de::Node::Open(element) => {
-                    let mut triangle_value: Option<Triangle> = None;
-                    let mut nested = deserializer.nested(element);
-                    if <Triangle as instant_xml::FromXml>::deserialize(
-                        &mut triangle_value,
-                        field,
-                        &mut nested,
-                    )
-                    .is_ok()
-                        && let Some(vertex) = triangle_value
-                    {
-                        triangles.push(vertex);
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        triangles.shrink_to_fit();
-        *into = Some(Triangles {
-            did,
-            triangle: triangles,
-        });
-
-        Ok(())
-    }
-
-    type Accumulator = Option<Self>;
-
-    const KIND: instant_xml::Kind = instant_xml::Kind::Element;
 }
 
 /// A displacement mesh triangle with optional displacement indices.
@@ -658,84 +494,26 @@ pub struct Triangle {
     pub pid: OptionalResourceId,
 }
 
-#[cfg(feature = "read")]
-impl<'xml> FromXml<'xml> for Triangle {
-    #[inline]
-    fn matches(id: ::instant_xml::Id<'_>, _: Option<::instant_xml::Id<'_>>) -> bool {
-        id == ::instant_xml::Id {
-            ns: DISPLACEMENT_NS,
-            name: "triangle",
-        }
+#[cfg(any(feature = "read", feature = "write"))]
+crate::model::domain::xml::fast_item! {
+    Triangle {
+        tag: "triangle",
+        ns: DISPLACEMENT_NS,
+        force_prefix: false,
+        attributes: {
+            v1: ResourceIndex = index,
+            v2: ResourceIndex = index,
+            v3: ResourceIndex = index,
+            d1: OptionalResourceIndex = bytes,
+            d2: OptionalResourceIndex = bytes,
+            d3: OptionalResourceIndex = bytes,
+            did: OptionalResourceId = bytes,
+            p1: OptionalResourceIndex = bytes,
+            p2: OptionalResourceIndex = bytes,
+            p3: OptionalResourceIndex = bytes,
+            pid: OptionalResourceId = bytes,
+        },
     }
-    fn deserialize<'cx>(
-        into: &mut Self::Accumulator,
-        _: &'static str,
-        deserializer: &mut ::instant_xml::Deserializer<'cx, 'xml>,
-    ) -> ::std::result::Result<(), ::instant_xml::Error> {
-        use ::instant_xml::Error;
-        use ::instant_xml::de::Node;
-        let mut v1: ResourceIndex = 0;
-        let mut v2: ResourceIndex = 0;
-        let mut v3: ResourceIndex = 0;
-        let mut d1: OptionalResourceIndex = OptionalResourceIndex::none();
-        let mut d2: OptionalResourceIndex = OptionalResourceIndex::none();
-        let mut d3: OptionalResourceIndex = OptionalResourceIndex::none();
-        let mut did: OptionalResourceId = OptionalResourceId::none();
-        let mut p1: OptionalResourceIndex = OptionalResourceIndex::none();
-        let mut p2: OptionalResourceIndex = OptionalResourceIndex::none();
-        let mut p3: OptionalResourceIndex = OptionalResourceIndex::none();
-        let mut pid: OptionalResourceId = OptionalResourceId::none();
-
-        while let Some(node) = deserializer.next() {
-            let node = node?;
-            match node {
-                Node::Attribute(attr) => {
-                    let id = deserializer.attribute_id(&attr)?;
-
-                    match id.name {
-                        "v1" => v1 = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default(),
-                        "v2" => v2 = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default(),
-                        "v3" => v3 = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default(),
-                        "d1" => d1 = attr.value.as_bytes().into(),
-                        "d2" => d2 = attr.value.as_bytes().into(),
-                        "d3" => d3 = attr.value.as_bytes().into(),
-                        "did" => did = attr.value.as_bytes().into(),
-                        "p1" => p1 = attr.value.as_bytes().into(),
-                        "p2" => p2 = attr.value.as_bytes().into(),
-                        "p3" => p3 = attr.value.as_bytes().into(),
-                        "pid" => pid = attr.value.as_bytes().into(),
-                        _ => {}
-                    };
-                }
-                Node::Open(data) => {
-                    let mut nested = deserializer.nested(data);
-                    nested.ignore()?;
-                }
-                Node::Text(_) => {}
-                _ => {
-                    return Err(Error::UnexpectedNode("Unexpected".to_owned()));
-                }
-            }
-        }
-
-        *into = Some(Self {
-            v1,
-            v2,
-            v3,
-            d1,
-            d2,
-            d3,
-            did,
-            p1,
-            p2,
-            p3,
-            pid,
-        });
-        Ok(())
-    }
-
-    type Accumulator = Option<Self>;
-    const KIND: ::instant_xml::Kind = ::instant_xml::Kind::Element;
 }
 
 #[cfg(test)]
@@ -864,6 +642,7 @@ mod write_tests {
             tilestyleu: None,
             tilestylev: None,
             filter: None,
+            any_extensions: Default::default(),
         };
         let xml_output = to_string(&displacement2d).unwrap();
 
@@ -883,6 +662,7 @@ mod write_tests {
             tilestyleu: Some(TileStyle::Mirror),
             tilestylev: Some(TileStyle::Clamp),
             filter: Some(Filter::Linear),
+            any_extensions: Default::default(),
         };
         let xml_output = to_string(&displacement2d).unwrap();
 
@@ -936,6 +716,8 @@ mod write_tests {
                     z: 0.0.into(),
                 },
             ],
+            any_extensions: Default::default(),
+            normvector_any_extensions: Default::default(),
         };
         let xml_output = to_string(&group).unwrap();
 
@@ -968,6 +750,8 @@ mod write_tests {
                     f: Some(0.3.into()),
                 },
             ],
+            any_extensions: Default::default(),
+            disp2dcoord_any_extensions: Default::default(),
         };
         let xml_output = to_string(&group).unwrap();
 
@@ -993,6 +777,7 @@ mod write_tests {
                     z: 0.0.into(),
                 },
             ],
+            any_extensions: Default::default(),
         };
         let xml_output = to_string(&vertices).unwrap();
 
@@ -1020,6 +805,7 @@ mod write_tests {
                 p3: OptionalResourceIndex::none(),
                 pid: OptionalResourceId::none(),
             }],
+            any_extensions: Default::default(),
         };
         let xml_output = to_string(&triangles).unwrap();
 
@@ -1055,6 +841,7 @@ mod write_tests {
                         z: 0.0.into(),
                     },
                 ],
+                any_extensions: Default::default(),
             },
             triangles: Triangles {
                 did: OptionalResourceId::none(),
@@ -1071,9 +858,11 @@ mod write_tests {
                     p3: OptionalResourceIndex::none(),
                     pid: OptionalResourceId::none(),
                 }],
+                any_extensions: Default::default(),
             },
             trianglesets: None,
             beamlattice: None,
+            any_extensions: Default::default(),
         };
         let xml_output = to_string(&mesh).unwrap();
 
@@ -1108,6 +897,7 @@ mod memory_optimized_read_tests {
                 tilestyleu: None,
                 tilestylev: None,
                 filter: None,
+                any_extensions: Default::default(),
             }
         );
     }
@@ -1195,8 +985,37 @@ mod memory_optimized_read_tests {
                         z: 0.0.into(),
                     },
                 ],
+                any_extensions: Default::default(),
+                normvector_any_extensions: Default::default(),
             }
         );
+    }
+
+    #[test]
+    fn fromxml_list_attributes_test() {
+        // A missing or empty id stays 0, an invalid one fails the group.
+        for (attr, id) in [("", 0), (" id=\"\"", 0), (" id=\"7\"", 7)] {
+            let xml_string = format!(
+                "<normvectorgroup xmlns=\"{DISPLACEMENT_NS}\"{attr}><normvector x=\"1\" y=\"0\" z=\"0\" /></normvectorgroup>"
+            );
+            let group = from_str::<NormVectorGroup>(&xml_string).unwrap();
+            assert_eq!((group.id, group.normvector.len()), (id, 1));
+        }
+        let xml_string = format!("<normvectorgroup xmlns=\"{DISPLACEMENT_NS}\" id=\"x\" />");
+        assert!(from_str::<NormVectorGroup>(&xml_string).is_err());
+
+        // `did` is optional; an empty value leaves it unset.
+        for (attr, did) in [
+            ("", OptionalResourceId::none()),
+            (" did=\"\"", OptionalResourceId::none()),
+            (" did=\"3\"", OptionalResourceId::new(3)),
+        ] {
+            let xml_string = format!(
+                "<triangles xmlns=\"{DISPLACEMENT_NS}\"{attr}><triangle v1=\"0\" v2=\"1\" v3=\"2\" /></triangles>"
+            );
+            let triangles = from_str::<Triangles>(&xml_string).unwrap();
+            assert_eq!((triangles.did, triangles.triangle.len()), (did, 1));
+        }
     }
 
     #[test]
@@ -1229,6 +1048,8 @@ mod memory_optimized_read_tests {
                         f: Some(0.3.into()),
                     },
                 ],
+                any_extensions: Default::default(),
+                disp2dcoord_any_extensions: Default::default(),
             }
         );
     }
@@ -1256,6 +1077,7 @@ mod memory_optimized_read_tests {
                         z: 0.0.into(),
                     },
                 ],
+                any_extensions: Default::default(),
             }
         );
     }
@@ -1285,6 +1107,7 @@ mod memory_optimized_read_tests {
                     p3: OptionalResourceIndex::new(2),
                     pid: OptionalResourceId::new(6),
                 }],
+                any_extensions: Default::default(),
             }
         );
     }
@@ -1318,6 +1141,7 @@ mod memory_optimized_read_tests {
                             z: 0.0.into(),
                         },
                     ],
+                    any_extensions: Default::default(),
                 },
                 triangles: Triangles {
                     did: OptionalResourceId::none(),
@@ -1334,9 +1158,11 @@ mod memory_optimized_read_tests {
                         p3: OptionalResourceIndex::none(),
                         pid: OptionalResourceId::none(),
                     }],
+                    any_extensions: Default::default(),
                 },
                 trianglesets: None,
                 beamlattice: None,
+                any_extensions: Default::default(),
             }
         );
     }

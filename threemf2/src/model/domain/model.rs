@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 #[cfg(feature = "write")]
 use instant_xml::ToXml;
 
@@ -7,32 +5,39 @@ use instant_xml::ToXml;
 use instant_xml::FromXml;
 
 use crate::{
-    model::domain::{build::Build, metadata::Metadata, object::ObjectKind, resources::Resources},
-    threemf_namespaces::{
-        BEAM_LATTICE_NS, BOOLEAN_NS, CORE_NS, CORE_TRIANGLESET_NS, DISPLACEMENT_NS, MATERIAL_NS,
-        PROD_NS, SLICE_NS, ThreemfNamespace,
+    model::{
+        StrResource,
+        domain::{
+            any_extensions::AnyExtensions, build::Build, metadata::Metadata, resources::Resources,
+        },
     },
+    threemf_namespaces::ThreemfNamespace,
 };
+
+#[cfg(feature = "write")]
+use crate::model::domain::namespaces::declare_unknown_namespaces;
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+use crate::model::domain::xml::xml_struct;
+#[cfg(feature = "write")]
+use crate::threemf_namespaces::known_extension_prefixes;
+#[cfg(any(feature = "read", feature = "write"))]
+use crate::threemf_namespaces::{CORE_NS, XML_NS};
 
 /// Represents a 3MF model, the root element containing resources and build configuration.
 ///
 /// A model defines the 3D objects, materials, and build instructions for a 3MF package.
 /// It serves as the primary container for all 3MF data structures.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(any(feature="write", feature="read"), 
-xml(ns(CORE_NS, p = PROD_NS, t = CORE_TRIANGLESET_NS, b = BEAM_LATTICE_NS, bo = BOOLEAN_NS, s = SLICE_NS, m = MATERIAL_NS, d = DISPLACEMENT_NS), rename = "model"))]
 pub struct Model {
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     /// Measurement unit for the model.
     pub unit: Option<Unit>,
 
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
+    /// Language of the model's text content (`xml:lang`), such as `en-US`.
+    pub lang: Option<StrResource>,
+
     /// Required extension namespaces for this model.
     pub requiredextensions: ThreemfExtensions,
 
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     /// Recommended extension namespaces for this model.
     pub recommendedextensions: ThreemfExtensions,
 
@@ -44,6 +49,52 @@ pub struct Model {
 
     /// Build configuration specifying which objects to print.
     pub build: Build,
+
+    /// Foreign attributes and trailing child elements of the model (`xs:anyAttribute` /
+    /// `xs:any`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    Model {
+        tag: "model",
+        ns: CORE_NS,
+        prefixes: known_extension_prefixes(),
+        attributes: {
+            lang: Option<StrResource> => (XML_NS),
+            unit: Option<Unit>,
+            requiredextensions: ThreemfExtensions,
+            recommendedextensions: ThreemfExtensions,
+        },
+        elements: {
+            metadata: Vec<Metadata>,
+            resources: Resources,
+            build: Build,
+        },
+        any: AnyExtensions,
+        document_root: {
+            namespaces: Model::used_namespaces,
+            start_hook: declare_unknown_namespaces,
+        },
+    }
+}
+
+#[cfg(feature = "any-unbounded-read")]
+impl Model {
+    /// The namespaces of the unknown content kept read-only with the `any-unbounded-read`
+    /// feature, which writing this model drops (see
+    /// [`UnboundedContent`](crate::model::domain::any_extensions::UnboundedContent)); `""` for
+    /// content without namespace. Empty if writing keeps everything that was read.
+    pub fn unwritten_content(&self) -> crate::model::domain::skipped::SkippedContent {
+        use crate::model::domain::any::namespaces::{ForeignContent, NamespaceCollector};
+
+        let mut collector = NamespaceCollector::unwritten();
+        self.collect_namespaces(&mut collector);
+        crate::model::domain::skipped::SkippedContent::from_namespaces(collector.into_uris())
+    }
 }
 
 /// Model measurement unit, default is millimeter
@@ -222,206 +273,6 @@ impl From<String> for ThreemfExtensions {
     }
 }
 
-impl Model {
-    /// Returns the list of namespaces used by this model.
-    pub fn used_namespaces(&self) -> Vec<ThreemfNamespace> {
-        let mut used = vec![ThreemfNamespace::Core];
-        used.reserve_exact(10);
-
-        if self.uses_prod_ns() {
-            used.push(ThreemfNamespace::Prod);
-        }
-
-        if self.uses_beamlattice_ns() {
-            used.push(ThreemfNamespace::BeamLattice);
-
-            if self.uses_beamlattice_balls_ns() {
-                used.push(ThreemfNamespace::BeamLatticeBalls);
-            }
-        }
-
-        if self.uses_triangleset_ns() {
-            used.push(ThreemfNamespace::CoreTriangleSet);
-        }
-
-        if self.uses_boolean_ns() {
-            used.push(ThreemfNamespace::Boolean);
-        }
-
-        if self.uses_slice_ns() {
-            used.push(ThreemfNamespace::Slice);
-        }
-
-        if self.uses_material_ns() {
-            used.push(ThreemfNamespace::Material);
-        }
-
-        if self.uses_displacement_ns() {
-            used.push(ThreemfNamespace::Displacement);
-        }
-
-        for ns in self.used_unknown_namespaces() {
-            used.push(ns);
-        }
-
-        used
-    }
-
-    fn uses_prod_ns(&self) -> bool {
-        if self.build.uuid.is_some() {
-            return true;
-        }
-
-        for item in &self.build.item {
-            if item.path.is_some() || item.uuid.is_some() {
-                return true;
-            }
-        }
-
-        for obj in &self.resources.object {
-            if obj.uuid.is_some() {
-                return true;
-            }
-
-            if let Some(kind) = &obj.kind
-                && let ObjectKind::Components(comps) = kind
-            {
-                for comp in &comps.component {
-                    if comp.path.is_some() || comp.uuid.is_some() {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        false
-    }
-
-    fn uses_beamlattice_ns(&self) -> bool {
-        for obj in &self.resources.object {
-            if let Some(kind) = &obj.kind {
-                if let ObjectKind::Mesh(mesh) = kind
-                    && mesh.beamlattice.is_some()
-                {
-                    return true;
-                } else if let ObjectKind::DisplacementMesh(mesh) = kind
-                    && mesh.beamlattice.is_some()
-                {
-                    return true;
-                }
-            }
-        }
-
-        false
-    }
-
-    fn uses_beamlattice_balls_ns(&self) -> bool {
-        for obj in &self.resources.object {
-            if let Some(kind) = &obj.kind {
-                if let ObjectKind::Mesh(mesh) = kind
-                    && let Some(beam_lattice) = &mesh.beamlattice
-                    && (beam_lattice.balls.is_some()
-                        || beam_lattice.ballmode.is_some()
-                        || beam_lattice.ballradius.is_some())
-                {
-                    return true;
-                } else if let ObjectKind::DisplacementMesh(mesh) = kind
-                    && let Some(beam_lattice) = &mesh.beamlattice
-                    && (beam_lattice.balls.is_some()
-                        || beam_lattice.ballmode.is_some()
-                        || beam_lattice.ballradius.is_some())
-                {
-                    return true;
-                }
-            }
-        }
-
-        false
-    }
-
-    fn uses_triangleset_ns(&self) -> bool {
-        for obj in &self.resources.object {
-            if let Some(kind) = &obj.kind {
-                if let ObjectKind::Mesh(mesh) = kind
-                    && mesh.trianglesets.is_some()
-                {
-                    return true;
-                } else if let ObjectKind::DisplacementMesh(mesh) = kind
-                    && mesh.trianglesets.is_some()
-                {
-                    return true;
-                }
-            }
-        }
-
-        false
-    }
-
-    fn uses_boolean_ns(&self) -> bool {
-        for obj in &self.resources.object {
-            if let Some(kind) = &obj.kind
-                && let ObjectKind::BooleanShape(_) = kind
-            {
-                return true;
-            }
-        }
-
-        false
-    }
-
-    fn uses_slice_ns(&self) -> bool {
-        !self.resources.slicestack.is_empty()
-            || self.resources.object.iter().any(|o| {
-                o.slicestackid.is_some() || o.slicepath.is_some() || o.meshresolution.is_some()
-            })
-    }
-
-    fn uses_material_ns(&self) -> bool {
-        !self.resources.colorgroup.is_empty()
-            || !self.resources.texture2dgroup.is_empty()
-            || !self.resources.compositematerials.is_empty()
-            || !self.resources.multiproperties.is_empty()
-            || !self.resources.texture2d.is_empty()
-    }
-
-    fn uses_displacement_ns(&self) -> bool {
-        !self.resources.displacement2d.is_empty()
-            || !self.resources.normvectorgroup.is_empty()
-            || !self.resources.disp2dgroup.is_empty()
-            || self.resources.object.iter().any(|o| {
-                if let Some(kind) = &o.kind
-                    && let ObjectKind::DisplacementMesh(_) = kind
-                {
-                    true
-                } else {
-                    false
-                }
-            })
-    }
-
-    fn used_unknown_namespaces(&self) -> HashSet<ThreemfNamespace> {
-        let mut unknown_set = HashSet::new();
-
-        self.requiredextensions
-            .0
-            .iter()
-            .filter(|ns| matches!(ns, ThreemfNamespace::Unknown { prefix: _, uri: _ }))
-            .for_each(|ns| {
-                unknown_set.insert(ns.clone());
-            });
-
-        self.recommendedextensions
-            .0
-            .iter()
-            .filter(|ns| matches!(ns, ThreemfNamespace::Unknown { prefix: _, uri: _ }))
-            .for_each(|ns| {
-                unknown_set.insert(ns.clone());
-            });
-
-        unknown_set
-    }
-}
-
 #[cfg(feature = "write")]
 #[cfg(test)]
 mod write_tests {
@@ -430,65 +281,39 @@ mod write_tests {
 
     use crate::{
         model::{
-            Color, Double, OptionalResourceId, OptionalResourceIndex, PathResource,
-            ResourceIdCollection, ResourceIndexCollection, UuidResource,
+            Color, OptionalResourceId, OptionalResourceIndex, PathResource,
             domain::{
-                beamlattice::{self},
-                boolean,
                 build::{Build, Item},
-                displacement::Displacement2D,
-                material::{
-                    ColorElement, ColorGroup, Composite, CompositeMaterials, Filter, Multi,
-                    MultiProperties, Tex2Coord, Texture2D, Texture2DGroup, TextureContentType,
-                    TileStyle,
-                },
-                mesh::{Mesh, Triangles, Vertices},
+                material::{ColorElement, ColorGroup, Texture2D, TextureContentType},
                 metadata::Metadata,
                 model::ThreemfExtensions,
-                object::{Object, ObjectKind, ObjectType},
+                object::{Object, ObjectType},
                 resources::Resources,
-                slice::{self},
-                triangle_set,
             },
         },
-        threemf_namespaces::{
-            BEAM_LATTICE_NS, BEAM_LATTICE_PREFIX, BOOLEAN_NS, BOOLEAN_PREFIX, CORE_NS,
-            CORE_TRIANGLESET_NS, CORE_TRIANGLESET_PREFIX, DISPLACEMENT_NS, DISPLACEMENT_PREFIX,
-            MATERIAL_NS, MATERIAL_PREFIX, PROD_NS, PROD_PREFIX, SLICE_NS, SLICE_PREFIX,
-            ThreemfNamespace,
-        },
+        threemf_namespaces::{CORE_NS, MATERIAL_NS, MATERIAL_PREFIX},
     };
 
     use super::{Model, Unit};
 
     #[test]
     pub fn toxml_simple_model_test() {
+        // Only the namespaces the model uses are declared.
         let xml_string = format!(
-            r#"<model xmlns="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" unit="millimeter"><metadata name="Trial Metadata" /><resources><object id="346" type="model" name="test part"></object></resources><build><item objectid="346" /></build></model>"#,
+            r#"<model xmlns="{}" unit="millimeter"><metadata name="Trial Metadata" /><resources><object id="346" type="model" name="test part"></object></resources><build><item objectid="346" /></build></model>"#,
             CORE_NS,
-            BEAM_LATTICE_PREFIX,
-            BEAM_LATTICE_NS,
-            BOOLEAN_PREFIX,
-            BOOLEAN_NS,
-            DISPLACEMENT_PREFIX,
-            DISPLACEMENT_NS,
-            MATERIAL_PREFIX,
-            MATERIAL_NS,
-            PROD_PREFIX,
-            PROD_NS,
-            SLICE_PREFIX,
-            SLICE_NS,
-            CORE_TRIANGLESET_PREFIX,
-            CORE_TRIANGLESET_NS
         );
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
             metadata: vec![Metadata {
                 name: "Trial Metadata".into(),
+                namespace: None,
                 preserve: None,
                 value: None,
+                any_extensions: Default::default(),
             }],
             resources: Resources {
                 basematerials: vec![],
@@ -506,6 +331,8 @@ mod write_tests {
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
                     meshresolution: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 }],
                 colorgroup: Vec::new(),
                 texture2dgroup: Vec::new(),
@@ -515,6 +342,7 @@ mod write_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
@@ -524,12 +352,35 @@ mod write_tests {
                     partnumber: None,
                     path: None,
                     uuid: None,
+                    ..Default::default()
                 }],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
         let model_string = to_string(&model).unwrap();
 
         assert_eq!(model_string, xml_string);
+    }
+
+    #[test]
+    pub fn toxml_model_lang_test() {
+        // `xml:lang` needs no namespace declaration and is written before `unit`.
+        let xml_string = format!(
+            r#"<model xmlns="{CORE_NS}" xml:lang="en-US" unit="millimeter"><resources></resources><build></build></model>"#,
+        );
+        let model = Model {
+            unit: Some(Unit::Millimeter),
+            lang: Some("en-US".into()),
+            requiredextensions: ThreemfExtensions::default(),
+            recommendedextensions: ThreemfExtensions::default(),
+            metadata: vec![],
+            resources: Resources::default(),
+            build: Build::default(),
+            any_extensions: Default::default(),
+        };
+
+        assert_eq!(to_string(&model).unwrap(), xml_string);
     }
 
     #[derive(Debug, ToXml, PartialEq, Eq)]
@@ -556,665 +407,20 @@ mod write_tests {
     }
 
     #[test]
-    fn test_used_namespaces_simple_model() {
-        let model = Model {
-            unit: Some(Unit::Millimeter),
-            requiredextensions: ThreemfExtensions::default(),
-            recommendedextensions: ThreemfExtensions::default(),
-            metadata: vec![],
-            resources: Resources {
-                object: vec![Object {
-                    id: 1,
-                    objecttype: Some(ObjectType::Model),
-                    thumbnail: None,
-                    partnumber: None,
-                    name: None,
-                    pid: OptionalResourceId::none(),
-                    pindex: OptionalResourceIndex::none(),
-                    uuid: None,
-                    kind: Some(ObjectKind::Mesh(Mesh {
-                        vertices: Vertices { vertex: vec![] },
-                        triangles: Triangles { triangle: vec![] },
-                        trianglesets: None,
-                        beamlattice: None,
-                    })),
-                    slicestackid: OptionalResourceId::none(),
-                    slicepath: None,
-                    meshresolution: None,
-                }],
-                basematerials: vec![],
-                slicestack: vec![],
-                colorgroup: Vec::new(),
-                texture2dgroup: Vec::new(),
-                compositematerials: Vec::new(),
-                multiproperties: Vec::new(),
-                texture2d: Vec::new(),
-                displacement2d: Vec::new(),
-                normvectorgroup: Vec::new(),
-                disp2dgroup: Vec::new(),
-            },
-            build: Build {
-                uuid: None,
-                item: vec![Item {
-                    objectid: 1,
-                    transform: None,
-                    partnumber: None,
-                    path: None,
-                    uuid: None,
-                }],
-            },
-        };
-
-        let namespaces = model.used_namespaces();
-        assert_eq!(namespaces, vec![ThreemfNamespace::Core]);
-    }
-
-    #[test]
-    fn test_used_namespaces_with_prod() {
-        let model = Model {
-            unit: Some(Unit::Millimeter),
-            requiredextensions: ThreemfExtensions::default(),
-            recommendedextensions: ThreemfExtensions::default(),
-            metadata: vec![],
-            resources: Resources {
-                basematerials: vec![],
-                slicestack: vec![],
-                object: vec![Object {
-                    id: 1,
-                    objecttype: Some(ObjectType::Model),
-                    thumbnail: None,
-                    partnumber: None,
-                    name: None,
-                    pid: OptionalResourceId::none(),
-                    pindex: OptionalResourceIndex::none(),
-                    uuid: Some(UuidResource::from("test-uuid")),
-                    kind: Some(ObjectKind::Mesh(Mesh {
-                        vertices: Vertices { vertex: vec![] },
-                        triangles: Triangles { triangle: vec![] },
-                        trianglesets: None,
-                        beamlattice: None,
-                    })),
-                    slicestackid: OptionalResourceId::none(),
-                    slicepath: None,
-                    meshresolution: None,
-                }],
-                colorgroup: Vec::new(),
-                texture2dgroup: Vec::new(),
-                compositematerials: Vec::new(),
-                multiproperties: Vec::new(),
-                texture2d: Vec::new(),
-                displacement2d: Vec::new(),
-                normvectorgroup: Vec::new(),
-                disp2dgroup: Vec::new(),
-            },
-            build: Build {
-                uuid: None,
-                item: vec![Item {
-                    objectid: 1,
-                    transform: None,
-                    partnumber: None,
-                    path: None,
-                    uuid: None,
-                }],
-            },
-        };
-
-        let namespaces = model.used_namespaces();
-        assert_eq!(
-            namespaces,
-            vec![ThreemfNamespace::Core, ThreemfNamespace::Prod]
-        );
-    }
-
-    #[test]
-    fn test_used_namespaces_with_beamlattice() {
-        let model = Model {
-            unit: Some(Unit::Millimeter),
-            requiredextensions: ThreemfExtensions::default(),
-            recommendedextensions: ThreemfExtensions::default(),
-            metadata: vec![],
-            resources: Resources {
-                basematerials: vec![],
-                slicestack: vec![],
-                object: vec![Object {
-                    id: 1,
-                    objecttype: Some(ObjectType::Model),
-                    thumbnail: None,
-                    partnumber: None,
-                    name: None,
-                    pid: OptionalResourceId::none(),
-                    pindex: OptionalResourceIndex::none(),
-                    uuid: None,
-                    kind: Some(ObjectKind::Mesh(Mesh {
-                        vertices: Vertices { vertex: vec![] },
-                        triangles: Triangles { triangle: vec![] },
-                        trianglesets: None,
-                        beamlattice: Some(beamlattice::BeamLattice {
-                            minlength: 0.1,
-                            radius: 0.05,
-                            ballmode: None,
-                            ballradius: None,
-                            clippingmode: None,
-                            clippingmesh: OptionalResourceId::none(),
-                            representationmesh: OptionalResourceId::none(),
-                            pid: OptionalResourceId::none(),
-                            pindex: OptionalResourceIndex::none(),
-                            cap: None,
-                            beams: beamlattice::Beams { beam: vec![] },
-                            balls: None,
-                            beamsets: None,
-                        }),
-                    })),
-                    slicestackid: OptionalResourceId::none(),
-                    slicepath: None,
-                    meshresolution: None,
-                }],
-                colorgroup: Vec::new(),
-                texture2dgroup: Vec::new(),
-                compositematerials: Vec::new(),
-                multiproperties: Vec::new(),
-                texture2d: Vec::new(),
-                displacement2d: Vec::new(),
-                normvectorgroup: Vec::new(),
-                disp2dgroup: Vec::new(),
-            },
-            build: Build {
-                uuid: None,
-                item: vec![Item {
-                    objectid: 1,
-                    transform: None,
-                    partnumber: None,
-                    path: None,
-                    uuid: None,
-                }],
-            },
-        };
-
-        let namespaces = model.used_namespaces();
-        assert_eq!(
-            namespaces,
-            vec![ThreemfNamespace::Core, ThreemfNamespace::BeamLattice]
-        );
-    }
-
-    #[test]
-    fn test_used_namespaces_with_beamlattice_balls() {
-        let model = Model {
-            unit: Some(Unit::Millimeter),
-            requiredextensions: ThreemfExtensions::default(),
-            recommendedextensions: ThreemfExtensions::default(),
-            metadata: vec![],
-            resources: Resources {
-                basematerials: vec![],
-                slicestack: vec![],
-                object: vec![Object {
-                    id: 1,
-                    objecttype: Some(ObjectType::Model),
-                    thumbnail: None,
-                    partnumber: None,
-                    name: None,
-                    pid: OptionalResourceId::none(),
-                    pindex: OptionalResourceIndex::none(),
-                    uuid: None,
-                    kind: Some(ObjectKind::Mesh(Mesh {
-                        vertices: Vertices { vertex: vec![] },
-                        triangles: Triangles { triangle: vec![] },
-                        trianglesets: None,
-                        beamlattice: Some(beamlattice::BeamLattice {
-                            minlength: 0.1,
-                            radius: 0.05,
-                            ballmode: Some(beamlattice::BallMode::Mixed),
-                            ballradius: Some(1.0),
-                            clippingmode: None,
-                            clippingmesh: OptionalResourceId::none(),
-                            representationmesh: OptionalResourceId::none(),
-                            pid: OptionalResourceId::none(),
-                            pindex: OptionalResourceIndex::none(),
-                            cap: None,
-                            beams: beamlattice::Beams { beam: vec![] },
-                            balls: Some(beamlattice::Balls { ball: vec![] }),
-                            beamsets: None,
-                        }),
-                    })),
-                    slicestackid: OptionalResourceId::none(),
-                    slicepath: None,
-                    meshresolution: None,
-                }],
-                colorgroup: Vec::new(),
-                texture2dgroup: Vec::new(),
-                compositematerials: Vec::new(),
-                multiproperties: Vec::new(),
-                texture2d: Vec::new(),
-                displacement2d: Vec::new(),
-                normvectorgroup: Vec::new(),
-                disp2dgroup: Vec::new(),
-            },
-            build: Build {
-                uuid: None,
-                item: vec![Item {
-                    objectid: 1,
-                    transform: None,
-                    partnumber: None,
-                    path: None,
-                    uuid: None,
-                }],
-            },
-        };
-
-        let namespaces = model.used_namespaces();
-        assert_eq!(
-            namespaces,
-            vec![
-                ThreemfNamespace::Core,
-                ThreemfNamespace::BeamLattice,
-                ThreemfNamespace::BeamLatticeBalls
-            ]
-        );
-    }
-
-    #[test]
-    fn test_used_namespaces_with_trianglesets() {
-        let model = Model {
-            unit: Some(Unit::Millimeter),
-            requiredextensions: ThreemfExtensions::default(),
-            recommendedextensions: ThreemfExtensions::default(),
-            metadata: vec![],
-            resources: Resources {
-                basematerials: vec![],
-                slicestack: vec![],
-                object: vec![Object {
-                    id: 1,
-                    objecttype: Some(ObjectType::Model),
-                    thumbnail: None,
-                    partnumber: None,
-                    name: None,
-                    pid: OptionalResourceId::none(),
-                    pindex: OptionalResourceIndex::none(),
-                    uuid: None,
-                    kind: Some(ObjectKind::Mesh(Mesh {
-                        vertices: Vertices { vertex: vec![] },
-                        triangles: Triangles { triangle: vec![] },
-                        trianglesets: Some(triangle_set::TriangleSets {
-                            trianglesets: vec![],
-                        }),
-                        beamlattice: None,
-                    })),
-                    slicestackid: OptionalResourceId::none(),
-                    slicepath: None,
-                    meshresolution: None,
-                }],
-                colorgroup: Vec::new(),
-                texture2dgroup: Vec::new(),
-                compositematerials: Vec::new(),
-                multiproperties: Vec::new(),
-                texture2d: Vec::new(),
-                displacement2d: Vec::new(),
-                normvectorgroup: Vec::new(),
-                disp2dgroup: Vec::new(),
-            },
-            build: Build {
-                uuid: None,
-                item: vec![Item {
-                    objectid: 1,
-                    transform: None,
-                    partnumber: None,
-                    path: None,
-                    uuid: None,
-                }],
-            },
-        };
-
-        let namespaces = model.used_namespaces();
-        assert_eq!(
-            namespaces,
-            vec![ThreemfNamespace::Core, ThreemfNamespace::CoreTriangleSet]
-        );
-    }
-
-    #[test]
-    fn test_used_namespaces_with_boolean_object() {
-        let model = Model {
-            unit: Some(Unit::Millimeter),
-            requiredextensions: ThreemfExtensions::default(),
-            recommendedextensions: ThreemfExtensions::default(),
-            metadata: vec![],
-            resources: Resources {
-                object: vec![Object {
-                    id: 1,
-                    objecttype: Some(ObjectType::Model),
-                    thumbnail: None,
-                    partnumber: None,
-                    name: None,
-                    pid: OptionalResourceId::none(),
-                    pindex: OptionalResourceIndex::none(),
-                    uuid: None,
-                    kind: Some(ObjectKind::BooleanShape(boolean::BooleanShape {
-                        objectid: 1,
-                        operation: boolean::BooleanOperation::Intersection,
-                        transform: None,
-                        path: None,
-                        booleans: vec![],
-                    })),
-                    slicestackid: OptionalResourceId::none(),
-                    slicepath: None,
-                    meshresolution: None,
-                }],
-                basematerials: vec![],
-                slicestack: vec![],
-                colorgroup: Vec::new(),
-                texture2dgroup: Vec::new(),
-                compositematerials: Vec::new(),
-                multiproperties: Vec::new(),
-                texture2d: Vec::new(),
-                displacement2d: Vec::new(),
-                normvectorgroup: Vec::new(),
-                disp2dgroup: Vec::new(),
-            },
-            build: Build {
-                uuid: None,
-                item: vec![Item {
-                    objectid: 1,
-                    transform: None,
-                    partnumber: None,
-                    path: None,
-                    uuid: None,
-                }],
-            },
-        };
-
-        let namespaces = model.used_namespaces();
-        assert_eq!(
-            namespaces,
-            vec![ThreemfNamespace::Core, ThreemfNamespace::Boolean]
-        );
-    }
-
-    #[test]
-    fn test_used_namespaces_with_slices() {
-        let model = Model {
-            unit: Some(Unit::Millimeter),
-            requiredextensions: ThreemfExtensions::default(),
-            recommendedextensions: ThreemfExtensions::default(),
-            metadata: vec![],
-            resources: Resources {
-                object: vec![],
-                basematerials: vec![],
-                slicestack: vec![slice::SliceStack {
-                    id: 1,
-                    zbottom: Some(0.0.into()),
-                    sliceref: vec![],
-                    slice: vec![slice::Slice {
-                        ztop: 1.0.into(),
-                        vertices: Some(slice::Vertices { vertex: vec![] }),
-                        polygon: vec![slice::Polygon {
-                            startv: 0,
-                            segment: vec![slice::Segment {
-                                v2: 1,
-                                p1: OptionalResourceIndex::none(),
-                                p2: OptionalResourceIndex::none(),
-                                pid: OptionalResourceId::none(),
-                            }],
-                        }],
-                    }],
-                }],
-                colorgroup: Vec::new(),
-                texture2dgroup: Vec::new(),
-                compositematerials: Vec::new(),
-                multiproperties: Vec::new(),
-                texture2d: Vec::new(),
-                displacement2d: Vec::new(),
-                normvectorgroup: Vec::new(),
-                disp2dgroup: Vec::new(),
-            },
-            build: Build {
-                uuid: None,
-                item: vec![],
-            },
-        };
-
-        let namespaces = model.used_namespaces();
-        assert_eq!(
-            namespaces,
-            vec![ThreemfNamespace::Core, ThreemfNamespace::Slice]
-        );
-    }
-
-    #[test]
-    fn test_used_namespaces_multiple_extensions() {
-        let model = Model {
-            unit: Some(Unit::Millimeter),
-            requiredextensions: ThreemfExtensions::default(),
-            recommendedextensions: ThreemfExtensions::default(),
-            metadata: vec![],
-            resources: Resources {
-                basematerials: vec![],
-                slicestack: vec![],
-                object: vec![
-                    Object {
-                        id: 1,
-                        objecttype: Some(ObjectType::Model),
-                        thumbnail: None,
-                        partnumber: None,
-                        name: None,
-                        pid: OptionalResourceId::none(),
-                        pindex: OptionalResourceIndex::none(),
-                        uuid: Some(UuidResource::from("test-uuid")),
-                        kind: Some(ObjectKind::Mesh(Mesh {
-                            vertices: Vertices { vertex: vec![] },
-                            triangles: Triangles { triangle: vec![] },
-                            trianglesets: Some(triangle_set::TriangleSets {
-                                trianglesets: vec![],
-                            }),
-                            beamlattice: Some(beamlattice::BeamLattice {
-                                minlength: 0.1,
-                                radius: 0.05,
-                                ballmode: Some(beamlattice::BallMode::None),
-                                ballradius: None,
-                                clippingmode: None,
-                                clippingmesh: OptionalResourceId::none(),
-                                representationmesh: OptionalResourceId::none(),
-                                pid: OptionalResourceId::none(),
-                                pindex: OptionalResourceIndex::none(),
-                                cap: None,
-                                beams: beamlattice::Beams { beam: vec![] },
-                                balls: None,
-                                beamsets: None,
-                            }),
-                        })),
-                        slicestackid: OptionalResourceId::new(236),
-                        slicepath: Some(PathResource::try_from("/2D/stack_model.model").unwrap()),
-                        meshresolution: Some(slice::MeshResolution::LowRes),
-                    },
-                    Object {
-                        id: 2,
-                        objecttype: None,
-                        thumbnail: None,
-                        partnumber: None,
-                        name: None,
-                        pid: OptionalResourceId::none(),
-                        pindex: OptionalResourceIndex::none(),
-                        uuid: Some(UuidResource::from("test-uuid-boolean")),
-                        slicestackid: OptionalResourceId::none(),
-                        slicepath: None,
-                        meshresolution: None,
-                        kind: Some(ObjectKind::BooleanShape(boolean::BooleanShape {
-                            objectid: 2,
-                            operation: boolean::BooleanOperation::Difference,
-                            transform: None,
-                            path: None,
-                            booleans: vec![],
-                        })),
-                    },
-                ],
-                colorgroup: Vec::new(),
-                texture2dgroup: Vec::new(),
-                compositematerials: Vec::new(),
-                multiproperties: Vec::new(),
-                texture2d: Vec::new(),
-                displacement2d: Vec::new(),
-                normvectorgroup: Vec::new(),
-                disp2dgroup: Vec::new(),
-            },
-            build: Build {
-                uuid: None,
-                item: vec![Item {
-                    objectid: 1,
-                    transform: None,
-                    partnumber: None,
-                    path: None,
-                    uuid: None,
-                }],
-            },
-        };
-
-        let namespaces = model.used_namespaces();
-        assert_eq!(
-            namespaces,
-            [
-                ThreemfNamespace::Core,
-                ThreemfNamespace::Prod,
-                ThreemfNamespace::BeamLattice,
-                ThreemfNamespace::BeamLatticeBalls,
-                ThreemfNamespace::CoreTriangleSet,
-                ThreemfNamespace::Boolean,
-                ThreemfNamespace::Slice,
-            ]
-        );
-    }
-
-    #[test]
-    fn test_used_namespaces_with_material() {
-        let model = Model {
-            unit: Some(Unit::Millimeter),
-            requiredextensions: ThreemfExtensions::default(),
-            recommendedextensions: ThreemfExtensions::default(),
-            metadata: vec![],
-            resources: Resources {
-                basematerials: vec![],
-                slicestack: vec![],
-                object: vec![],
-                colorgroup: vec![ColorGroup {
-                    id: 1,
-                    color: vec![ColorElement {
-                        color: Color::from_hex("#FF0000").unwrap(),
-                    }],
-                }],
-                texture2dgroup: vec![Texture2DGroup {
-                    id: 2,
-                    texid: 1,
-                    tex2coord: vec![Tex2Coord {
-                        u: 0.0.into(),
-                        v: 0.0.into(),
-                    }],
-                }],
-                compositematerials: vec![CompositeMaterials {
-                    id: 3,
-                    matid: 10,
-                    matindices: ResourceIndexCollection::from(vec![0, 1]),
-                    composite: vec![Composite {
-                        values: vec![Double::new(1.0), Double::new(0.0)],
-                    }],
-                }],
-                multiproperties: vec![MultiProperties {
-                    id: 4,
-                    pids: ResourceIdCollection::from(vec![10, 20]),
-                    blendmethods: Some("mix".into()),
-                    multi: vec![Multi {
-                        pindices: ResourceIndexCollection::from(vec![0, 0]),
-                    }],
-                }],
-                texture2d: vec![Texture2D {
-                    id: 5,
-                    path: PathResource::try_from("/3D/texture.png").unwrap(),
-                    contenttype: TextureContentType::Png,
-                    tilestyleu: Some(TileStyle::Wrap),
-                    tilestylev: Some(TileStyle::Mirror),
-                    filter: Some(Filter::Linear),
-                }],
-                displacement2d: Vec::new(),
-                normvectorgroup: Vec::new(),
-                disp2dgroup: Vec::new(),
-            },
-            build: Build {
-                uuid: None,
-                item: vec![],
-            },
-        };
-
-        let namespaces = model.used_namespaces();
-        assert_eq!(
-            namespaces,
-            vec![ThreemfNamespace::Core, ThreemfNamespace::Material]
-        );
-    }
-
-    #[test]
-    fn test_used_namespaces_with_displacement() {
-        let model = Model {
-            unit: Some(Unit::Millimeter),
-            requiredextensions: ThreemfExtensions::default(),
-            recommendedextensions: ThreemfExtensions::default(),
-            metadata: vec![],
-            resources: Resources {
-                basematerials: vec![],
-                slicestack: vec![],
-                object: vec![],
-                colorgroup: vec![],
-                texture2dgroup: vec![],
-                compositematerials: vec![],
-                multiproperties: vec![],
-                texture2d: vec![],
-                displacement2d: vec![Displacement2D {
-                    id: 10,
-                    path: PathResource::try_from("/3D/Textures/disp.png").unwrap(),
-                    channel: None,
-                    tilestyleu: None,
-                    tilestylev: None,
-                    filter: None,
-                }],
-                normvectorgroup: vec![],
-                disp2dgroup: vec![],
-            },
-            build: Build {
-                uuid: None,
-                item: vec![],
-            },
-        };
-
-        let namespaces = model.used_namespaces();
-        assert_eq!(
-            namespaces,
-            vec![ThreemfNamespace::Core, ThreemfNamespace::Displacement]
-        );
-    }
-
-    #[test]
     pub fn toxml_model_with_material_resources_test() {
-        // Note: The serializer always includes all namespace declarations
-        // The actual order is: core, b, bo, d, m, p, s, t (alphabetical by prefix)
+        // Only the namespaces the model uses are declared: core and material.
         let xml_string = format!(
-            r##"<model xmlns="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{}="{}" unit="millimeter"><resources><{}:colorgroup id="1"><{}:color color="#FF0000FF" /></{}:colorgroup><{}:texture2d id="2" path="/3D/texture.png" contenttype="image/png" /></resources><build></build></model>"##,
+            r##"<model xmlns="{}" xmlns:{}="{}" unit="millimeter"><resources><{}:colorgroup id="1"><{}:color color="#FF0000FF" /></{}:colorgroup><{}:texture2d id="2" path="/3D/texture.png" contenttype="image/png" /></resources><build></build></model>"##,
             CORE_NS,
-            BEAM_LATTICE_PREFIX,
-            BEAM_LATTICE_NS,
-            BOOLEAN_PREFIX,
-            BOOLEAN_NS,
-            DISPLACEMENT_PREFIX,
-            DISPLACEMENT_NS,
             MATERIAL_PREFIX,
             MATERIAL_NS,
-            PROD_PREFIX,
-            PROD_NS,
-            SLICE_PREFIX,
-            SLICE_NS,
-            CORE_TRIANGLESET_PREFIX,
-            CORE_TRIANGLESET_NS,
             MATERIAL_PREFIX,
             MATERIAL_PREFIX,
             MATERIAL_PREFIX,
             MATERIAL_PREFIX,
         );
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
@@ -1228,6 +434,7 @@ mod write_tests {
                     color: vec![ColorElement {
                         color: Color::from_hex("#FF0000").unwrap(),
                     }],
+                    any_extensions: Default::default(),
                 }],
                 texture2dgroup: Vec::new(),
                 compositematerials: Vec::new(),
@@ -1239,15 +446,19 @@ mod write_tests {
                     tilestyleu: None,
                     tilestylev: None,
                     filter: None,
+                    any_extensions: Default::default(),
                 }],
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
                 item: vec![],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
         let model_string = to_string(&model).unwrap();
 
@@ -1290,13 +501,16 @@ mod memory_optimized_read_tests {
         assert_eq!(
             model,
             Model {
+                lang: None,
                 unit: None, //ToDo: Set the default value when unit is not supplied.
                 requiredextensions: ThreemfExtensions::default(),
                 recommendedextensions: ThreemfExtensions::default(),
                 metadata: vec![Metadata {
                     name: "Trial Metadata".into(),
+                    namespace: None,
                     preserve: None,
                     value: None,
+                    any_extensions: Default::default(),
                 }],
                 resources: Resources {
                     basematerials: vec![],
@@ -1314,6 +528,8 @@ mod memory_optimized_read_tests {
                         slicepath: None,
                         meshresolution: None,
                         kind: None,
+                        any_extensions: Default::default(),
+                        metadatagroup: Default::default(),
                     }],
                     colorgroup: Vec::new(),
                     texture2dgroup: Vec::new(),
@@ -1323,6 +539,7 @@ mod memory_optimized_read_tests {
                     displacement2d: Vec::new(),
                     normvectorgroup: Vec::new(),
                     disp2dgroup: Vec::new(),
+                    any_extensions: Default::default(),
                 },
                 build: Build {
                     uuid: None,
@@ -1332,8 +549,11 @@ mod memory_optimized_read_tests {
                         partnumber: None,
                         path: None,
                         uuid: None,
+                        ..Default::default()
                     }],
+                    any_extensions: Default::default(),
                 },
+                any_extensions: Default::default(),
             }
         );
     }
@@ -1359,12 +579,16 @@ mod memory_optimized_read_tests {
             Model {
                 // xmlns: None,
                 unit: Some(Unit::Millimeter),
+                // `xml:lang` is a field of the model, read with and without the `any` feature.
+                lang: Some("en-us".into()),
                 requiredextensions: ThreemfExtensions::default(),
                 recommendedextensions: ThreemfExtensions::default(),
                 metadata: vec![Metadata {
                     name: "Trial Metadata".into(),
+                    namespace: None,
                     preserve: None,
                     value: None,
+                    any_extensions: Default::default(),
                 }],
                 resources: Resources {
                     basematerials: vec![],
@@ -1386,11 +610,15 @@ mod memory_optimized_read_tests {
                                     PathResource::try_from("//somePath//Component").unwrap()
                                 ),
                                 uuid: Some(UuidResource::from("someComponentUUID")),
-                            }]
+                                any_extensions: Default::default(),
+                            }],
+                            any_extensions: Default::default(),
                         })),
                         slicestackid: OptionalResourceId::none(),
                         slicepath: None,
                         meshresolution: None,
+                        any_extensions: Default::default(),
+                        metadatagroup: Default::default(),
                     }],
                     colorgroup: Vec::new(),
                     texture2dgroup: Vec::new(),
@@ -1400,6 +628,7 @@ mod memory_optimized_read_tests {
                     displacement2d: Vec::new(),
                     normvectorgroup: Vec::new(),
                     disp2dgroup: Vec::new(),
+                    any_extensions: Default::default(),
                 },
                 build: Build {
                     uuid: Some(UuidResource::from("someBuildUUID")),
@@ -1409,8 +638,11 @@ mod memory_optimized_read_tests {
                         partnumber: None,
                         path: None,
                         uuid: Some(UuidResource::from("someItemUUID")),
+                        ..Default::default()
                     }],
+                    any_extensions: Default::default(),
                 },
+                any_extensions: Default::default(),
             }
         );
     }
@@ -1460,6 +692,7 @@ mod memory_optimized_read_tests {
         assert_eq!(
             model,
             Model {
+                lang: None,
                 unit: Some(Unit::Millimeter),
                 requiredextensions: ThreemfExtensions::default(),
                 recommendedextensions: ThreemfExtensions::default(),
@@ -1473,6 +706,7 @@ mod memory_optimized_read_tests {
                         color: vec![ColorElement {
                             color: Color::from_hex("#FF0000").unwrap()
                         }],
+                        any_extensions: Default::default(),
                     }],
                     texture2dgroup: Vec::new(),
                     compositematerials: Vec::new(),
@@ -1484,15 +718,19 @@ mod memory_optimized_read_tests {
                         tilestyleu: None,
                         tilestylev: None,
                         filter: None,
+                        any_extensions: Default::default(),
                     }],
                     displacement2d: Vec::new(),
                     normvectorgroup: Vec::new(),
                     disp2dgroup: Vec::new(),
+                    any_extensions: Default::default(),
                 },
                 build: Build {
                     uuid: None,
                     item: vec![],
+                    any_extensions: Default::default(),
                 },
+                any_extensions: Default::default(),
             }
         );
     }

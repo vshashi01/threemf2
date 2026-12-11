@@ -1,6 +1,9 @@
 /// Defines the type representing the 3MF Model element and elements and attributes related to it.
 pub mod model;
 
+/// The namespaces declared on the 3MF Model element and the document scopes that reuse them.
+pub(crate) mod namespaces;
+
 /// Defines the type representing the Metadata element and other elements and attributes related to it.
 pub mod metadata;
 
@@ -41,5 +44,14 @@ pub mod material;
 pub mod displacement;
 
 pub mod types;
+
+mod foreign;
+#[cfg(feature = "any")]
+pub use foreign::any;
+pub use foreign::any_extensions;
+pub use foreign::skipped;
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+pub(crate) mod xml;
 
 mod constants;

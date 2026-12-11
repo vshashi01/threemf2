@@ -47,6 +47,8 @@ fn validate_simple_slice() {
             mesh::Vertex::new(10.0, 10.0, 0.0),
             mesh::Vertex::new(0.0, 10.0, 0.0),
         ],
+        any_extensions: Default::default(),
+        vertex_any_extensions: Default::default(),
     };
 
     let triangles = Triangles {
@@ -88,6 +90,8 @@ fn validate_simple_slice() {
                 pid: OptionalResourceId::none(),
             },
         ],
+        any_extensions: Default::default(),
+        triangle_any_extensions: Default::default(),
     };
 
     // Create slice data
@@ -106,6 +110,7 @@ fn validate_simple_slice() {
                 y: 10.0.into(),
             },
         ],
+        vertex_any_extensions: Default::default(),
     };
 
     let slice = Slice {
@@ -127,7 +132,9 @@ fn validate_simple_slice() {
                     pid: OptionalResourceId::none(),
                 },
             ],
+            segment_any_extensions: Default::default(),
         }],
+        any_extensions: Default::default(),
     };
 
     let slicestack = SliceStack {
@@ -135,6 +142,7 @@ fn validate_simple_slice() {
         zbottom: Some(0.0.into()),
         slice: vec![slice],
         sliceref: vec![],
+        any_extensions: Default::default(),
     };
 
     let object = Object {
@@ -154,10 +162,14 @@ fn validate_simple_slice() {
             triangles,
             trianglesets: None,
             beamlattice: None,
+            any_extensions: Default::default(),
         })),
+        any_extensions: Default::default(),
+        metadatagroup: Default::default(),
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::new(&[ThreemfNamespace::Slice]),
         recommendedextensions: ThreemfExtensions::default(),
@@ -174,6 +186,7 @@ fn validate_simple_slice() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            any_extensions: Default::default(),
         },
         build: Build {
             uuid: None,
@@ -183,8 +196,11 @@ fn validate_simple_slice() {
                 partnumber: None,
                 uuid: None,
                 path: None,
+                ..Default::default()
             }],
+            any_extensions: Default::default(),
         },
+        any_extensions: Default::default(),
     };
 
     // Write to buffer
@@ -237,6 +253,7 @@ fn validate_slice_multiple_polygons() {
                 y: 8.0.into(),
             },
         ],
+        vertex_any_extensions: Default::default(),
     };
 
     let slice = Slice {
@@ -266,6 +283,7 @@ fn validate_slice_multiple_polygons() {
                         pid: OptionalResourceId::none(),
                     },
                 ],
+                segment_any_extensions: Default::default(),
             },
             // Inner polygon (hole)
             Polygon {
@@ -290,8 +308,10 @@ fn validate_slice_multiple_polygons() {
                         pid: OptionalResourceId::none(),
                     },
                 ],
+                segment_any_extensions: Default::default(),
             },
         ],
+        any_extensions: Default::default(),
     };
 
     let slicestack = SliceStack {
@@ -299,6 +319,7 @@ fn validate_slice_multiple_polygons() {
         zbottom: Some(0.0.into()),
         slice: vec![slice],
         sliceref: vec![],
+        any_extensions: Default::default(),
     };
 
     let object = Object {
@@ -321,6 +342,8 @@ fn validate_slice_multiple_polygons() {
                     Vertex::new(10.0, 10.0, 0.0),
                     Vertex::new(0.0, 10.0, 0.0),
                 ],
+                any_extensions: Default::default(),
+                vertex_any_extensions: Default::default(),
             },
             triangles: Triangles {
                 triangle: vec![
@@ -361,13 +384,19 @@ fn validate_slice_multiple_polygons() {
                         pid: OptionalResourceId::none(),
                     },
                 ],
+                any_extensions: Default::default(),
+                triangle_any_extensions: Default::default(),
             },
             trianglesets: None,
             beamlattice: None,
+            any_extensions: Default::default(),
         })),
+        any_extensions: Default::default(),
+        metadatagroup: Default::default(),
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::default(), // FullRes doesn't require slice extension
         recommendedextensions: ThreemfExtensions::new(&[ThreemfNamespace::Slice]),
@@ -384,6 +413,7 @@ fn validate_slice_multiple_polygons() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            any_extensions: Default::default(),
         },
         build: Build {
             uuid: None,
@@ -393,8 +423,11 @@ fn validate_slice_multiple_polygons() {
                 partnumber: None,
                 uuid: None,
                 path: None,
+                ..Default::default()
             }],
+            any_extensions: Default::default(),
         },
+        any_extensions: Default::default(),
     };
 
     // Write and validate

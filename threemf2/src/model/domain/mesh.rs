@@ -1,25 +1,26 @@
 #[cfg(feature = "write")]
 use instant_xml::ToXml;
 
-#[cfg(feature = "read")]
-use instant_xml::FromXml;
-
+use crate::model::domain::any_extensions::{
+    AnyAttributeExtensions, AnyExtensions, ItemAttributeExtensions,
+};
 use crate::model::domain::beamlattice::BeamLattice;
 #[cfg(feature = "read")]
 use crate::model::domain::constants;
 use crate::model::domain::triangle_set::TriangleSets;
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+use crate::model::domain::xml::xml_struct;
 use crate::model::{Double, OptionalResourceId, OptionalResourceIndex, ResourceIndex};
 use crate::threemf_namespaces::BEAM_LATTICE_NS;
+#[cfg(feature = "write")]
+use crate::threemf_namespaces::{BEAM_LATTICE_PREFIX, CORE_TRIANGLESET_PREFIX};
 use crate::threemf_namespaces::{CORE_NS, CORE_TRIANGLESET_NS};
 
 /// A triangle mesh
 ///
 /// It is expected that users of this library will use their own mesh type,
 /// and the simplicity of [`Mesh`] provides an easy target for conversion to and from.
-#[cfg_attr(all(feature = "read",), derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(PartialEq, Clone, Debug)]
-#[cfg_attr(any(feature = "write", feature = "read"), xml(ns(CORE_NS, t = CORE_TRIANGLESET_NS, b = BEAM_LATTICE_NS), rename = "mesh"))]
 pub struct Mesh {
     /// The vertices of the mesh
     ///
@@ -36,76 +37,68 @@ pub struct Mesh {
     /// Optional TriangleSets that allows to create identifiable group of triangles
     ///
     /// See [`TriangleSet`](crate::model::domain::triangle_set::TriangleSet) for more details
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(ns(CORE_TRIANGLESET_NS)))]
     pub trianglesets: Option<TriangleSets>,
 
     /// Optional Beam Lattice geometry that is part of this mesh
     ///
     /// See [`BeamLattice`] for more details
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(ns(BEAM_LATTICE_NS)))]
     pub beamlattice: Option<BeamLattice>,
+
+    /// Foreign attributes and trailing child elements of the mesh (`xs:anyAttribute` / `xs:any`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    Mesh {
+        tag: "mesh",
+        ns: CORE_NS,
+        prefixes: [
+            (BEAM_LATTICE_PREFIX, BEAM_LATTICE_NS),
+            (CORE_TRIANGLESET_PREFIX, CORE_TRIANGLESET_NS),
+        ],
+        attributes: {},
+        elements: {
+            vertices: Vertices,
+            triangles: Triangles,
+            trianglesets: Option<TriangleSets> => (CORE_TRIANGLESET_NS),
+            beamlattice: Option<BeamLattice> => (BEAM_LATTICE_NS),
+        },
+        any: AnyExtensions,
+    }
 }
 
 /// Collection of Vertex
 ///
 /// See [`Vertex`] for more details
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(PartialEq, Clone, Debug)]
-#[cfg_attr(feature = "write", xml(ns(CORE_NS), rename = "vertices"))]
 pub struct Vertices {
     /// Field containing the collection
     pub vertex: Vec<Vertex>,
+
+    /// Foreign attributes of the `vertices` element (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
+
+    /// Foreign attributes of the individual `vertex` entries, by index in [`Self::vertex`].
+    ///
+    /// Only populated with the `any` feature.
+    pub vertex_any_extensions: ItemAttributeExtensions,
 }
 
-#[cfg(feature = "read")]
-impl<'xml> FromXml<'xml> for Vertices {
-    fn matches(id: instant_xml::Id<'_>, _field: Option<instant_xml::Id<'_>>) -> bool {
-        id == ::instant_xml::Id {
-            ns: CORE_NS,
-            name: "vertices",
-        }
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+crate::model::domain::xml::xml_list! {
+    Vertices {
+        tag: "vertices",
+        ns: CORE_NS,
+        attributes: {},
+        items: vertex: Vertex => vertex_any_extensions,
+        capacity: constants::MAX_VERTEX_BUFFER,
+        any: AnyAttributeExtensions,
     }
-
-    fn deserialize<'cx>(
-        into: &mut Self::Accumulator,
-        field: &'static str,
-        deserializer: &mut instant_xml::Deserializer<'cx, 'xml>,
-    ) -> Result<(), instant_xml::Error> {
-        if into.is_some() {
-            return Err(instant_xml::Error::DuplicateValue(field));
-        }
-
-        let mut vertices: Vec<Vertex> = Vec::with_capacity(constants::MAX_VERTEX_BUFFER);
-
-        while let Some(node) = deserializer.next() {
-            if let Ok(n) = node
-                && let instant_xml::de::Node::Open(element) = n
-            {
-                //println!("This is element value {:?}", element);
-                let mut vertex_value: Option<Vertex> = None;
-                let mut nested = deserializer.nested(element);
-
-                if <Vertex as instant_xml::FromXml>::deserialize(
-                    &mut vertex_value,
-                    "vertex",
-                    &mut nested,
-                )
-                .is_ok()
-                    && let Some(vertex) = vertex_value
-                {
-                    vertices.push(vertex);
-                };
-            }
-        }
-
-        vertices.shrink_to_fit();
-        *into = Some(Vertices { vertex: vertices });
-
-        Ok(())
-    }
-
-    type Accumulator = Option<Self>;
-    const KIND: instant_xml::Kind = instant_xml::Kind::Scalar;
 }
 
 /// A vertex in a mesh
@@ -139,128 +132,48 @@ impl Vertex {
     }
 }
 
-#[cfg(feature = "read")]
-impl<'xml> FromXml<'xml> for Vertex {
-    #[inline]
-    fn matches(id: ::instant_xml::Id<'_>, _: Option<::instant_xml::Id<'_>>) -> bool {
-        id == ::instant_xml::Id {
-            ns: CORE_NS,
-            name: "vertex",
-        }
+#[cfg(any(feature = "read", feature = "write"))]
+crate::model::domain::xml::fast_item! {
+    Vertex {
+        tag: "vertex",
+        ns: CORE_NS,
+        attributes: {
+            x: Double = number,
+            y: Double = number,
+            z: Double = number,
+        },
     }
-    fn deserialize<'cx>(
-        into: &mut Self::Accumulator,
-        _: &'static str,
-        deserializer: &mut ::instant_xml::Deserializer<'cx, 'xml>,
-    ) -> ::std::result::Result<(), ::instant_xml::Error> {
-        use ::instant_xml::Error;
-        use ::instant_xml::de::Node;
-        let mut x: f64 = 0.0;
-        let mut y: f64 = 0.0;
-        let mut z: f64 = 0.0;
-
-        while let Some(node) = deserializer.next() {
-            let node = node?;
-            match node {
-                Node::Attribute(attr) => {
-                    let id = deserializer.attribute_id(&attr)?;
-
-                    match id.name.as_bytes().first() {
-                        Some(b'x') => {
-                            x = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default()
-                        }
-                        Some(b'y') => {
-                            y = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default()
-                        }
-                        Some(b'z') => {
-                            z = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default()
-                        }
-                        _ => {}
-                    };
-                }
-                Node::Open(data) => {
-                    let mut nested = deserializer.nested(data);
-                    nested.ignore()?;
-                }
-                Node::Text(_) => {}
-                _ => {
-                    return Err(Error::UnexpectedNode("Unexpected".to_owned()));
-                }
-            }
-        }
-
-        *into = Some(Self {
-            x: Double::new(x),
-            y: Double::new(y),
-            z: Double::new(z),
-        });
-        Ok(())
-    }
-
-    type Accumulator = Option<Self>;
-    const KIND: ::instant_xml::Kind = ::instant_xml::Kind::Element;
 }
 
 /// Collection of Triangle
 ///
 /// See [`Triangle`] for more details.
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(PartialEq, Clone, Debug)]
-#[cfg_attr(feature = "write", xml(ns(CORE_NS), rename = "triangles"))]
 pub struct Triangles {
     /// Field containing the triangles
     pub triangle: Vec<Triangle>,
+
+    /// Foreign attributes of the `triangles` element (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
+
+    /// Foreign attributes of the individual `triangle` entries, by index in [`Self::triangle`].
+    ///
+    /// Only populated with the `any` feature.
+    pub triangle_any_extensions: ItemAttributeExtensions,
 }
 
-#[cfg(feature = "read")]
-impl<'xml> FromXml<'xml> for Triangles {
-    fn matches(id: instant_xml::Id<'_>, _field: Option<instant_xml::Id<'_>>) -> bool {
-        id == ::instant_xml::Id {
-            ns: CORE_NS,
-            name: "triangles",
-        }
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+crate::model::domain::xml::xml_list! {
+    Triangles {
+        tag: "triangles",
+        ns: CORE_NS,
+        attributes: {},
+        items: triangle: Triangle => triangle_any_extensions,
+        capacity: constants::MAX_TRIANGLE_BUFFER,
+        any: AnyAttributeExtensions,
     }
-
-    fn deserialize<'cx>(
-        into: &mut Self::Accumulator,
-        field: &'static str,
-        deserializer: &mut instant_xml::Deserializer<'cx, 'xml>,
-    ) -> Result<(), instant_xml::Error> {
-        if into.is_some() {
-            return Err(instant_xml::Error::DuplicateValue(field));
-        }
-
-        let mut triangles: Vec<Triangle> = Vec::with_capacity(constants::MAX_TRIANGLE_BUFFER);
-        while let Some(node) = deserializer.next() {
-            if let Ok(n) = node
-                && let instant_xml::de::Node::Open(element) = n
-            {
-                let mut triangle_value: Option<Triangle> = None;
-                let mut nested = deserializer.nested(element);
-                if <Triangle as instant_xml::FromXml>::deserialize(
-                    &mut triangle_value,
-                    field,
-                    &mut nested,
-                )
-                .is_ok()
-                    && let Some(vertex) = triangle_value
-                {
-                    triangles.push(vertex);
-                }
-            }
-        }
-
-        triangles.shrink_to_fit();
-        *into = Some(Triangles {
-            triangle: triangles,
-        });
-
-        Ok(())
-    }
-
-    type Accumulator = Option<Self>;
-
-    const KIND: instant_xml::Kind = instant_xml::Kind::Element;
 }
 
 /// A triangle in Mesh
@@ -302,88 +215,21 @@ pub struct Triangle {
     pub pid: OptionalResourceId,
 }
 
-#[cfg(feature = "read")]
-impl<'xml> FromXml<'xml> for Triangle {
-    #[inline]
-    fn matches(id: ::instant_xml::Id<'_>, _: Option<::instant_xml::Id<'_>>) -> bool {
-        id == ::instant_xml::Id {
-            ns: CORE_NS,
-            name: "triangle",
-        }
+#[cfg(any(feature = "read", feature = "write"))]
+crate::model::domain::xml::fast_item! {
+    Triangle {
+        tag: "triangle",
+        ns: CORE_NS,
+        attributes: {
+            v1: ResourceIndex = index,
+            v2: ResourceIndex = index,
+            v3: ResourceIndex = index,
+            p1: OptionalResourceIndex = optional,
+            p2: OptionalResourceIndex = optional,
+            p3: OptionalResourceIndex = optional,
+            pid: OptionalResourceId = optional,
+        },
     }
-    fn deserialize<'cx>(
-        into: &mut Self::Accumulator,
-        _: &'static str,
-        deserializer: &mut ::instant_xml::Deserializer<'cx, 'xml>,
-    ) -> ::std::result::Result<(), ::instant_xml::Error> {
-        use ::instant_xml::Error;
-        use ::instant_xml::de::Node;
-        let mut v1: ResourceIndex = 0;
-        let mut v2: ResourceIndex = 0;
-        let mut v3: ResourceIndex = 0;
-        let mut p1: OptionalResourceIndex = OptionalResourceIndex::none();
-        let mut p2: OptionalResourceIndex = OptionalResourceIndex::none();
-        let mut p3: OptionalResourceIndex = OptionalResourceIndex::none();
-        let mut pid: OptionalResourceId = OptionalResourceId::none();
-
-        while let Some(node) = deserializer.next() {
-            let node = node?;
-            match node {
-                Node::Attribute(attr) => {
-                    let id = deserializer.attribute_id(&attr)?;
-
-                    match id.name {
-                        "v1" => v1 = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default(),
-                        "v2" => v2 = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default(),
-                        "v3" => v3 = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default(),
-                        "p1" => {
-                            if let Ok(value) = lexical_core::parse(attr.value.as_bytes()) {
-                                p1 = OptionalResourceIndex::new(value);
-                            }
-                        }
-                        "p2" => {
-                            if let Ok(value) = lexical_core::parse(attr.value.as_bytes()) {
-                                p2 = OptionalResourceIndex::new(value);
-                            }
-                        }
-                        "p3" => {
-                            if let Ok(value) = lexical_core::parse(attr.value.as_bytes()) {
-                                p3 = OptionalResourceIndex::new(value);
-                            }
-                        }
-                        "pid" => {
-                            if let Ok(value) = lexical_core::parse(attr.value.as_bytes()) {
-                                pid = OptionalResourceId::new(value);
-                            }
-                        }
-                        _ => {}
-                    };
-                }
-                Node::Open(data) => {
-                    let mut nested = deserializer.nested(data);
-                    nested.ignore()?;
-                }
-                Node::Text(_) => {}
-                _ => {
-                    return Err(Error::UnexpectedNode("Unexpected".to_owned()));
-                }
-            }
-        }
-
-        *into = Some(Self {
-            v1,
-            v2,
-            v3,
-            p1,
-            p2,
-            p3,
-            pid,
-        });
-        Ok(())
-    }
-
-    type Accumulator = Option<Self>;
-    const KIND: ::instant_xml::Kind = ::instant_xml::Kind::Element;
 }
 
 #[cfg(feature = "write")]
@@ -419,6 +265,8 @@ mod write_tests {
                 Vertex::new(100., 110.5, 0.0),
                 Vertex::new(0.156, 55.6896, -10.0),
             ],
+            any_extensions: Default::default(),
+            vertex_any_extensions: Default::default(),
         };
         let vertices_string = to_string(&vertices).unwrap();
 
@@ -469,6 +317,8 @@ mod write_tests {
                     pid: OptionalResourceId::none(),
                 },
             ],
+            any_extensions: Default::default(),
+            triangle_any_extensions: Default::default(),
         };
         let triangles_string = to_string(&triangles).unwrap();
 
@@ -493,6 +343,8 @@ mod write_tests {
                     Vertex::new(1.0, 1.0, 0.0),
                     Vertex::new(-1.0, 1.0, 0.0),
                 ],
+                any_extensions: Default::default(),
+                vertex_any_extensions: Default::default(),
             },
             triangles: Triangles {
                 triangle: vec![
@@ -515,9 +367,12 @@ mod write_tests {
                         pid: OptionalResourceId::none(),
                     },
                 ],
+                any_extensions: Default::default(),
+                triangle_any_extensions: Default::default(),
             },
             trianglesets: None,
             beamlattice: None,
+            any_extensions: Default::default(),
         };
         let mesh_string = to_string(&mesh).unwrap();
 
@@ -545,6 +400,39 @@ mod memory_optimized_read_tests {
     }
 
     #[test]
+    pub fn fromxml_vertex_ignores_foreign_attributes_test() {
+        let xml_string = format!(
+            r#"<vertex xmlns="{}" xmlns:f="urn:foreign" x="1" y="2" z="3" f:x="9" f:yaw="8" zeta="7" />"#,
+            CORE_NS
+        );
+        let vertex = from_str::<Vertex>(&xml_string).unwrap();
+
+        assert_eq!(vertex, Vertex::new(1.0, 2.0, 3.0));
+    }
+
+    #[test]
+    pub fn fromxml_triangle_ignores_foreign_attributes_test() {
+        let xml_string = format!(
+            r#"<triangle xmlns="{}" xmlns:f="urn:foreign" v1="1" v2="2" v3="3" f:v1="9" f:pid="4" />"#,
+            CORE_NS
+        );
+        let triangle = from_str::<Triangle>(&xml_string).unwrap();
+
+        assert_eq!(
+            triangle,
+            Triangle {
+                v1: 1,
+                v2: 2,
+                v3: 3,
+                p1: OptionalResourceIndex::none(),
+                p2: OptionalResourceIndex::none(),
+                p3: OptionalResourceIndex::none(),
+                pid: OptionalResourceId::none(),
+            }
+        );
+    }
+
+    #[test]
     pub fn fromxml_vertices_test() {
         let xml_string = format!(
             r#"<vertices xmlns="{}"><vertex x="100" y="110.5" z="0" /><vertex x="0.156" y="55.6896" z="-10" /></vertices>"#,
@@ -559,8 +447,25 @@ mod memory_optimized_read_tests {
                     Vertex::new(100., 110.5, 0.0,),
                     Vertex::new(0.156, 55.6896, -10.0,),
                 ],
+                any_extensions: Default::default(),
+                vertex_any_extensions: Default::default(),
             }
         )
+    }
+
+    #[test]
+    pub fn fromxml_vertices_skips_other_elements_test() {
+        let xml_string = format!(
+            r#"<vertices xmlns="{CORE_NS}" xmlns:x="urn:x"><vertex x="1" y="2" z="3" /><foo x="9"><vertex x="9" y="9" z="9" /></foo><x:vertex x="8" y="8" z="8" /><vertex x="4" y="5" z="6" /></vertices>"#
+        );
+        let vertices = from_str::<Vertices>(&xml_string).unwrap();
+
+        assert_eq!(
+            vertices.vertex,
+            vec![Vertex::new(1.0, 2.0, 3.0), Vertex::new(4.0, 5.0, 6.0)]
+        );
+        #[cfg(feature = "any")]
+        assert!(vertices.vertex_any_extensions.is_empty());
     }
 
     #[test]
@@ -579,6 +484,43 @@ mod memory_optimized_read_tests {
                 p3: OptionalResourceIndex::none(),
                 pid: OptionalResourceId::none(),
             }
+        );
+    }
+
+    /// Missing or invalid values fall back to their defaults instead of dropping the entry, so
+    /// the indices of the following entries do not shift.
+    #[test]
+    pub fn fromxml_lists_keep_entries_with_malformed_values_test() {
+        let vertices = from_str::<Vertices>(&format!(
+            r#"<vertices xmlns="{CORE_NS}"><vertex x="1" y="2" /><vertex x="abc" y="2" z="3" /><vertex x=" 1" y="2 " z="3" /><vertex x="1e3" y="-0.5" z="+2" /></vertices>"#
+        ))
+        .unwrap();
+        assert_eq!(
+            vertices.vertex,
+            vec![
+                Vertex::new(1.0, 2.0, 0.0),
+                Vertex::new(0.0, 2.0, 3.0),
+                Vertex::new(0.0, 0.0, 3.0),
+                Vertex::new(1000.0, -0.5, 2.0),
+            ]
+        );
+
+        let triangles = from_str::<Triangles>(&format!(
+            r#"<triangles xmlns="{CORE_NS}"><triangle v1="0" v2="1" /><triangle v1="-1" v2="1" v3="2" p1="x" pid="0" /></triangles>"#
+        ))
+        .unwrap();
+        let triangle = |v1, v2, v3| Triangle {
+            v1,
+            v2,
+            v3,
+            p1: OptionalResourceIndex::none(),
+            p2: OptionalResourceIndex::none(),
+            p3: OptionalResourceIndex::none(),
+            pid: OptionalResourceId::none(),
+        };
+        assert_eq!(
+            triangles.triangle,
+            vec![triangle(0, 1, 0), triangle(0, 1, 2)]
         );
     }
 
@@ -613,6 +555,8 @@ mod memory_optimized_read_tests {
                         pid: OptionalResourceId::none(),
                     },
                 ],
+                any_extensions: Default::default(),
+                triangle_any_extensions: Default::default(),
             }
         );
     }
@@ -634,7 +578,9 @@ mod memory_optimized_read_tests {
                         Vertex::new(1.0, -1.0, 0.0),
                         Vertex::new(1.0, 1.0, 0.0),
                         Vertex::new(-1.0, 1.0, 0.0),
-                    ]
+                    ],
+                    any_extensions: Default::default(),
+                    vertex_any_extensions: Default::default(),
                 },
                 triangles: Triangles {
                     triangle: vec![
@@ -656,10 +602,13 @@ mod memory_optimized_read_tests {
                             p3: OptionalResourceIndex::none(),
                             pid: OptionalResourceId::none(),
                         }
-                    ]
+                    ],
+                    any_extensions: Default::default(),
+                    triangle_any_extensions: Default::default(),
                 },
                 trianglesets: None,
                 beamlattice: None,
+                any_extensions: Default::default(),
             }
         )
     }

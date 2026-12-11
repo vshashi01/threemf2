@@ -15,6 +15,8 @@ use crate::{
 };
 
 use crate::model::domain::model::Model;
+#[cfg(feature = "package-read")]
+use crate::model::domain::skipped::{SkippedContent, record_skipped};
 
 use std::ffi::OsStr;
 use std::io::{Read, Seek};
@@ -53,13 +55,19 @@ impl XmlDeserializer {
         }
     }
 
-    pub(crate) fn deserialize_model(&self, xml_string: &str) -> Result<Model, Error> {
-        let model = match self {
+    /// Reads a model part, with the foreign content dropped while reading it.
+    pub(crate) fn deserialize_model(
+        &self,
+        xml_string: &str,
+    ) -> Result<(Model, SkippedContent), Error> {
+        let (model, skipped) = match self {
             #[cfg(feature = "package-read")]
-            XmlDeserializer::MemoryOptimized => instant_xml::from_str::<Model>(xml_string)?,
+            XmlDeserializer::MemoryOptimized => {
+                record_skipped(|| instant_xml::from_str::<Model>(xml_string))
+            }
         };
 
-        Ok(model)
+        Ok((model?, skipped))
     }
 }
 
@@ -114,6 +122,82 @@ fn determine_relationships_extension(content_types: &ContentTypes) -> StrResourc
         .find(|t| t.content_type == DefaultContentTypeEnum::Relationship)
         .map(|rels| rels.extension.clone())
         .unwrap_or_else(|| "rels".into())
+}
+
+/// The archive paths of the files that are not package parts: neither `[Content_Types].xml`, a
+/// relationships file nor the target of a relationship in any relationships file. Folders and
+/// names that are not safe relative paths are skipped.
+///
+/// `relationships` holds the relationships already read; the other relationships files of the
+/// archive are read here for their targets.
+#[cfg(all(feature = "package-any", feature = "package-read"))]
+pub(crate) fn unrelated_part_paths<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    rels_ext: &str,
+    root_rels_filename: &PathResource,
+    relationships: &std::collections::HashMap<PathResource, Relationships>,
+    deserializer: &XmlDeserializer,
+) -> Result<Vec<PathResource>, Error> {
+    use std::collections::HashSet;
+
+    fn add_targets(related: &mut HashSet<String>, rels: &Relationships) {
+        for rel in &rels.relationships {
+            related.insert(rel.target.as_str_without_leading_slash().to_owned());
+        }
+    }
+
+    let mut related = HashSet::new();
+    related.insert("[Content_Types].xml".to_owned());
+    related.insert(root_rels_filename.as_str_without_leading_slash().to_owned());
+    if let Some(rels) = relationships.get(root_rels_filename) {
+        add_targets(&mut related, rels);
+    }
+    for rels_path in discover_relationship_files(zip, rels_ext, root_rels_filename.as_str())? {
+        related.insert(rels_path.as_str_without_leading_slash().to_owned());
+        match relationships.get(&rels_path) {
+            Some(rels) => add_targets(&mut related, rels),
+            None => add_targets(
+                &mut related,
+                &relationships_from_zip_by_name(zip, &rels_path, deserializer)?,
+            ),
+        }
+    }
+
+    let mut unrelated = Vec::new();
+    for i in 0..zip.len() {
+        let file = zip.by_index(i)?;
+        if !file.is_file() {
+            continue;
+        }
+        let Some(path) = file.enclosed_name() else {
+            continue;
+        };
+        let name = path
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        if related.contains(&name) {
+            continue;
+        }
+        if let Ok(path) = PathResource::new(&format_compact!("/{name}"), true) {
+            unrelated.push(path);
+        }
+    }
+    unrelated.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    Ok(unrelated)
+}
+
+/// Reads the whole file at `path` of the archive.
+#[cfg(all(feature = "package-any", feature = "package-read"))]
+pub(crate) fn read_bytes<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    path: &PathResource,
+) -> Result<Vec<u8>, Error> {
+    let mut file = zip.by_name(path.as_str_without_leading_slash())?;
+    let mut bytes = Vec::with_capacity(file.size() as usize);
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Find all relationship files in the archive (excluding the root relationships file)

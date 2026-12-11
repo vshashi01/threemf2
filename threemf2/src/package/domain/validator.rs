@@ -281,6 +281,7 @@ mod validator_tests {
     #[test]
     fn validate_model_basic() {
         let model = Model {
+            lang: None,
             unit: Some(Unit::Millimeter),
             requiredextensions: Default::default(),
             recommendedextensions: Default::default(),
@@ -302,14 +303,23 @@ mod validator_tests {
                                 Vertex::new(1.0, 0.0, 0.0),
                                 Vertex::new(0.0, 1.0, 0.0),
                             ],
+                            any_extensions: Default::default(),
+                            vertex_any_extensions: Default::default(),
                         },
-                        triangles: Triangles { triangle: vec![] },
+                        triangles: Triangles {
+                            triangle: vec![],
+                            any_extensions: Default::default(),
+                            triangle_any_extensions: Default::default(),
+                        },
                         trianglesets: None,
                         beamlattice: None,
+                        any_extensions: Default::default(),
                     })),
                     slicestackid: Default::default(),
                     slicepath: None,
                     meshresolution: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 }],
                 basematerials: vec![],
                 slicestack: vec![],
@@ -321,6 +331,7 @@ mod validator_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
@@ -330,8 +341,11 @@ mod validator_tests {
                     partnumber: None,
                     path: None,
                     uuid: None,
+                    ..Default::default()
                 }],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
 
         let validator = Validator::new();

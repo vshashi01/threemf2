@@ -102,11 +102,11 @@ impl FromStr for StrResource {
 impl ToXml for StrResource {
     fn serialize<W: std::fmt::Write + ?Sized>(
         &self,
-        _field: Option<Id<'_>>,
+        field: Option<Id<'_>>,
         serializer: &mut Serializer<W>,
     ) -> Result<(), instant_xml::Error> {
-        serializer.write_str(self.0.as_str())?;
-        Ok(())
+        // `str` escapes the XML special characters.
+        self.0.as_str().serialize(field, serializer)
     }
 
     fn present(&self) -> bool {
@@ -230,11 +230,11 @@ impl From<PathResource> for String {
 impl ToXml for PathResource {
     fn serialize<W: std::fmt::Write + ?Sized>(
         &self,
-        _field: Option<Id<'_>>,
+        field: Option<Id<'_>>,
         serializer: &mut Serializer<W>,
     ) -> Result<(), instant_xml::Error> {
-        serializer.write_str(&self.0)?;
-        Ok(())
+        // `str` escapes the XML special characters; package paths may contain `&`.
+        (*self.0).serialize(field, serializer)
     }
 }
 
@@ -406,11 +406,12 @@ impl From<&str> for UuidResource {
 impl ToXml for UuidResource {
     fn serialize<W: std::fmt::Write + ?Sized>(
         &self,
-        _field: Option<Id<'_>>,
+        field: Option<Id<'_>>,
         serializer: &mut Serializer<W>,
     ) -> Result<(), instant_xml::Error> {
         if let Some(value) = self.to_string() {
-            serializer.write_str(&value)?;
+            // A value that is not a UUID is free text, so escape it.
+            value.as_str().serialize(field, serializer)?;
         }
         Ok(())
     }

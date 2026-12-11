@@ -13,8 +13,17 @@ use crate::{
         OptionalResourceId, OptionalResourceIndex, PathResource, ResourceId, StrResource,
         UuidResource,
     },
-    threemf_namespaces::{BOOLEAN_NS, CORE_NS, PROD_NS, SLICE_NS},
+    threemf_namespaces::{CORE_NS, PROD_NS, SLICE_NS},
 };
+
+#[cfg(feature = "any")]
+use crate::model::domain::any::AnyElement;
+use crate::model::domain::any_extensions::AnyExtensions;
+use crate::model::domain::metadata::MetadataGroup;
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+use crate::model::domain::xml::xml_struct;
+#[cfg(feature = "write")]
+use crate::threemf_namespaces::{BOOLEAN_NS, BOOLEAN_PREFIX, PROD_PREFIX, SLICE_PREFIX};
 
 /// Represents a 3D object in a 3MF model, either a mesh, component assembly, or boolean shape.
 ///
@@ -24,80 +33,108 @@ use crate::{
 /// - Boolean operations defining a shape ([`ObjectKind::BooleanShape`])
 ///
 /// These three options are mutually exclusive - an object can only have one of them set.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(PartialEq, Debug, Clone)]
-#[cfg_attr(any(feature="write", feature="read"), xml(ns(CORE_NS, p=PROD_NS, bo=BOOLEAN_NS, s=SLICE_NS), rename="object", force_prefix))]
 pub struct Object {
     /// A unique identifier for this object
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub id: ResourceId,
 
     /// Optionally defines the intend of this object. If not defined, the
     /// consumer of the file is safe to assume the object is meant to be a [`ObjectType::Model`]
     ///
     /// See [`ObjectType`] for more details.
-    #[cfg_attr(
-        any(feature = "write", feature = "read"),
-        xml(attribute, rename = "type")
-    )]
     pub objecttype: Option<ObjectType>,
 
     /// Optional path to the thumbnail in the 3MF Package for this object.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub thumbnail: Option<PathResource>,
 
     /// Optional string defining the part number for this object.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub partnumber: Option<StrResource>,
 
     /// Optional string defining the name for this object.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub name: Option<StrResource>,
 
     /// Reference to the property group element with the
     /// matching id attribute value (e.g. Basematerials).
     /// It is REQUIRED if pindex is specified.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub pid: OptionalResourceId,
 
     /// References a zero-based index into the properties
     /// group specified by pid. This property is used to build the object.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub pindex: OptionalResourceIndex,
 
     /// Optional UUID as a string.
     ///
     /// The UUID is required when using the Production extension.
-    #[cfg_attr(
-        any(feature = "write", feature = "read"),
-        xml(attribute, ns(PROD_NS), rename = "UUID")
-    )]
     pub uuid: Option<UuidResource>,
 
     /// Identifies the SliceStack that contains the slice data for this object.
     /// If used alone, the slice data exists in the same file as the object.
     /// If used with slicepath, the slice data is in the specified file.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute, ns(SLICE_NS)))]
     pub slicestackid: OptionalResourceId,
 
     /// Absolute path to a non-root model file containing slice data.
     /// Used in combination with slicestackid when slices are in separate files.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute, ns(SLICE_NS)))]
     pub slicepath: Option<PathResource>,
 
     /// Indicates the intended resolution of mesh models when slice data is present.
     /// "fullres" means the mesh can regenerate the slices; "lowres" means it cannot.
     /// Packages with "lowres" MUST list the slice extension in requiredextensions.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute, ns(SLICE_NS)))]
     pub meshresolution: Option<MeshResolution>,
 
-    /// The actual geometry that is contained in this [`Object`].
-    /// This deviates from the standard 3MF Data Model intentionally for
-    /// Rust library ergonomics..
-    /// This is optional only for developemnt. In Practice an empty
-    /// object is not a valid 3MF Model. This may be changed in the future.
+    /// Metadata attached to this object (`<metadatagroup>`).
+    pub metadatagroup: Option<MetadataGroup>,
+
+    /// The shape of this [`Object`]: a mesh, components, a boolean shape, a displacement mesh,
+    /// or, with the `any` feature, a foreign element (`ObjectKind::Any`).
+    ///
+    /// This deviates from the standard 3MF data model intentionally for Rust library
+    /// ergonomics.
+    ///
+    /// `None` when the object has no shape this library keeps. This is expected when the shape
+    /// is a foreign element (from an extension this library does not model) and the library is
+    /// built without the `any` feature: the element is skipped when reading, so the object is
+    /// read without a shape and is written back without one. Enable the `any` feature to keep
+    /// such shapes. An object written without a shape is not a valid 3MF object.
     pub kind: Option<ObjectKind>,
+
+    /// Foreign attributes and trailing child elements of the object (`xs:anyAttribute` /
+    /// `xs:any`). A foreign element used as the object shape is stored in
+    /// [`Object::kind`] as `ObjectKind::Any` instead.
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    Object {
+        tag: "object",
+        ns: CORE_NS,
+        prefixes: [
+            (BOOLEAN_PREFIX, BOOLEAN_NS),
+            (PROD_PREFIX, PROD_NS),
+            (SLICE_PREFIX, SLICE_NS),
+        ],
+        attributes: {
+            id: ResourceId,
+            objecttype: Option<ObjectType> => "type",
+            thumbnail: Option<PathResource>,
+            partnumber: Option<StrResource>,
+            name: Option<StrResource>,
+            pid: OptionalResourceId,
+            pindex: OptionalResourceIndex,
+            uuid: Option<UuidResource> => (PROD_NS, "UUID"),
+            slicestackid: OptionalResourceId => (SLICE_NS),
+            slicepath: Option<PathResource> => (SLICE_NS),
+            meshresolution: Option<MeshResolution> => (SLICE_NS),
+        },
+        elements: {
+            metadatagroup: Option<MetadataGroup>,
+            kind: Option<ObjectKind>,
+        },
+        any: AnyExtensions,
+        shape: kind => ObjectKind::Any,
+    }
 }
 
 impl Object {
@@ -206,6 +243,30 @@ pub enum ObjectKind {
     BooleanShape(BooleanShape),
     /// Object contains displacement mesh geometry.
     DisplacementMesh(DisplacementMesh),
+    /// Object shape defined by a foreign (non 3MF core) element, for example from an extension
+    /// this library does not model. Only produced with the `any` feature.
+    #[cfg(feature = "any")]
+    Any(AnyElement),
+}
+
+#[cfg(feature = "any")]
+impl crate::model::domain::any::namespaces::ForeignContent for ObjectKind {
+    fn collect_namespaces<'a>(
+        &'a self,
+        collector: &mut crate::model::domain::any::namespaces::NamespaceCollector<'a>,
+    ) {
+        use crate::model::domain::any::namespaces::ForeignContent;
+
+        match self {
+            Self::Mesh(mesh) => ForeignContent::collect_namespaces(mesh, collector),
+            Self::Components(components) => {
+                ForeignContent::collect_namespaces(components, collector)
+            }
+            Self::BooleanShape(shape) => ForeignContent::collect_namespaces(shape, collector),
+            Self::DisplacementMesh(mesh) => ForeignContent::collect_namespaces(mesh, collector),
+            Self::Any(element) => collector.element(element),
+        }
+    }
 }
 
 #[cfg(feature = "write")]
@@ -253,6 +314,8 @@ mod write_tests {
             slicepath: None,
             meshresolution: None,
             kind: None,
+            any_extensions: Default::default(),
+            metadatagroup: Default::default(),
         };
         let object_string = to_string(&object).unwrap();
 
@@ -285,6 +348,8 @@ mod write_tests {
             slicepath: None,
             meshresolution: None,
             kind: None,
+            any_extensions: Default::default(),
+            metadatagroup: Default::default(),
         };
         let object_string = to_string(&object).unwrap();
 
@@ -310,6 +375,8 @@ mod write_tests {
             slicepath: None,
             meshresolution: None,
             kind: None,
+            any_extensions: Default::default(),
+            metadatagroup: Default::default(),
         };
         let object_string = to_string(&object).unwrap();
         println!("{}", object_string);
@@ -335,11 +402,22 @@ mod write_tests {
             slicepath: None,
             meshresolution: None,
             kind: Some(ObjectKind::Mesh(Mesh {
-                vertices: Vertices { vertex: vec![] },
-                triangles: Triangles { triangle: vec![] },
+                vertices: Vertices {
+                    vertex: vec![],
+                    any_extensions: Default::default(),
+                    vertex_any_extensions: Default::default(),
+                },
+                triangles: Triangles {
+                    triangle: vec![],
+                    any_extensions: Default::default(),
+                    triangle_any_extensions: Default::default(),
+                },
                 trianglesets: None,
                 beamlattice: None,
+                any_extensions: Default::default(),
             })),
+            any_extensions: Default::default(),
+            metadatagroup: Default::default(),
         };
         let object_string = to_string(&object).unwrap();
 
@@ -379,8 +457,12 @@ mod write_tests {
                     transform: None,
                     path: None,
                     uuid: None,
+                    any_extensions: Default::default(),
                 }],
+                any_extensions: Default::default(),
             })),
+            any_extensions: Default::default(),
+            metadatagroup: Default::default(),
         };
         let object_string = to_string(&object).unwrap();
 
@@ -463,6 +545,8 @@ mod memory_optimized_read_tests {
                 slicepath: None,
                 meshresolution: None,
                 kind: None,
+                any_extensions: Default::default(),
+                metadatagroup: Default::default(),
             }
         );
     }
@@ -491,6 +575,8 @@ mod memory_optimized_read_tests {
                 slicepath: None,
                 meshresolution: None,
                 kind: None,
+                any_extensions: Default::default(),
+                metadatagroup: Default::default(),
             }
         );
     }
@@ -518,6 +604,8 @@ mod memory_optimized_read_tests {
                 slicepath: None,
                 meshresolution: None,
                 kind: None,
+                any_extensions: Default::default(),
+                metadatagroup: Default::default(),
             }
         );
     }
@@ -545,6 +633,8 @@ mod memory_optimized_read_tests {
                 slicepath: None,
                 meshresolution: None,
                 kind: None,
+                any_extensions: Default::default(),
+                metadatagroup: Default::default(),
             }
         );
     }
@@ -580,11 +670,22 @@ mod memory_optimized_read_tests {
                 slicepath: None,
                 meshresolution: Some(slice::MeshResolution::LowRes),
                 kind: Some(ObjectKind::Mesh(Mesh {
-                    vertices: Vertices { vertex: vec![] },
-                    triangles: Triangles { triangle: vec![] },
+                    vertices: Vertices {
+                        vertex: vec![],
+                        any_extensions: Default::default(),
+                        vertex_any_extensions: Default::default(),
+                    },
+                    triangles: Triangles {
+                        triangle: vec![],
+                        any_extensions: Default::default(),
+                        triangle_any_extensions: Default::default(),
+                    },
                     trianglesets: None,
-                    beamlattice: None
-                }))
+                    beamlattice: None,
+                    any_extensions: Default::default(),
+                })),
+                any_extensions: Default::default(),
+                metadatagroup: Default::default(),
             }
         );
     }
@@ -617,8 +718,12 @@ mod memory_optimized_read_tests {
                         transform: None,
                         path: None,
                         uuid: None,
-                    }]
-                }))
+                        any_extensions: Default::default(),
+                    }],
+                    any_extensions: Default::default(),
+                })),
+                any_extensions: Default::default(),
+                metadatagroup: Default::default(),
             }
         );
     }
@@ -671,5 +776,143 @@ mod from_string_tests {
         );
         assert_eq!(ObjectType::from("other".to_string()), ObjectType::Other);
         assert_eq!(ObjectType::from("unknown".to_string()), ObjectType::Model);
+    }
+}
+
+#[cfg(all(feature = "read", feature = "write", feature = "any"))]
+#[cfg(test)]
+mod any_shape_tests {
+    use instant_xml::{from_str, to_string};
+    use pretty_assertions::assert_eq;
+
+    use crate::{
+        model::domain::any::AnyElement,
+        model::{OptionalResourceId, OptionalResourceIndex},
+        threemf_namespaces::{BOOLEAN_NS, CORE_NS, PROD_NS, SLICE_NS},
+    };
+
+    use super::{Object, ObjectKind};
+
+    const ACME_NS: &str = "urn:acme";
+
+    fn object(kind: Option<ObjectKind>) -> Object {
+        Object {
+            id: 1,
+            objecttype: None,
+            thumbnail: None,
+            partnumber: None,
+            name: None,
+            pid: OptionalResourceId::none(),
+            pindex: OptionalResourceIndex::none(),
+            uuid: None,
+            slicestackid: OptionalResourceId::none(),
+            slicepath: None,
+            meshresolution: None,
+            kind,
+            any_extensions: Default::default(),
+            metadatagroup: None,
+        }
+    }
+
+    fn shape() -> AnyElement {
+        AnyElement::new(ACME_NS, "shape")
+            .unwrap()
+            .with_prefix_hint("acme")
+            .with_attribute("", "kind", "sphere")
+            .unwrap()
+    }
+
+    #[test]
+    fn fromxml_foreign_shape_becomes_kind_test() {
+        let xml = format!(
+            r#"<object xmlns="{CORE_NS}" xmlns:acme="{ACME_NS}" id="1"><acme:shape kind="sphere"/></object>"#
+        );
+        let object = from_str::<Object>(&xml).unwrap();
+
+        match &object.kind {
+            Some(ObjectKind::Any(shape)) => {
+                assert!(shape.is(ACME_NS, "shape"));
+                assert_eq!(shape.attribute("", "kind"), Some("sphere"));
+            }
+            other => panic!("expected a foreign shape, got {other:?}"),
+        }
+        assert!(object.any_extensions.is_empty());
+    }
+
+    #[test]
+    fn fromxml_only_first_foreign_element_is_shape_test() {
+        let xml = format!(
+            r#"<object xmlns="{CORE_NS}" xmlns:acme="{ACME_NS}" id="1"><acme:shape kind="sphere"/><acme:extra/></object>"#
+        );
+        let object = from_str::<Object>(&xml).unwrap();
+
+        assert!(matches!(&object.kind, Some(ObjectKind::Any(shape)) if shape.is(ACME_NS, "shape")));
+        let elements = object.any_extensions.elements();
+        assert_eq!(elements.len(), 1);
+        assert!(elements[0].is(ACME_NS, "extra"));
+    }
+
+    #[test]
+    fn fromxml_foreign_element_after_mesh_is_not_shape_test() {
+        let xml = format!(
+            r#"<object xmlns="{CORE_NS}" xmlns:acme="{ACME_NS}" id="1"><mesh><vertices></vertices><triangles></triangles></mesh><acme:extra/></object>"#
+        );
+        let object = from_str::<Object>(&xml).unwrap();
+
+        assert!(matches!(object.kind, Some(ObjectKind::Mesh(_))));
+        let elements = object.any_extensions.elements();
+        assert_eq!(elements.len(), 1);
+        assert!(elements[0].is(ACME_NS, "extra"));
+    }
+
+    #[test]
+    fn fromxml_foreign_element_before_mesh_is_kept_test() {
+        let xml = format!(
+            r#"<object xmlns="{CORE_NS}" xmlns:acme="{ACME_NS}" id="1"><acme:extra/><mesh><vertices></vertices><triangles></triangles></mesh></object>"#
+        );
+        let object = from_str::<Object>(&xml).unwrap();
+
+        assert!(matches!(object.kind, Some(ObjectKind::Mesh(_))));
+        let elements = object.any_extensions.elements();
+        assert_eq!(elements.len(), 1);
+        assert!(elements[0].is(ACME_NS, "extra"));
+
+        // Written back after the mesh, and read back the same.
+        let written = to_string(&object).unwrap();
+        assert_eq!(from_str::<Object>(&written).unwrap(), object);
+    }
+
+    #[test]
+    fn toxml_foreign_shape_test() {
+        let object = object(Some(ObjectKind::Any(shape())));
+        let xml = to_string(&object).unwrap();
+
+        assert_eq!(
+            xml,
+            format!(
+                r#"<object xmlns="{CORE_NS}" xmlns:bo="{BOOLEAN_NS}" xmlns:p="{PROD_NS}" xmlns:s="{SLICE_NS}" id="1"><acme:shape xmlns:acme="{ACME_NS}" kind="sphere" /></object>"#
+            )
+        );
+        assert_eq!(from_str::<Object>(&xml).unwrap(), object);
+    }
+}
+
+#[cfg(all(feature = "read", not(feature = "any")))]
+#[cfg(test)]
+mod without_any_tests {
+    use instant_xml::from_str;
+
+    use crate::threemf_namespaces::CORE_NS;
+
+    use super::Object;
+
+    #[test]
+    fn fromxml_foreign_shape_is_ignored_test() {
+        let xml = format!(
+            r#"<object xmlns="{CORE_NS}" xmlns:acme="urn:acme" id="1"><acme:shape kind="sphere"/></object>"#
+        );
+        let object = from_str::<Object>(&xml).unwrap();
+
+        assert!(object.kind.is_none());
     }
 }

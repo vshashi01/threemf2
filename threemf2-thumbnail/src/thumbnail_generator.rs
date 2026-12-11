@@ -707,6 +707,7 @@ mod tests {
     #[test]
     fn test_empty_model_error() {
         let model = Model {
+            lang: None,
             unit: None,
             metadata: vec![],
             resources: Resources {
@@ -721,13 +722,16 @@ mod tests {
                 disp2dgroup: vec![],
                 normvectorgroup: vec![],
                 displacement2d: vec![],
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
                 item: vec![],
+                any_extensions: Default::default(),
             },
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
+            any_extensions: Default::default(),
         };
 
         let generator = ThumbnailGenerator::default();

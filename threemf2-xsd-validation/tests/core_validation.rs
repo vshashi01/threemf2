@@ -33,6 +33,8 @@ fn validate_simple_mesh_against_core_xsd() {
             Vertex::new(0.0, 1.0, 1.0),
             Vertex::new(1.0, 0.0, 0.0),
         ],
+        any_extensions: Default::default(),
+        vertex_any_extensions: Default::default(),
     };
 
     let triangles = Triangles {
@@ -74,6 +76,8 @@ fn validate_simple_mesh_against_core_xsd() {
                 pid: OptionalResourceId::none(),
             },
         ],
+        any_extensions: Default::default(),
+        triangle_any_extensions: Default::default(),
     };
 
     let mesh = Mesh {
@@ -81,9 +85,11 @@ fn validate_simple_mesh_against_core_xsd() {
         vertices,
         trianglesets: None,
         beamlattice: None,
+        any_extensions: Default::default(),
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::default(),
         recommendedextensions: ThreemfExtensions::default(),
@@ -102,6 +108,8 @@ fn validate_simple_mesh_against_core_xsd() {
                 meshresolution: None,
                 slicestackid: OptionalResourceId::none(),
                 slicepath: None,
+                any_extensions: Default::default(),
+                metadatagroup: Default::default(),
             }],
             basematerials: vec![],
             slicestack: vec![],
@@ -113,6 +121,7 @@ fn validate_simple_mesh_against_core_xsd() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            any_extensions: Default::default(),
         },
         build: Build {
             uuid: None,
@@ -122,8 +131,11 @@ fn validate_simple_mesh_against_core_xsd() {
                 partnumber: None,
                 path: None,
                 uuid: None,
+                ..Default::default()
             }],
+            any_extensions: Default::default(),
         },
+        any_extensions: Default::default(),
     };
 
     let mut builder = ThreemfPackageBuilder::new();
@@ -154,6 +166,8 @@ fn validate_model_with_metadata_against_core_xsd() {
             Vertex::new(0.5, 1.0, 0.0),
             Vertex::new(0.5, 0.5, 1.0),
         ],
+        any_extensions: Default::default(),
+        vertex_any_extensions: Default::default(),
     };
 
     let triangles = Triangles {
@@ -195,6 +209,8 @@ fn validate_model_with_metadata_against_core_xsd() {
                 pid: OptionalResourceId::none(),
             },
         ],
+        any_extensions: Default::default(),
+        triangle_any_extensions: Default::default(),
     };
 
     let mesh = Mesh {
@@ -202,9 +218,11 @@ fn validate_model_with_metadata_against_core_xsd() {
         vertices,
         trianglesets: None,
         beamlattice: None,
+        any_extensions: Default::default(),
     };
 
     let model = Model {
+        lang: None,
         unit: Some(Unit::Millimeter),
         requiredextensions: ThreemfExtensions::default(),
         recommendedextensions: ThreemfExtensions::default(),
@@ -212,12 +230,16 @@ fn validate_model_with_metadata_against_core_xsd() {
             Metadata {
                 name: "Title".into(),
                 value: Some("Test Model".into()),
+                namespace: None,
                 preserve: Some(Preserve(false)),
+                any_extensions: Default::default(),
             },
             Metadata {
                 name: "Description".into(),
                 value: Some("A test model for XSD validation".into()),
+                namespace: None,
                 preserve: Some(Preserve(false)),
+                any_extensions: Default::default(),
             },
         ],
         resources: Resources {
@@ -234,6 +256,8 @@ fn validate_model_with_metadata_against_core_xsd() {
                 meshresolution: None,
                 slicestackid: OptionalResourceId::none(),
                 slicepath: None,
+                any_extensions: Default::default(),
+                metadatagroup: Default::default(),
             }],
             basematerials: vec![],
             slicestack: vec![],
@@ -245,6 +269,7 @@ fn validate_model_with_metadata_against_core_xsd() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            any_extensions: Default::default(),
         },
         build: Build {
             uuid: None,
@@ -254,8 +279,11 @@ fn validate_model_with_metadata_against_core_xsd() {
                 partnumber: None,
                 path: None,
                 uuid: None,
+                ..Default::default()
             }],
+            any_extensions: Default::default(),
         },
+        any_extensions: Default::default(),
     };
 
     let mut builder = ThreemfPackageBuilder::new();
@@ -294,6 +322,8 @@ fn validate_model_with_different_units() {
                 Vertex::new(0.5, 1.0, 0.0),
                 Vertex::new(0.5, 0.5, 1.0),
             ],
+            any_extensions: Default::default(),
+            vertex_any_extensions: Default::default(),
         };
 
         let triangles = Triangles {
@@ -335,6 +365,8 @@ fn validate_model_with_different_units() {
                     pid: OptionalResourceId::none(),
                 },
             ],
+            any_extensions: Default::default(),
+            triangle_any_extensions: Default::default(),
         };
 
         let mesh = Mesh {
@@ -342,9 +374,11 @@ fn validate_model_with_different_units() {
             vertices,
             trianglesets: None,
             beamlattice: None,
+            any_extensions: Default::default(),
         };
 
         let model = Model {
+            lang: None,
             unit: Some(unit.clone()),
             requiredextensions: ThreemfExtensions::default(),
             recommendedextensions: ThreemfExtensions::default(),
@@ -363,6 +397,8 @@ fn validate_model_with_different_units() {
                     meshresolution: None,
                     slicestackid: OptionalResourceId::none(),
                     slicepath: None,
+                    any_extensions: Default::default(),
+                    metadatagroup: Default::default(),
                 }],
                 basematerials: vec![],
                 slicestack: vec![],
@@ -374,6 +410,7 @@ fn validate_model_with_different_units() {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
@@ -383,8 +420,11 @@ fn validate_model_with_different_units() {
                     partnumber: None,
                     path: None,
                     uuid: None,
+                    ..Default::default()
                 }],
+                any_extensions: Default::default(),
             },
+            any_extensions: Default::default(),
         };
 
         let mut builder = ThreemfPackageBuilder::new();

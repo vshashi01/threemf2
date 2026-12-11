@@ -1,5 +1,3 @@
-#[cfg(feature = "package-write")]
-use compact_str::CompactString;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -7,19 +5,20 @@ use zip::write::SimpleFileOptions;
 use instant_xml::ToXml;
 
 use crate::{
-    model::{PathResource, domain::model::Model},
+    model::{
+        PathResource,
+        domain::{model::Model, skipped::SkippedContent},
+    },
     package::Error,
     package::domain::{
         content_types::{ContentTypes, DefaultContentTypeEnum},
         relationship::{RelationshipType, Relationships},
         thumbnail_handle::ThumbnailHandle,
-        utils,
     },
-    threemf_namespaces::ThreemfNamespace,
 };
 
 #[cfg(feature = "package-read")]
-use crate::package::domain::zip_utils::XmlDeserializer;
+use crate::{package::domain::zip_utils::XmlDeserializer, threemf_namespaces::ThreemfNamespace};
 
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, Write};
@@ -44,8 +43,23 @@ pub struct ThreemfPackage {
     pub thumbnails: HashMap<PathResource, ThumbnailHandle>,
 
     /// Bytes of additional data found through Unknown relationship
-    /// The key is the path of the thumbnail in the archive package.
+    /// The key is the path of the part in the archive package.
+    ///
+    /// Only files that a relationship points to are listed here. The other files of the archive,
+    /// such as the `Metadata/Slic3r_PE.config` that PrusaSlicer writes without a relationship, are
+    /// in `unknown_unrelated_parts` with the `package-any` feature.
     pub unknown_parts: HashMap<PathResource, Vec<u8>>,
+
+    /// Bytes of the files in the archive that are not package parts: neither
+    /// `[Content_Types].xml`, a relationships file nor the target of a relationship, such as the
+    /// `Metadata/Slic3r_PE.config` that PrusaSlicer writes without a relationship.
+    /// The key is the path of the file in the archive.
+    ///
+    /// The files are kept as they are, with whatever content type `[Content_Types].xml` gives
+    /// them. Writing fails if a path is also written as a part or relationships file. Requires
+    /// the `package-any` feature.
+    #[cfg(feature = "package-any")]
+    pub unknown_unrelated_parts: HashMap<PathResource, Vec<u8>>,
 
     /// The relationships between the different parts in the 3mf package.
     /// The key is the path of the relationship file in the archive package.
@@ -59,6 +73,17 @@ pub struct ThreemfPackage {
     /// The extensions defined in the [ContentTypes.xml]
     ///  file should match the extensions of the parts in the package.
     pub content_types: ContentTypes,
+
+    /// The foreign content dropped while reading the model parts, keyed by the path of the part
+    /// in the archive package, the root model included. Only parts that dropped content have an
+    /// entry, so an empty map means nothing was lost.
+    ///
+    /// Without the `any` feature all foreign content (`xs:any` / `xs:anyAttribute`) is dropped;
+    /// with it, only content the 3MF types have no place for. See
+    /// [SkippedContent](crate::model::domain::skipped::SkippedContent).
+    ///
+    /// Filled when reading; ignored when writing and when comparing packages.
+    pub skipped_content: HashMap<PathResource, SkippedContent>,
 }
 
 impl ThreemfPackage {
@@ -76,8 +101,11 @@ impl ThreemfPackage {
             sub_models,
             thumbnails,
             unknown_parts,
+            #[cfg(feature = "package-any")]
+            unknown_unrelated_parts: HashMap::new(),
             relationships,
             content_types,
+            skipped_content: HashMap::new(),
         }
     }
 }
@@ -90,19 +118,13 @@ impl ThreemfPackage {
     pub fn write<W: Write + Seek>(&self, threemf_archive: W) -> Result<(), Error> {
         let mut zip = ZipWriter::new(threemf_archive);
 
-        Self::archive_write_xml_with_header(
-            &mut zip,
-            "[Content_Types].xml",
-            &self.content_types,
-            None,
-        )?;
+        Self::archive_write_xml_with_header(&mut zip, "[Content_Types].xml", &self.content_types)?;
 
         for (path, relationships) in &self.relationships {
             Self::archive_write_xml_with_header(
                 &mut zip,
                 path.as_str_without_leading_slash(),
                 &relationships,
-                None,
             )?;
 
             for relationship in &relationships.relationships {
@@ -119,12 +141,7 @@ impl ThreemfPackage {
                                 relationship.target
                             )));
                         };
-                        Self::archive_write_xml_with_header(
-                            &mut zip,
-                            filename,
-                            model,
-                            Some(model.used_namespaces()),
-                        )?;
+                        Self::archive_write_xml_with_header(&mut zip, filename, model)?;
                     }
                     RelationshipType::Thumbnail => {
                         if let Some(image) = self.thumbnails.get(&relationship.target) {
@@ -151,7 +168,39 @@ impl ThreemfPackage {
                 }
             }
         }
+        #[cfg(feature = "package-any")]
+        self.write_unknown_unrelated_parts(&mut zip)?;
         zip.finish()?;
+        Ok(())
+    }
+
+    /// Writes the files that are not package parts, after checking that none of them is also
+    /// written as `[Content_Types].xml`, a relationships file or a relationship target.
+    #[cfg(feature = "package-any")]
+    fn write_unknown_unrelated_parts<W: Write + Seek>(
+        &self,
+        zip: &mut ZipWriter<W>,
+    ) -> Result<(), Error> {
+        let mut written = std::collections::HashSet::from(["[Content_Types].xml"]);
+        for (path, relationships) in &self.relationships {
+            written.insert(path.as_str_without_leading_slash());
+            for relationship in &relationships.relationships {
+                written.insert(relationship.target.as_str_without_leading_slash());
+            }
+        }
+
+        let mut parts: Vec<_> = self.unknown_unrelated_parts.iter().collect();
+        parts.sort_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
+        for (path, bytes) in parts {
+            let filename = path.as_str_without_leading_slash();
+            if written.contains(filename) {
+                return Err(Error::WriteError(format!(
+                    "Unrelated part {path} is also written as a package part"
+                )));
+            }
+            zip.start_file(filename, SimpleFileOptions::default())?;
+            zip.write_all(bytes)?;
+        }
         Ok(())
     }
 
@@ -159,7 +208,6 @@ impl ThreemfPackage {
         archive: &mut ZipWriter<W>,
         filename: &str,
         content: &T,
-        optional_namespaces_to_keep: Option<Vec<ThreemfNamespace>>,
     ) -> Result<(), Error> {
         use instant_xml::to_string;
 
@@ -167,87 +215,11 @@ impl ThreemfPackage {
 
         let mut content_string = to_string(&content)?;
 
-        if let Some(namespaces) = optional_namespaces_to_keep {
-            Self::filter_unused_namespaces(&mut content_string, &namespaces);
-        }
-
         content_string.insert_str(0, XML_HEADER);
 
         archive.start_file(filename, SimpleFileOptions::default())?;
         archive.write_all(content_string.as_bytes())?;
         Ok(())
-    }
-
-    fn filter_unused_namespaces(xml: &mut String, keep_namespaces: &[ThreemfNamespace]) {
-        let keep_uris: std::collections::HashSet<_> =
-            keep_namespaces.iter().map(|ns| ns.uri()).collect();
-
-        // Find model tag
-        if let Some(model_pos) = xml.find("<model")
-            && let Some(end_pos) = xml[model_pos..].find('>')
-        {
-            let tag_end = model_pos + end_pos + 1;
-            let tag_content = &xml[model_pos..tag_end];
-
-            let xmlns_attrs = utils::parse_xmlns_attributes(tag_content);
-
-            // Parse all attributes (simple approach: split by spaces)
-            let mut all_attrs = Vec::new();
-            let mut current_attr = CompactString::new("");
-            let mut in_quotes = false;
-
-            for ch in tag_content[6..].chars() {
-                // Skip "<model"
-                if ch == '"' {
-                    in_quotes = !in_quotes;
-                    current_attr.push(ch);
-                } else if ch == ' ' && !in_quotes {
-                    if !current_attr.is_empty() {
-                        all_attrs.push(current_attr);
-                        current_attr = CompactString::new("");
-                    }
-                } else if ch == '>' {
-                    if !current_attr.is_empty() {
-                        all_attrs.push(current_attr);
-                    }
-                    break;
-                } else {
-                    current_attr.push(ch);
-                }
-            }
-
-            // Build new tag
-            let mut new_tag = String::from("<model");
-
-            // Add kept xmlns attributes
-            for ns in &xmlns_attrs {
-                if keep_uris.contains(ns.uri.as_str()) {
-                    new_tag.push(' ');
-                    let attr_name = if let Some(prefix) = &ns.prefix {
-                        format!("xmlns:{}", prefix)
-                    } else {
-                        "xmlns".to_string()
-                    };
-                    new_tag.push_str(&attr_name);
-                    new_tag.push_str("=\"");
-                    new_tag.push_str(&ns.uri);
-                    new_tag.push('"');
-                }
-            }
-
-            // Add non-xmlns attributes
-            for attr in all_attrs {
-                if !attr.starts_with("xmlns") {
-                    new_tag.push(' ');
-                    new_tag.push_str(&attr);
-                }
-            }
-
-            new_tag.push('>');
-
-            // Replace in original XML
-            xml.replace_range(model_pos..tag_end, &new_tag);
-        }
     }
 }
 
@@ -331,6 +303,23 @@ impl ThreemfPackage {
             }
         }
 
+        #[cfg(feature = "package-any")]
+        let unknown_unrelated_parts = {
+            let paths = zip_utils::unrelated_part_paths(
+                &mut zip,
+                rels_ext,
+                &root_rels_filename,
+                &relationships,
+                &XmlDeserializer::MemoryOptimized,
+            )?;
+            let mut parts = HashMap::with_capacity(paths.len());
+            for path in paths {
+                let bytes = zip_utils::read_bytes(&mut zip, &path)?;
+                parts.insert(path, bytes);
+            }
+            parts
+        };
+
         let mut processor = processor::ThreemfPackageProcessor::new(content_types, relationships);
 
         processor.process_relationships(
@@ -339,7 +328,13 @@ impl ThreemfPackage {
             &root_model_path,
         )?;
 
-        Ok(processor.into_threemf_package())
+        #[allow(unused_mut)]
+        let mut package = processor.into_threemf_package();
+        #[cfg(feature = "package-any")]
+        {
+            package.unknown_unrelated_parts = unknown_unrelated_parts;
+        }
+        Ok(package)
     }
 
     /// Returns the namespaces used by a specific model in the package.
@@ -363,13 +358,16 @@ impl ThreemfPackage {
 
 impl PartialEq for ThreemfPackage {
     fn eq(&self, other: &Self) -> bool {
-        self.root == other.root
+        let equal = self.root == other.root
             && self.sub_models == other.sub_models
             && self.thumbnails == other.thumbnails
             && self.unknown_parts == other.unknown_parts
             && self.relationships == other.relationships
-            && self.content_types == other.content_types
+            && self.content_types == other.content_types;
         //skip namespaces comparison altogether
+        #[cfg(feature = "package-any")]
+        let equal = equal && self.unknown_unrelated_parts == other.unknown_unrelated_parts;
+        equal
     }
 }
 
@@ -378,7 +376,10 @@ mod processor {
     use zip::ZipArchive;
 
     use crate::{
-        model::{PathResource, domain::model::Model},
+        model::{
+            PathResource,
+            domain::{model::Model, skipped::SkippedContent},
+        },
         package::{
             Error, ThreemfPackage,
             domain::{
@@ -402,6 +403,7 @@ mod processor {
         unknown_parts: HashMap<PathResource, Vec<u8>>,
         relationships: HashMap<PathResource, Relationships>,
         content_types: ContentTypes,
+        skipped_content: HashMap<PathResource, SkippedContent>,
         // namespaces_map: HashMap<String, Vec<XmlNamespace>>,
     }
 
@@ -417,19 +419,22 @@ mod processor {
                 unknown_parts: HashMap::new(),
                 relationships,
                 content_types,
+                skipped_content: HashMap::new(),
                 // namespaces_map: HashMap::new(),
             }
         }
 
         pub(crate) fn into_threemf_package(self) -> ThreemfPackage {
-            ThreemfPackage::new(
+            let mut package = ThreemfPackage::new(
                 self.root.expect("Root model should be set"),
                 self.sub_models,
                 self.thumbnails,
                 self.unknown_parts,
                 self.relationships,
                 self.content_types,
-            )
+            );
+            package.skipped_content = self.skipped_content;
+            package
         }
 
         pub(crate) fn process_relationships<R: Read + Seek>(
@@ -481,7 +486,11 @@ mod processor {
                                     let is_root = &rel.target == root_model_path;
                                     let model_string =
                                         zip_utils::read_zipfile_to_string(&mut file)?;
-                                    let model = deserializer.deserialize_model(&model_string)?;
+                                    let (model, skipped) =
+                                        deserializer.deserialize_model(&model_string)?;
+                                    if !skipped.is_empty() {
+                                        self.skipped_content.insert(rel.target.clone(), skipped);
+                                    }
                                     if is_root {
                                         self.root = Some(model);
                                     } else {
@@ -578,6 +587,7 @@ mod tests {
             let mut writer = Cursor::new(bytes);
             let threemf = ThreemfPackage::new(
                 Model {
+                    lang: None,
                     unit: Some(model::Unit::Centimeter),
                     requiredextensions: ThreemfExtensions::default(),
                     recommendedextensions: ThreemfExtensions::default(),
@@ -596,6 +606,8 @@ mod tests {
                             slicepath: None,
                             meshresolution: None,
                             kind: None,
+                            any_extensions: Default::default(),
+                            metadatagroup: Default::default(),
                         }],
                         basematerials: vec![],
                         slicestack: vec![],
@@ -607,11 +619,14 @@ mod tests {
                         displacement2d: Vec::new(),
                         normvectorgroup: Vec::new(),
                         disp2dgroup: Vec::new(),
+                        any_extensions: Default::default(),
                     },
                     build: Build {
                         uuid: None,
                         item: vec![],
+                        any_extensions: Default::default(),
                     },
+                    any_extensions: Default::default(),
                 },
                 HashMap::new(),
                 HashMap::new(),
@@ -659,6 +674,7 @@ mod tests {
 
         let package = ThreemfPackage::new(
             Model {
+                lang: None,
                 unit: Some(model::Unit::Millimeter),
                 requiredextensions: ThreemfExtensions::default(),
                 recommendedextensions: ThreemfExtensions::default(),
@@ -675,11 +691,14 @@ mod tests {
                     displacement2d: Vec::new(),
                     normvectorgroup: Vec::new(),
                     disp2dgroup: Vec::new(),
+                    any_extensions: Default::default(),
                 },
                 build: Build {
                     uuid: None,
                     item: vec![],
+                    any_extensions: Default::default(),
                 },
+                any_extensions: Default::default(),
             },
             HashMap::new(),
             HashMap::new(),
@@ -755,6 +774,7 @@ mod tests {
 
         let package = ThreemfPackage::new(
             Model {
+                lang: None,
                 unit: Some(model::Unit::Millimeter),
                 requiredextensions: ThreemfExtensions::default(),
                 recommendedextensions: ThreemfExtensions::default(),
@@ -771,11 +791,14 @@ mod tests {
                     displacement2d: Vec::new(),
                     normvectorgroup: Vec::new(),
                     disp2dgroup: Vec::new(),
+                    any_extensions: Default::default(),
                 },
                 build: Build {
                     uuid: None,
                     item: vec![],
+                    any_extensions: Default::default(),
                 },
+                any_extensions: Default::default(),
             },
             HashMap::new(),
             HashMap::from([(thumbnail_target.to_owned(), thumbnail_rep)]),

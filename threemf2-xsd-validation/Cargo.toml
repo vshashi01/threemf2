@@ -9,6 +9,8 @@ publish = false
 
 [features]
 uuid = ["threemf2/uuid"]
+any = ["threemf2/any"]
+any-unbounded-read = ["any", "threemf2/any-unbounded-read"]
 
 [dependencies]
 threemf2 = { path = "../threemf2", features = [

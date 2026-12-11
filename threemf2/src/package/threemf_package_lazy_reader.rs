@@ -7,6 +7,7 @@ use zip::ZipArchive;
 
 use crate::model::PathResource;
 use crate::model::domain::model::Model;
+use crate::model::domain::skipped::SkippedContent;
 use crate::package::{
     domain::{
         content_types::{ContentTypes, DefaultContentTypeEnum},
@@ -51,6 +52,16 @@ pub struct ThreemfPackageLazyReader<R: Read + Seek> {
     sub_models: RefCell<HashMap<PathResource, Model>>,
     thumbnails: RefCell<HashMap<PathResource, ThumbnailHandle>>,
     unknown_parts: RefCell<HashMap<PathResource, Vec<u8>>>,
+
+    // the files that are not package parts, found when opening; their bytes are cached based on
+    // the cache policy
+    #[cfg(feature = "package-any")]
+    unknown_unrelated_part_paths: Vec<PathResource>,
+    #[cfg(feature = "package-any")]
+    unknown_unrelated_parts: RefCell<HashMap<PathResource, Vec<u8>>>,
+
+    // kept for every model read, whatever the cache policy
+    skipped_content: RefCell<HashMap<PathResource, SkippedContent>>,
 }
 
 impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
@@ -99,6 +110,15 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
             relationships.insert(rel_file_path, rels);
         }
 
+        #[cfg(feature = "package-any")]
+        let unknown_unrelated_part_paths = zip_utils::unrelated_part_paths(
+            &mut zip,
+            rels_ext,
+            &root_rels_filename,
+            &relationships,
+            &deserializer,
+        )?;
+
         Ok(Self {
             archive: RefCell::new(zip),
             deserializer,
@@ -110,6 +130,11 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
             sub_models: RefCell::new(HashMap::new()),
             thumbnails: RefCell::new(HashMap::new()),
             unknown_parts: RefCell::new(HashMap::new()),
+            #[cfg(feature = "package-any")]
+            unknown_unrelated_part_paths,
+            #[cfg(feature = "package-any")]
+            unknown_unrelated_parts: RefCell::new(HashMap::new()),
+            skipped_content: RefCell::new(HashMap::new()),
         })
     }
 
@@ -157,6 +182,10 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
     }
 
     /// Returns an iterator over all unknown part paths in the package.
+    ///
+    /// Only files that a relationship points to are listed; the other files of the archive are
+    /// listed by `unknown_unrelated_part_paths` with the `package-any` feature (see
+    /// [ThreemfPackage::unknown_parts](crate::package::ThreemfPackage::unknown_parts)).
     pub fn unknown_part_paths(&self) -> impl Iterator<Item = &str> {
         self.relationships
             .values()
@@ -233,6 +262,25 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
         }
     }
 
+    /// Returns the foreign content dropped while reading the model at the given path, reading
+    /// the model first if it was not read yet. The report is kept after the first read, so with
+    /// [CachePolicy::NoCache] asking again does not read the model again.
+    ///
+    /// Without the `any` feature all foreign content (`xs:any` / `xs:anyAttribute`) is dropped;
+    /// with it, only content the 3MF types have no place for.
+    pub fn skipped_content(&self, path: &PathResource) -> Result<SkippedContent, Error> {
+        if let Some(skipped) = self.skipped_content.borrow().get(path) {
+            return Ok(skipped.clone());
+        }
+        self.with_model(path, |_| ())?;
+        Ok(self
+            .skipped_content
+            .borrow()
+            .get(path)
+            .cloned()
+            .unwrap_or_default())
+    }
+
     /// Executes a function against a thumbnail loaded lazily from the given path.
     pub fn with_thumbnail<F, T>(&self, path: &PathResource, f: F) -> Result<T, Error>
     where
@@ -297,6 +345,40 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
             let bytes = cache.get(path).unwrap();
             Ok(f(bytes))
         }
+    }
+
+    /// Returns an iterator over the paths of the files in the archive that are not package parts:
+    /// neither `[Content_Types].xml`, a relationships file nor the target of a relationship. See
+    /// [ThreemfPackage::unknown_unrelated_parts](crate::package::ThreemfPackage::unknown_unrelated_parts).
+    #[cfg(feature = "package-any")]
+    pub fn unknown_unrelated_part_paths(&self) -> impl Iterator<Item = &PathResource> {
+        self.unknown_unrelated_part_paths.iter()
+    }
+
+    /// Calls `f` with the bytes of the file at `path` that is not a package part (see
+    /// [Self::unknown_unrelated_part_paths]), read from the archive and cached based on the
+    /// cache policy.
+    ///
+    /// Returns [`Error::ResourceNotFound`] if there is no such file.
+    #[cfg(feature = "package-any")]
+    pub fn with_unknown_unrelated_part<F, T>(&self, path: &PathResource, f: F) -> Result<T, Error>
+    where
+        F: FnOnce(&[u8]) -> T,
+    {
+        if !self.unknown_unrelated_part_paths.contains(path) {
+            return Err(Error::ResourceNotFound(path.to_string()));
+        }
+        if let Some(bytes) = self.unknown_unrelated_parts.borrow().get(path) {
+            return Ok(f(bytes));
+        }
+        let bytes = zip_utils::read_bytes(&mut self.archive.borrow_mut(), path)?;
+        let result = f(&bytes);
+        if self.cache_policy == CachePolicy::CacheAll {
+            self.unknown_unrelated_parts
+                .borrow_mut()
+                .insert(path.clone(), bytes);
+        }
+        Ok(result)
     }
 
     /// Access raw XML content of a model by path (pull-based, reads from ZIP each time)
@@ -370,7 +452,11 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
         let mut archive = self.archive.borrow_mut();
         let mut file = archive.by_name(path.as_str_without_leading_slash())?;
         let model_string = zip_utils::read_zipfile_to_string(&mut file)?;
-        self.deserializer.deserialize_model(&model_string)
+        let (model, skipped) = self.deserializer.deserialize_model(&model_string)?;
+        self.skipped_content
+            .borrow_mut()
+            .insert(path.clone(), skipped);
+        Ok(model)
     }
 
     fn load_thumbnail_from_archive(&self, path: &PathResource) -> Result<ThumbnailHandle, Error> {

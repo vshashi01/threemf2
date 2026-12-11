@@ -126,4 +126,28 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn builder_rejects_invalid_item_path() {
+        use threemf2::model::builder::{ItemError, ModelBuilder, ModelError, Unit};
+
+        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+        let object = builder
+            .add_mesh_object(|obj| {
+                obj.add_vertices(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+                    .add_triangle(&[0, 1, 2]);
+                Ok(())
+            })
+            .unwrap();
+        builder.add_build(None).unwrap();
+
+        let result = builder.add_build_item_advanced(object, |item| {
+            item.path("")?;
+            Ok(())
+        });
+        assert!(matches!(
+            result,
+            Err(ModelError::ItemError(ItemError::InvalidPath(_)))
+        ));
+    }
 }

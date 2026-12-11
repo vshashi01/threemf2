@@ -23,7 +23,7 @@ pub mod validation {
                 .map_err(|e| format!("Failed to read ZIP entry {}: {}", i, e))?;
 
             let name = file.name().unwrap();
-            if name.ends_with(".model") || name.contains("3dmodel") {
+            if name.ends_with(".model") {
                 let mut content = String::new();
                 file.read_to_string(&mut content)
                     .map_err(|e| format!("Failed to read model content: {}", e))?;

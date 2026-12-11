@@ -58,6 +58,8 @@ pub struct ThreemfPackageBuilder {
     relationships_overrides: HashMap<PathResource, Relationships>,
     thumbnails: HashMap<PathResource, ThumbnailHandle>,
     unknown_parts: HashMap<PathResource, (String, Vec<u8>)>,
+    #[cfg(feature = "package-any")]
+    unknown_unrelated_parts: HashMap<PathResource, Vec<u8>>,
 }
 
 impl Default for ThreemfPackageBuilder {
@@ -70,6 +72,8 @@ impl Default for ThreemfPackageBuilder {
             relationships_overrides: HashMap::new(),
             thumbnails: HashMap::new(),
             unknown_parts: HashMap::new(),
+            #[cfg(feature = "package-any")]
+            unknown_unrelated_parts: HashMap::new(),
         }
     }
 }
@@ -209,6 +213,20 @@ impl ThreemfPackageBuilder {
         }
     }
 
+    /// Adds a file to the archive that is not a package part: no relationship points to it and
+    /// no content type is declared for it. See
+    /// [ThreemfPackage::unknown_unrelated_parts](crate::package::ThreemfPackage::unknown_unrelated_parts).
+    #[cfg(feature = "package-any")]
+    pub fn add_unknown_unrelated_part(
+        &mut self,
+        path: &str,
+        data: Vec<u8>,
+    ) -> Result<&mut Self, PackageBuildError> {
+        let normalized = normalize_model_path(path)?;
+        self.unknown_unrelated_parts.insert(normalized, data);
+        Ok(self)
+    }
+
     /// Builds the 3MF package.
     pub fn build(mut self) -> Result<ThreemfPackage, PackageBuildError> {
         let root = self.root_model.ok_or(PackageBuildError::RootModelNotSet)?;
@@ -244,14 +262,20 @@ impl ThreemfPackageBuilder {
             stripped_unknown_parts.insert(path, part);
         }
 
-        Ok(ThreemfPackage::new(
+        #[allow(unused_mut)]
+        let mut package = ThreemfPackage::new(
             root,
             self.sub_models,
             self.thumbnails,
             stripped_unknown_parts,
             relationships,
             self.content_types,
-        ))
+        );
+        #[cfg(feature = "package-any")]
+        {
+            package.unknown_unrelated_parts = self.unknown_unrelated_parts;
+        }
+        Ok(package)
     }
 
     fn add_model_content_type(&mut self) {
@@ -461,14 +485,16 @@ mod tests {
             .add_components_object(|obj| {
                 obj.uuid("components-uuid");
                 obj.add_component_advanced(obj_id, |comp| {
-                    comp.uuid("comp-uuid").path("/3D/sub/sub.model");
-                });
+                    comp.uuid("comp-uuid").path("/3D/sub/sub.model")?;
+                    Ok(())
+                })?;
                 Ok(())
             })
             .unwrap();
         root_builder
             .add_build_item_advanced(obj_id, |item| {
                 item.uuid("item-uuid");
+                Ok(())
             })
             .unwrap();
 
@@ -545,14 +571,16 @@ mod tests {
             .add_components_object(|obj| {
                 obj.uuid("components-uuid");
                 obj.add_component_advanced(obj_id, |comp| {
-                    comp.uuid("comp-uuid").path("/3D/missing.model");
-                });
+                    comp.uuid("comp-uuid").path("/3D/missing.model")?;
+                    Ok(())
+                })?;
                 Ok(())
             })
             .unwrap();
         root_builder
             .add_build_item_advanced(obj_id, |item| {
                 item.uuid("item-uuid");
+                Ok(())
             })
             .unwrap();
 

@@ -21,6 +21,11 @@ use crate::model::domain::{
 use crate::model::{Color, OptionalResourceId, OptionalResourceIndex, UuidResource};
 use crate::threemf_namespaces::ThreemfNamespace;
 
+#[cfg(feature = "any")]
+use crate::model::domain::any::AnyElement;
+#[cfg(feature = "any")]
+use crate::model::domain::any_extensions::{AnyExtensions, any_extensions_view_methods};
+
 use std::{borrow::Cow, num::NonZeroU32};
 
 /// Stable classification for object kinds.
@@ -34,6 +39,8 @@ pub enum ObjectKindView {
     BooleanShape,
     /// Object contains a displacement mesh.
     DisplacementMesh,
+    /// Object shape is a foreign element (`xs:any`). Only produced with the `any` feature.
+    Any,
 }
 
 /// Stable view over a model.
@@ -49,6 +56,11 @@ impl<'a> ModelView<'a> {
     /// Returns the unit of measurement for the model.
     pub fn unit(&self) -> Unit {
         self.model.unit.clone().unwrap_or(Unit::Millimeter)
+    }
+
+    /// Returns the language of the model's text content (`xml:lang`), if any.
+    pub fn lang(&self) -> Option<&'a str> {
+        self.model.lang.as_deref()
     }
 
     /// Returns the number of objects in the model.
@@ -174,6 +186,12 @@ impl<'a> MetadataView<'a> {
         self.metadata.name.as_ref()
     }
 
+    /// Returns the namespace bound to the prefix of the name, such as the namespace of
+    /// `slic3rpe` in `slic3rpe:Version3mf`; `None` for the names of the core specification.
+    pub fn namespace(&self) -> Option<&str> {
+        self.metadata.namespace.as_deref()
+    }
+
     /// Returns the preserve flag of the metadata entry, if any.
     pub fn preserve(&self) -> Option<bool> {
         self.metadata.preserve.as_ref().map(|p| p.0)
@@ -234,6 +252,8 @@ impl<'a> ObjectView<'a> {
             Some(object::ObjectKind::Components(_)) => ObjectKindView::Components,
             Some(object::ObjectKind::BooleanShape(_)) => ObjectKindView::BooleanShape,
             Some(object::ObjectKind::DisplacementMesh(_)) => ObjectKindView::DisplacementMesh,
+            #[cfg(feature = "any")]
+            Some(object::ObjectKind::Any(_)) => ObjectKindView::Any,
             None => panic!("Invalid object found"),
         }
     }
@@ -251,6 +271,12 @@ impl<'a> ObjectView<'a> {
     /// Returns true if the object is a boolean shape.
     pub fn is_boolean_shape(&self) -> bool {
         matches!(self.object.kind, Some(object::ObjectKind::BooleanShape(_)))
+    }
+
+    /// Returns true if the object shape is a foreign element. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn is_any_shape(&self) -> bool {
+        matches!(self.object.kind, Some(object::ObjectKind::Any(_)))
     }
 
     /// Returns true if the object is a displacement mesh.
@@ -712,6 +738,8 @@ pub struct ComponentView<'a> {
     transform: Option<[f64; 16]>,
     path: Option<&'a str>,
     uuid: Option<Cow<'a, str>>,
+    #[cfg(feature = "any")]
+    any_extensions: &'a AnyExtensions,
 }
 
 impl<'a> ComponentView<'a> {
@@ -768,6 +796,8 @@ impl<'a> ComponentsObjectView<'a> {
     pub fn components(&self) -> impl Iterator<Item = ComponentView<'a>> + '_ {
         self.components.component.iter().map(|c| ComponentView {
             objectid: c.objectid,
+            #[cfg(feature = "any")]
+            any_extensions: &c.any_extensions,
             transform: c.transform.as_ref().map(Transform::to_column_major_matrix),
             path: c.path.as_ref().map(|path| path.as_str()),
             uuid: c
@@ -864,6 +894,66 @@ impl<'a> BooleanShapeView<'a> {
     }
 }
 
+/// Stable view over an object whose shape is a foreign element (`xs:any`) instead of a mesh,
+/// components, boolean shape or displacement mesh. Requires the `any` feature.
+#[cfg(feature = "any")]
+pub struct AnyShapeObjectView<'a> {
+    object: &'a Object,
+    shape: &'a AnyElement,
+}
+
+#[cfg(feature = "any")]
+impl<'a> AnyShapeObjectView<'a> {
+    pub(crate) fn from_object(object: &'a Object) -> Option<Self> {
+        match &object.kind {
+            Some(object::ObjectKind::Any(shape)) => Some(Self { object, shape }),
+            _ => None,
+        }
+    }
+
+    /// Returns the identifier of the object.
+    pub fn id(&self) -> u32 {
+        self.object.id
+    }
+
+    /// Returns the name of the object, if any.
+    pub fn name(&self) -> Option<&'a str> {
+        self.object.name.as_deref()
+    }
+
+    /// Returns the type of the object.
+    pub fn object_type(&self) -> object::ObjectType {
+        self.object.objecttype.unwrap_or(object::ObjectType::Model)
+    }
+
+    /// Returns the part number of the object, if any.
+    pub fn part_number(&self) -> Option<&'a str> {
+        self.object.partnumber.as_deref()
+    }
+
+    /// Returns the UUID of the object, if any.
+    pub fn uuid(&self) -> Option<Cow<'a, str>> {
+        self.object().uuid()
+    }
+
+    /// Returns the general view of the object, for example for its material properties.
+    pub fn object(&self) -> ObjectView<'a> {
+        ObjectView::new(self.object)
+    }
+
+    /// Returns the foreign element that defines the shape, with its full subtree.
+    ///
+    /// Use [`AnyElement::decode`] to read it into a type modelling the extension.
+    pub fn shape(&self) -> &'a AnyElement {
+        self.shape
+    }
+
+    /// Returns `true` if the shape element has namespace `ns` and local name `name`.
+    pub fn is_shape(&self, ns: &str, name: &str) -> bool {
+        self.shape.is(ns, name)
+    }
+}
+
 /// Stable view over a build item.
 pub struct ItemView<'a> {
     item: &'a Item,
@@ -905,12 +995,23 @@ impl<'a> ItemView<'a> {
             .and_then(|uuid| uuid.to_string())
             .map(Cow::Owned)
     }
+
+    /// Foreign content (`xs:anyAttribute` / `xs:any`) of the build item. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn any_extensions(&self) -> &'a AnyExtensions {
+        &self.item.any_extensions
+    }
 }
+
+#[cfg(feature = "any")]
+any_extensions_view_methods!(ItemView);
 
 /// Stable view over a slicestack reference.
 pub struct SliceRefView<'a> {
     slicestack_id: u32,
     slicepath: &'a str,
+    #[cfg(feature = "any")]
+    any_extensions: &'a crate::model::domain::any_extensions::AnyAttributeExtensions,
 }
 
 impl<'a> SliceRefView<'a> {
@@ -1040,6 +1141,8 @@ impl<'a> SliceStackView<'a> {
         self.stack.sliceref.iter().map(|r| SliceRefView {
             slicestack_id: r.slicestackid,
             slicepath: r.slicepath.as_str(),
+            #[cfg(feature = "any")]
+            any_extensions: &r.any_extensions,
         })
     }
 
@@ -1406,6 +1509,19 @@ pub fn get_boolean_shape_objects_from_model<'a>(
         .filter_map(BooleanShapeView::from_object)
 }
 
+/// Returns an iterator over all objects whose shape is a foreign element. Requires the `any`
+/// feature.
+#[cfg(feature = "any")]
+pub fn get_any_shape_objects_from_model<'a>(
+    model: &'a Model,
+) -> impl Iterator<Item = AnyShapeObjectView<'a>> {
+    model
+        .resources
+        .object
+        .iter()
+        .filter_map(AnyShapeObjectView::from_object)
+}
+
 /// Returns an iterator over all build items in the model.
 pub fn get_items_from_model<'a>(model: &'a Model) -> impl Iterator<Item = ItemView<'a>> {
     model.build.item.iter().map(ItemView::new)
@@ -1699,3 +1815,389 @@ pub fn get_texture_for_group<'a>(
 ) -> Option<Texture2DView<'a>> {
     get_texture2d_by_id(texture2dgroup.texid, model)
 }
+
+#[cfg(feature = "any")]
+mod any_views {
+    use super::{
+        AnyShapeObjectView, BaseMaterialsView, BeamSetView, BooleanShapeView, ColorGroupView,
+        ComponentView, ComponentsObjectView, CompositeMaterialsView, Disp2DGroupView,
+        Displacement2DView, DisplacementMeshObjectView, LatticeView, MeshObjectView, MetadataView,
+        ModelView, MultiPropertiesView, NormVectorGroupView, ObjectView, PolygonView, SliceRefView,
+        SliceStackView, SliceView, Texture2DGroupView, Texture2DView, TriangleSetView,
+    };
+    use crate::model::domain::{
+        any::AnyElement,
+        any_extensions::{
+            AnyAttributeExtensions, AnyElementExtensions, AnyExtensions, ItemAnyExtensions,
+            ItemAttributeExtensions, any_extensions_view_methods, foreign_content_getters,
+        },
+        object::ObjectKind,
+    };
+
+    foreign_content_getters!(ModelView {
+        /// Foreign content (`xs:anyAttribute` / trailing `xs:any`) of the `<model>` element.
+        /// Requires the `any` feature.
+        any_extensions: AnyExtensions = model.any_extensions,
+        /// Foreign attributes of the `<build>` element. Requires the `any` feature.
+        build_any_extensions: AnyAttributeExtensions = model.build.any_extensions,
+        /// Foreign attributes and foreign resources of the `<resources>` element.
+        /// Requires the `any` feature.
+        resources_any_extensions: AnyExtensions = model.resources.any_extensions,
+    });
+
+    foreign_content_getters!(ObjectView {
+        /// Foreign content (`xs:anyAttribute` / trailing `xs:any`) of the object.
+        /// Requires the `any` feature.
+        any_extensions: AnyExtensions = object.any_extensions,
+    });
+
+    impl<'a> ObjectView<'a> {
+        /// The object shape, if it is a foreign element instead of a mesh, components, boolean
+        /// shape or displacement mesh. Requires the `any` feature.
+        pub fn any_shape(&self) -> Option<&'a AnyElement> {
+            match &self.object.kind {
+                Some(ObjectKind::Any(element)) => Some(element),
+                _ => None,
+            }
+        }
+    }
+
+    foreign_content_getters!(MeshObjectView {
+        /// Foreign content of the object. Requires the `any` feature.
+        any_extensions: AnyExtensions = object.any_extensions,
+        /// Foreign content (`xs:anyAttribute` / trailing `xs:any`) of the `<mesh>` element.
+        /// Requires the `any` feature.
+        mesh_any_extensions: AnyExtensions = mesh.any_extensions,
+    });
+
+    foreign_content_getters!(DisplacementMeshObjectView {
+        /// Foreign content of the object. Requires the `any` feature.
+        any_extensions: AnyExtensions = object.any_extensions,
+    });
+
+    foreign_content_getters!(ComponentsObjectView {
+        /// Foreign content of the object. Requires the `any` feature.
+        any_extensions: AnyExtensions = object.any_extensions,
+        /// Foreign attributes of the `<components>` element. Requires the `any` feature.
+        components_any_extensions: AnyAttributeExtensions = components.any_extensions,
+    });
+
+    foreign_content_getters!(BooleanShapeView {
+        /// Foreign content of the object. Requires the `any` feature.
+        any_extensions: AnyExtensions = object.any_extensions,
+    });
+
+    foreign_content_getters!(AnyShapeObjectView {
+        /// Foreign content (`xs:anyAttribute` / trailing `xs:any`) of the object.
+        /// Requires the `any` feature.
+        any_extensions: AnyExtensions = object.any_extensions,
+    });
+
+    impl<'a> ComponentView<'a> {
+        /// Foreign content (`xs:anyAttribute` / trailing `xs:any`) of the component.
+        /// Requires the `any` feature.
+        pub fn any_extensions(&self) -> &'a AnyExtensions {
+            self.any_extensions
+        }
+    }
+
+    any_extensions_view_methods!(ModelView);
+    any_extensions_view_methods!(ObjectView);
+    any_extensions_view_methods!(MeshObjectView);
+    any_extensions_view_methods!(DisplacementMeshObjectView);
+    any_extensions_view_methods!(ComponentsObjectView);
+    any_extensions_view_methods!(BooleanShapeView);
+    any_extensions_view_methods!(AnyShapeObjectView);
+    any_extensions_view_methods!(ComponentView);
+
+    foreign_content_getters!(MeshObjectView {
+        /// Foreign attributes of the individual `<vertex>` entries, by entry index.
+        /// Requires the `any` feature.
+        vertex_any_extensions: ItemAttributeExtensions = mesh.vertices.vertex_any_extensions,
+        /// Foreign attributes of the individual `<triangle>` entries, by entry index.
+        /// Requires the `any` feature.
+        triangle_any_extensions: ItemAttributeExtensions = mesh.triangles.triangle_any_extensions,
+    });
+
+    foreign_content_getters!(LatticeView {
+        /// Foreign attributes and child elements of the individual `<b:beam>` entries, by entry index.
+        /// Requires the `any` feature.
+        beam_any_extensions: ItemAnyExtensions = lattice.beams.beam_any_extensions,
+    });
+
+    impl<'a> LatticeView<'a> {
+        /// Foreign attributes and child elements of the individual `<b2:ball>` entries, by entry index, or `None` if the
+        /// list is absent. Requires the `any` feature.
+        pub fn ball_any_extensions(&self) -> Option<&'a ItemAnyExtensions> {
+            self.lattice
+                .balls
+                .as_ref()
+                .map(|balls| &balls.ball_any_extensions)
+        }
+    }
+
+    foreign_content_getters!(BeamSetView {
+        /// Foreign attributes and child elements of the individual `<b:ref>` entries, by entry index.
+        /// Requires the `any` feature.
+        ref_any_extensions: ItemAnyExtensions = set.refs_any_extensions,
+        /// Foreign attributes and child elements of the individual `<b2:ballref>` entries, by entry index.
+        /// Requires the `any` feature.
+        ballref_any_extensions: ItemAnyExtensions = set.ballref_any_extensions,
+    });
+
+    foreign_content_getters!(TriangleSetView {
+        /// Foreign attributes and child elements of the individual `<t:ref>` entries, by entry index.
+        /// Requires the `any` feature.
+        ref_any_extensions: ItemAnyExtensions = set.triangle_ref_any_extensions,
+        /// Foreign attributes and child elements of the individual `<t:refrange>` entries, by entry index.
+        /// Requires the `any` feature.
+        refrange_any_extensions: ItemAnyExtensions = set.triangle_refrange_any_extensions,
+    });
+
+    foreign_content_getters!(Texture2DGroupView {
+        /// Foreign attributes of the individual `<m:tex2coord>` entries, by entry index.
+        /// Requires the `any` feature.
+        tex2coord_any_extensions: ItemAttributeExtensions = group.tex2coord_any_extensions,
+    });
+
+    foreign_content_getters!(MultiPropertiesView {
+        /// Foreign attributes of the individual `<m:multi>` entries, by entry index.
+        /// Requires the `any` feature.
+        multi_any_extensions: ItemAttributeExtensions = props.multi_any_extensions,
+    });
+
+    foreign_content_getters!(NormVectorGroupView {
+        /// Foreign attributes of the individual `<d:normvector>` entries, by entry index.
+        /// Requires the `any` feature.
+        normvector_any_extensions: ItemAttributeExtensions = group.normvector_any_extensions,
+    });
+
+    foreign_content_getters!(Disp2DGroupView {
+        /// Foreign attributes of the individual `<d:disp2dcoord>` entries, by entry index.
+        /// Requires the `any` feature.
+        disp2dcoord_any_extensions: ItemAttributeExtensions = group.disp2dcoord_any_extensions,
+    });
+
+    impl<'a> SliceView<'a> {
+        /// Foreign attributes of the individual `<s:vertex>` entries, by entry index, or `None` if the
+        /// list is absent. Requires the `any` feature.
+        pub fn vertex_any_extensions(&self) -> Option<&'a ItemAttributeExtensions> {
+            self.slice
+                .vertices
+                .as_ref()
+                .map(|vertices| &vertices.vertex_any_extensions)
+        }
+    }
+
+    foreign_content_getters!(PolygonView {
+        /// Foreign attributes of the individual `<s:segment>` entries, by entry index.
+        /// Requires the `any` feature.
+        segment_any_extensions: ItemAttributeExtensions = polygon.segment_any_extensions,
+    });
+
+    foreign_content_getters!(TriangleSetView {
+        /// Foreign attributes and child elements of the triangle set (`<t:triangleset>`).
+        /// Requires the `any` feature.
+        any_extensions: AnyExtensions = set.any_extensions,
+    });
+
+    any_extensions_view_methods!(TriangleSetView);
+
+    foreign_content_getters!(LatticeView {
+        /// Foreign attributes and child elements of the beam lattice (`<b:beamlattice>`).
+        /// Requires the `any` feature.
+        any_extensions: AnyExtensions = lattice.any_extensions,
+        /// Foreign child elements of `<b:beams>`. Requires the `any` feature.
+        beams_any_extensions: AnyElementExtensions = lattice.beams.any_extensions,
+    });
+
+    impl<'a> LatticeView<'a> {
+        /// Foreign child elements of `<b2:balls>`, if present. Requires the `any` feature.
+        pub fn balls_any_extensions(&self) -> Option<&'a AnyElementExtensions> {
+            self.lattice
+                .balls
+                .as_ref()
+                .map(|balls| &balls.any_extensions)
+        }
+
+        /// Foreign child elements of `<b:beamsets>`, if present. Requires the `any` feature.
+        pub fn beamsets_any_extensions(&self) -> Option<&'a AnyElementExtensions> {
+            self.lattice
+                .beamsets
+                .as_ref()
+                .map(|sets| &sets.any_extensions)
+        }
+    }
+
+    any_extensions_view_methods!(LatticeView);
+
+    foreign_content_getters!(BeamSetView {
+        /// Foreign attributes and child elements of the beam set (`<b:beamset>`).
+        /// Requires the `any` feature.
+        any_extensions: AnyExtensions = set.any_extensions,
+    });
+
+    any_extensions_view_methods!(BeamSetView);
+
+    foreign_content_getters!(SliceView {
+        /// Foreign attributes and child elements of the slice (`<s:slice>`).
+        /// Requires the `any` feature.
+        any_extensions: AnyExtensions = slice.any_extensions,
+    });
+
+    any_extensions_view_methods!(SliceView);
+
+    foreign_content_getters!(NormVectorGroupView {
+        /// Foreign attributes and child elements of the normal vector group (`<d:normvectorgroup>`).
+        /// Requires the `any` feature.
+        any_extensions: AnyExtensions = group.any_extensions,
+    });
+
+    any_extensions_view_methods!(NormVectorGroupView);
+
+    foreign_content_getters!(Disp2DGroupView {
+        /// Foreign attributes and child elements of the displacement coordinate group (`<d:disp2dgroup>`).
+        /// Requires the `any` feature.
+        any_extensions: AnyExtensions = group.any_extensions,
+    });
+
+    any_extensions_view_methods!(Disp2DGroupView);
+
+    foreign_content_getters!(SliceStackView {
+        /// Foreign attributes of the slice stack (`<s:slicestack>`). Requires the `any` feature.
+        any_extensions: AnyAttributeExtensions = stack.any_extensions,
+    });
+
+    impl<'a> SliceRefView<'a> {
+        /// Foreign attributes of the slice reference (`<s:sliceref>`). Requires the `any` feature.
+        pub fn any_extensions(&self) -> &'a AnyAttributeExtensions {
+            self.any_extensions
+        }
+    }
+
+    foreign_content_getters!(ColorGroupView {
+        /// Foreign attributes of the color group (`<m:colorgroup>`). Requires the `any` feature.
+        any_extensions: AnyAttributeExtensions = group.any_extensions,
+    });
+
+    foreign_content_getters!(Texture2DGroupView {
+        /// Foreign attributes of the texture coordinate group (`<m:texture2dgroup>`). Requires the `any` feature.
+        any_extensions: AnyAttributeExtensions = group.any_extensions,
+    });
+
+    foreign_content_getters!(CompositeMaterialsView {
+        /// Foreign attributes of the composite materials (`<m:compositematerials>`). Requires the `any` feature.
+        any_extensions: AnyAttributeExtensions = materials.any_extensions,
+    });
+
+    foreign_content_getters!(MultiPropertiesView {
+        /// Foreign attributes of the multi properties (`<m:multiproperties>`). Requires the `any` feature.
+        any_extensions: AnyAttributeExtensions = props.any_extensions,
+    });
+
+    foreign_content_getters!(Texture2DView {
+        /// Foreign attributes of the texture (`<m:texture2d>`). Requires the `any` feature.
+        any_extensions: AnyAttributeExtensions = texture.any_extensions,
+    });
+
+    foreign_content_getters!(Displacement2DView {
+        /// Foreign attributes of the displacement texture (`<d:displacement2d>`). Requires the `any` feature.
+        any_extensions: AnyAttributeExtensions = displacement.any_extensions,
+    });
+
+    foreign_content_getters!(BooleanShapeView {
+        /// Foreign attributes and child elements of `<bo:booleanshape>`.
+        /// Requires the `any` feature.
+        shape_any_extensions: AnyExtensions = shape.any_extensions,
+    });
+
+    foreign_content_getters!(DisplacementMeshObjectView {
+        /// Foreign attributes and child elements of `<d:displacementmesh>`.
+        /// Requires the `any` feature.
+        mesh_any_extensions: AnyExtensions = mesh.any_extensions,
+        /// Foreign attributes of `<d:vertices>`. Requires the `any` feature.
+        vertices_any_extensions: AnyAttributeExtensions = mesh.vertices.any_extensions,
+        /// Foreign attributes of `<d:triangles>`. Requires the `any` feature.
+        triangles_any_extensions: AnyAttributeExtensions = mesh.triangles.any_extensions,
+    });
+
+    foreign_content_getters!(MeshObjectView {
+        /// Foreign attributes of `<vertices>`. Requires the `any` feature.
+        vertices_any_extensions: AnyAttributeExtensions = mesh.vertices.any_extensions,
+        /// Foreign attributes of `<triangles>`. Requires the `any` feature.
+        triangles_any_extensions: AnyAttributeExtensions = mesh.triangles.any_extensions,
+    });
+
+    foreign_content_getters!(MetadataView {
+        /// Foreign attributes of the `<metadata>` entry. Requires the `any` feature.
+        any_extensions: AnyAttributeExtensions = metadata.any_extensions,
+    });
+
+    foreign_content_getters!(BaseMaterialsView {
+        /// Foreign attributes of the base materials group (`<basematerials>`). Requires the `any` feature.
+        any_extensions: AnyAttributeExtensions = materials.any_extensions,
+    });
+
+    impl<'a> BaseMaterialsView<'a> {
+        /// Foreign attributes of the `<base>` entry at `index`, or `None` if there is no such
+        /// entry. Requires the `any` feature.
+        pub fn base_any_extensions(&self, index: usize) -> Option<&'a AnyAttributeExtensions> {
+            self.materials
+                .base
+                .get(index)
+                .map(|base| &base.any_extensions)
+        }
+    }
+
+    impl<'a> MeshObjectView<'a> {
+        /// Foreign attributes of `<t:trianglesets>`, if present. Requires the `any` feature.
+        pub fn triangle_sets_any_extensions(&self) -> Option<&'a AnyAttributeExtensions> {
+            self.mesh
+                .trianglesets
+                .as_ref()
+                .map(|sets| &sets.any_extensions)
+        }
+    }
+}
+
+fn group_metadata<'a>(
+    group: &'a Option<crate::model::domain::metadata::MetadataGroup>,
+) -> &'a [Metadata] {
+    group.as_ref().map_or(&[], |group| &group.metadata)
+}
+
+macro_rules! metadata_group_view_methods {
+    ($view:ident, $($path:ident).+) => {
+        impl<'a> $view<'a> {
+            /// Returns the number of metadata entries in the `<metadatagroup>`.
+            pub fn metadata_count(&self) -> usize {
+                group_metadata(&self.$($path).+.metadatagroup).len()
+            }
+
+            /// Returns an iterator over the metadata entries in the `<metadatagroup>`.
+            pub fn metadata_iter(&self) -> impl Iterator<Item = MetadataView<'a>> + use<'a> {
+                group_metadata(&self.$($path).+.metadatagroup)
+                    .iter()
+                    .map(MetadataView::new)
+            }
+
+            /// Foreign attributes of the `<metadatagroup>`, or `None` if there is no group.
+            /// Requires the `any` feature.
+            #[cfg(feature = "any")]
+            pub fn metadata_group_any_extensions(
+                &self,
+            ) -> Option<&'a crate::model::domain::any_extensions::AnyAttributeExtensions> {
+                self.$($path).+.metadatagroup.as_ref().map(|group| &group.any_extensions)
+            }
+        }
+    };
+}
+
+metadata_group_view_methods!(ItemView, item);
+metadata_group_view_methods!(ObjectView, object);
+metadata_group_view_methods!(MeshObjectView, object);
+metadata_group_view_methods!(DisplacementMeshObjectView, object);
+metadata_group_view_methods!(ComponentsObjectView, object);
+metadata_group_view_methods!(BooleanShapeView, object);
+#[cfg(feature = "any")]
+metadata_group_view_methods!(AnyShapeObjectView, object);

@@ -3,13 +3,16 @@
 #![allow(clippy::needless_lifetimes)]
 
 use crate::model::{
-    domain::model::Model,
+    domain::{model::Model, skipped::SkippedContent},
     query::{
         BooleanShapeView, ComponentsObjectView, DisplacementMeshObjectView, ItemView,
         MeshObjectView, ModelView, ObjectView, SliceStackView,
     },
 };
 use crate::package::ThreemfPackage;
+
+#[cfg(feature = "any")]
+use crate::model::query::AnyShapeObjectView;
 
 /// Package view for an object with origin model path.
 pub struct ObjectPackageView<'a> {
@@ -47,6 +50,15 @@ pub struct ComponentsObjectPackageView<'a> {
 pub struct BooleanShapePackageView<'a> {
     /// The boolean shape view.
     pub view: BooleanShapeView<'a>,
+    /// Path to the model containing this object, if a sub-model.
+    pub origin_model_path: Option<&'a str>,
+}
+
+/// Package view for an object whose shape is a foreign element. Requires the `any` feature.
+#[cfg(feature = "any")]
+pub struct AnyShapeObjectPackageView<'a> {
+    /// The foreign shape object view.
+    pub view: AnyShapeObjectView<'a>,
     /// Path to the model containing this object, if a sub-model.
     pub origin_model_path: Option<&'a str>,
 }
@@ -196,6 +208,27 @@ pub fn get_boolean_shape_objects<'a>(
     })
 }
 
+/// Returns an iterator over package views for all objects whose shape is a foreign element.
+/// Requires the `any` feature.
+#[cfg(feature = "any")]
+pub fn get_any_shape_objects<'a>(
+    package: &'a ThreemfPackage,
+) -> impl Iterator<Item = AnyShapeObjectPackageView<'a>> {
+    iter_models(package).flat_map(|model_ref| {
+        model_ref
+            .model
+            .resources
+            .object
+            .iter()
+            .filter_map(move |o| {
+                AnyShapeObjectView::from_object(o).map(|view| AnyShapeObjectPackageView {
+                    view,
+                    origin_model_path: model_ref.path,
+                })
+            })
+    })
+}
+
 /// Returns an iterator over package views for all build items.
 pub fn get_items<'a>(package: &'a ThreemfPackage) -> impl Iterator<Item = ItemPackageView<'a>> {
     iter_models(package).flat_map(|model_ref| {
@@ -242,4 +275,44 @@ pub fn get_slice_stacks<'a>(
                 origin_model_path: model_ref.path,
             })
     })
+}
+
+/// Returns an iterator over the model parts that dropped foreign content when the package was
+/// read, as `(part path, what was dropped)`; empty if nothing was lost. See
+/// [ThreemfPackage::skipped_content].
+pub fn get_skipped_content<'a>(
+    package: &'a ThreemfPackage,
+) -> impl Iterator<Item = (&'a str, &'a SkippedContent)> {
+    package
+        .skipped_content
+        .iter()
+        .map(|(path, skipped)| (path.as_str(), skipped))
+}
+
+/// Returns an iterator over the models of the package that hold unknown content kept read-only
+/// with the `any-unbounded-read` feature, which writing the package drops, as
+/// `(model part path, namespaces of the content)`; the root model has no path (`None`). Empty if
+/// writing keeps everything that was read. See
+/// [Model::unwritten_content](crate::model::domain::model::Model::unwritten_content).
+#[cfg(feature = "any-unbounded-read")]
+pub fn get_unwritten_content<'a>(
+    package: &'a ThreemfPackage,
+) -> impl Iterator<Item = (Option<&'a str>, SkippedContent)> {
+    iter_models(package).filter_map(|model_ref| {
+        let unwritten = model_ref.model.unwritten_content();
+        (!unwritten.is_empty()).then_some((model_ref.path, unwritten))
+    })
+}
+
+/// Returns an iterator over the files of the archive that are not package parts, as
+/// `(path, bytes)`, kept with the `package-any` feature. See
+/// [ThreemfPackage::unknown_unrelated_parts].
+#[cfg(feature = "package-any")]
+pub fn get_unknown_unrelated_parts<'a>(
+    package: &'a ThreemfPackage,
+) -> impl Iterator<Item = (&'a str, &'a [u8])> {
+    package
+        .unknown_unrelated_parts
+        .iter()
+        .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
 }

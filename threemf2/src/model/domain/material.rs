@@ -35,6 +35,11 @@
 //! </m:texture2dgroup>
 //! ```
 
+use crate::model::domain::any_extensions::{AnyAttributeExtensions, ItemAttributeExtensions};
+#[cfg(any(feature = "read", feature = "write"))]
+use crate::model::domain::xml::xml_item;
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+use crate::model::domain::xml::xml_struct;
 use crate::{
     model::{
         Color, Double, PathResource, ResourceId, ResourceIdCollection, ResourceIndexCollection,
@@ -140,20 +145,33 @@ impl From<String> for BlendMethod {
 ///
 /// A color group defines a set of sRGB colors that can be referenced by index.
 /// The order of colors forms an implicit 0-based index.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(
-    any(feature = "write", feature = "read"),
-    xml(ns(MATERIAL_NS), rename = "colorgroup", force_prefix)
-)]
 pub struct ColorGroup {
     /// Unique identifier for this color group.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub id: ResourceId,
 
     /// Colors in this group, ordered by implicit 0-based index.
     pub color: Vec<ColorElement>,
+
+    /// Foreign attributes (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    ColorGroup {
+        tag: "colorgroup",
+        ns: MATERIAL_NS,
+        attributes: {
+            id: ResourceId,
+        },
+        elements: {
+            color: Vec<ColorElement>,
+        },
+        any: AnyAttributeExtensions,
+    }
 }
 
 /// A single color value in sRGB format.
@@ -177,27 +195,42 @@ pub struct ColorElement {
 ///
 /// A texture 2D group defines UV coordinates for mapping a texture image to mesh vertices.
 /// The order of coordinates forms an implicit 0-based index.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(
-    any(feature = "write", feature = "read"),
-    xml(ns(MATERIAL_NS), rename = "texture2dgroup", force_prefix)
-)]
 pub struct Texture2DGroup {
     /// Unique identifier for this texture coordinate group.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub id: ResourceId,
 
     /// Reference to the texture2d resource to use.
-    #[cfg_attr(
-        any(feature = "write", feature = "read"),
-        xml(attribute, rename = "texid")
-    )]
     pub texid: ResourceId,
 
     /// Texture coordinates in this group, ordered by implicit 0-based index.
     pub tex2coord: Vec<Tex2Coord>,
+
+    /// Foreign attributes (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
+
+    /// Foreign attributes of the individual `tex2coord` entries, by index in [`Self::tex2coord`].
+    ///
+    /// Only populated with the `any` feature.
+    pub tex2coord_any_extensions: ItemAttributeExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    Texture2DGroup {
+        tag: "texture2dgroup",
+        ns: MATERIAL_NS,
+        attributes: {
+            id: ResourceId,
+            texid: ResourceId,
+        },
+        items: {
+            tex2coord: Tex2Coord => tex2coord_any_extensions,
+        },
+        any: AnyAttributeExtensions,
+    }
 }
 
 /// A single texture coordinate (UV) pair.
@@ -220,93 +253,58 @@ pub struct Tex2Coord {
     pub v: Double,
 }
 
-#[cfg(feature = "read")]
-impl<'xml> FromXml<'xml> for Tex2Coord {
-    #[inline]
-    fn matches(id: ::instant_xml::Id<'_>, _: Option<::instant_xml::Id<'_>>) -> bool {
-        id == ::instant_xml::Id {
-            ns: MATERIAL_NS,
-            name: "tex2coord",
-        }
+#[cfg(any(feature = "read", feature = "write"))]
+crate::model::domain::xml::fast_item! {
+    Tex2Coord {
+        tag: "tex2coord",
+        ns: MATERIAL_NS,
+        attributes: {
+            u: Double = number,
+            v: Double = number,
+        },
     }
-    fn deserialize<'cx>(
-        into: &mut Self::Accumulator,
-        _: &'static str,
-        deserializer: &mut ::instant_xml::Deserializer<'cx, 'xml>,
-    ) -> ::std::result::Result<(), ::instant_xml::Error> {
-        use ::instant_xml::Error;
-        use ::instant_xml::de::Node;
-        let mut u: f64 = 0.0;
-        let mut v: f64 = 0.0;
-
-        while let Some(node) = deserializer.next() {
-            let node = node?;
-            match node {
-                Node::Attribute(attr) => {
-                    let id = deserializer.attribute_id(&attr)?;
-
-                    match id.name.as_bytes().first() {
-                        Some(b'u') => {
-                            u = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default()
-                        }
-                        Some(b'v') => {
-                            v = lexical_core::parse(attr.value.as_bytes()).unwrap_or_default()
-                        }
-                        _ => {}
-                    };
-                }
-                Node::Open(data) => {
-                    let mut nested = deserializer.nested(data);
-                    nested.ignore()?;
-                }
-                Node::Text(_) => {}
-                _ => {
-                    return Err(Error::UnexpectedNode("Unexpected".to_owned()));
-                }
-            }
-        }
-
-        *into = Some(Self {
-            u: Double::new(u),
-            v: Double::new(v),
-        });
-        Ok(())
-    }
-
-    type Accumulator = Option<Self>;
-    const KIND: ::instant_xml::Kind = ::instant_xml::Kind::Element;
 }
 
 /// Container for composite material definitions.
 ///
 /// Composite materials are created by mixing 2 or more base materials in defined ratios.
 /// Each composite represents a specific mixture ratio of the materials.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(
-    any(feature = "write", feature = "read"),
-    xml(ns(MATERIAL_NS), rename = "compositematerials", force_prefix)
-)]
 pub struct CompositeMaterials {
     /// Unique identifier for this composite material group.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub id: ResourceId,
 
     /// Reference to the base materials group containing the constituent materials.
-    #[cfg_attr(
-        any(feature = "write", feature = "read"),
-        xml(attribute, rename = "matid")
-    )]
     pub matid: ResourceId,
 
     /// Space-delimited list of material indices from the base materials group.
     /// These are the constituents that will be mixed.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub matindices: ResourceIndexCollection,
 
     /// Composite definitions, ordered by implicit 0-based index.
     pub composite: Vec<Composite>,
+
+    /// Foreign attributes (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    CompositeMaterials {
+        tag: "compositematerials",
+        ns: MATERIAL_NS,
+        attributes: {
+            id: ResourceId,
+            matid: ResourceId,
+            matindices: ResourceIndexCollection,
+        },
+        elements: {
+            composite: Vec<Composite>,
+        },
+        any: AnyAttributeExtensions,
+    }
 }
 
 /// A single composite material definition.
@@ -319,6 +317,10 @@ pub struct Composite {
     /// Values are in range [0, 1]. If the sum is zero, all values are treated as equal.
     pub values: Vec<Double>,
 }
+
+// Color and composite entries have no foreign content slot.
+#[cfg(feature = "any")]
+crate::model::domain::any::namespaces::no_foreign_content!(ColorElement, Composite);
 
 #[cfg(feature = "write")]
 impl ToXml for Composite {
@@ -376,6 +378,8 @@ impl<'xml> instant_xml::FromXml<'xml> for Composite {
             return Err(instant_xml::Error::DuplicateValue(field));
         }
 
+        use crate::model::domain::xml::rt;
+
         let mut values: Vec<Double> = Vec::new();
 
         while let Some(node) = deserializer.next() {
@@ -383,6 +387,17 @@ impl<'xml> instant_xml::FromXml<'xml> for Composite {
             match node {
                 instant_xml::de::Node::Attribute(attr) => {
                     let id = deserializer.attribute_id(&attr)?;
+                    // Schema attributes are unqualified; prefixed ones belong to other namespaces.
+                    if !id.ns.is_empty() {
+                        rt::keep_foreign_attribute(
+                            &mut (),
+                            id,
+                            MATERIAL_NS,
+                            attr.prefix,
+                            &attr.value,
+                        );
+                        continue;
+                    }
                     if id.name == "values" && !attr.value.is_empty() {
                         values = attr
                             .value
@@ -395,8 +410,9 @@ impl<'xml> instant_xml::FromXml<'xml> for Composite {
                     }
                 }
                 instant_xml::de::Node::Open(data) => {
+                    let id = deserializer.element_id(&data)?;
                     let mut nested = deserializer.nested(data);
-                    nested.ignore()?;
+                    rt::keep_foreign_element(&mut (), &mut nested, id, MATERIAL_NS)?;
                 }
                 _ => {}
             }
@@ -415,48 +431,76 @@ impl<'xml> instant_xml::FromXml<'xml> for Composite {
 /// Multi-properties allow layering multiple property types (e.g., material + color + texture)
 /// to create complex material appearances. Properties are blended in the order specified
 /// by the `pids` attribute.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(
-    any(feature = "write", feature = "read"),
-    xml(ns(MATERIAL_NS), rename = "multiproperties", force_prefix)
-)]
 pub struct MultiProperties {
     /// Unique identifier for this multi-property group.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub id: ResourceId,
 
     /// Space-delimited list of property group IDs to layer.
     /// First element should be the material (base or composite), followed by color/texture layers.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub pids: ResourceIdCollection,
 
     /// Optional space-delimited list of blend methods for each layer.
     /// One value per layer after the first. Defaults to "mix" if not specified.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub blendmethods: Option<StrResource>,
 
     /// Multi-property index combinations, ordered by implicit 0-based index.
     pub multi: Vec<Multi>,
+
+    /// Foreign attributes (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
+
+    /// Foreign attributes of the individual `multi` entries, by index in [`Self::multi`].
+    ///
+    /// Only populated with the `any` feature.
+    pub multi_any_extensions: ItemAttributeExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    MultiProperties {
+        tag: "multiproperties",
+        ns: MATERIAL_NS,
+        attributes: {
+            id: ResourceId,
+            pids: ResourceIdCollection,
+            blendmethods: Option<StrResource>,
+        },
+        items: {
+            multi: Multi => multi_any_extensions,
+        },
+        any: AnyAttributeExtensions,
+    }
 }
 
 /// A single multi-property index combination.
 ///
 /// The `pindices` attribute is a space-delimited list of property indices, one for each
 /// property group specified in the parent `MultiProperties.pids` attribute.
-#[cfg_attr(feature = "read", derive(FromXml))]
 #[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
 #[cfg_attr(
-    any(feature = "write", feature = "read"),
+    feature = "write",
     xml(ns(MATERIAL_NS), rename = "multi", force_prefix)
 )]
 pub struct Multi {
     /// Space-delimited list of property indices.
     /// Indices correspond to the property groups listed in `MultiProperties.pids`.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
+    #[cfg_attr(feature = "write", xml(attribute))]
     pub pindices: ResourceIndexCollection,
+}
+
+#[cfg(any(feature = "read", feature = "write"))]
+xml_item! {
+    Multi {
+        tag: "multi",
+        ns: MATERIAL_NS,
+        attributes: {
+            pindices: ResourceIndexCollection,
+        },
+    }
 }
 
 /// Type of the Texture image
@@ -553,37 +597,47 @@ impl TextureContentType {
 ///
 /// References an image file in the 3MF package that can be used for texture mapping.
 /// The texture is referenced by `Texture2DGroup` elements via the `texid` attribute.
-#[cfg_attr(feature = "read", derive(FromXml))]
-#[cfg_attr(feature = "write", derive(ToXml))]
 #[derive(Debug, PartialEq, Clone)]
-#[cfg_attr(
-    any(feature = "write", feature = "read"),
-    xml(ns(MATERIAL_NS), rename = "texture2d", force_prefix)
-)]
 pub struct Texture2D {
     /// Unique identifier for this texture resource.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub id: ResourceId,
 
     /// Path to the texture image part within the 3MF package.
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub path: PathResource,
 
     /// Content type of the texture image. Must be "image/jpeg" or "image/png".
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub contenttype: TextureContentType,
 
     /// Tile style for u-coordinates outside `[0,1]` range. Defaults to "wrap".
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub tilestyleu: Option<TileStyle>,
 
     /// Tile style for v-coordinates outside `[0,1]` range. Defaults to "wrap".
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub tilestylev: Option<TileStyle>,
 
     /// Filter to apply when scaling the texture. Defaults to "auto".
-    #[cfg_attr(any(feature = "write", feature = "read"), xml(attribute))]
     pub filter: Option<Filter>,
+
+    /// Foreign attributes (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    Texture2D {
+        tag: "texture2d",
+        ns: MATERIAL_NS,
+        attributes: {
+            id: ResourceId,
+            path: PathResource,
+            contenttype: TextureContentType,
+            tilestyleu: Option<TileStyle>,
+            tilestylev: Option<TileStyle>,
+            filter: Option<Filter>,
+        },
+        any: AnyAttributeExtensions,
+    }
 }
 
 #[cfg(feature = "write")]
@@ -624,6 +678,7 @@ mod write_tests {
                     color: Color::from_hex("#00FF00").unwrap(),
                 },
             ],
+            any_extensions: Default::default(),
         };
         let colorgroup_string = to_string(&colorgroup).unwrap();
 
@@ -664,6 +719,8 @@ mod write_tests {
                     v: 1.0.into(),
                 },
             ],
+            any_extensions: Default::default(),
+            tex2coord_any_extensions: Default::default(),
         };
         let texture2dgroup_string = to_string(&texture2dgroup).unwrap();
 
@@ -710,6 +767,7 @@ mod write_tests {
                     values: vec![Double::new(0.5), Double::new(0.5)],
                 },
             ],
+            any_extensions: Default::default(),
         };
         let compositematerials_string = to_string(&compositematerials).unwrap();
 
@@ -745,6 +803,8 @@ mod write_tests {
                     pindices: ResourceIndexCollection::from(vec![1, 2, 3]),
                 },
             ],
+            any_extensions: Default::default(),
+            multi_any_extensions: Default::default(),
         };
         let multiproperties_string = to_string(&multiproperties).unwrap();
 
@@ -764,6 +824,7 @@ mod write_tests {
             tilestyleu: Some(TileStyle::Wrap),
             tilestylev: Some(TileStyle::Mirror),
             filter: Some(Filter::Linear),
+            any_extensions: Default::default(),
         };
         let texture2d_string = to_string(&texture2d).unwrap();
 
@@ -784,6 +845,7 @@ mod write_tests {
             tilestyleu: None,
             tilestylev: None,
             filter: None,
+            any_extensions: Default::default(),
         };
         let texture2d_string = to_string(&texture2d).unwrap();
 
@@ -864,6 +926,7 @@ mod memory_optimized_read_tests {
                         color: Color::from_hex("#00FF00").unwrap(),
                     },
                 ],
+                any_extensions: Default::default(),
             }
         );
     }
@@ -908,6 +971,8 @@ mod memory_optimized_read_tests {
                         v: 1.0.into()
                     },
                 ],
+                any_extensions: Default::default(),
+                tex2coord_any_extensions: Default::default(),
             }
         );
     }
@@ -947,6 +1012,7 @@ mod memory_optimized_read_tests {
                         values: vec![Double::new(0.5), Double::new(0.5)]
                     },
                 ],
+                any_extensions: Default::default(),
             }
         );
     }
@@ -986,6 +1052,8 @@ mod memory_optimized_read_tests {
                         pindices: ResourceIndexCollection::from(vec![1, 2, 3])
                     },
                 ],
+                any_extensions: Default::default(),
+                multi_any_extensions: Default::default(),
             }
         );
     }
@@ -1023,6 +1091,7 @@ mod memory_optimized_read_tests {
                 tilestyleu: None,
                 tilestylev: None,
                 filter: None,
+                any_extensions: Default::default(),
             }
         );
     }

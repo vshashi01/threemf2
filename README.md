@@ -45,7 +45,8 @@ threemf2 provides:
   - Easy reading of data through query APIs.
   - Easy creation of 3MF Model through builder APIs. See [`builder_example.rs`](examples/builder_example.rs) for the most basic starter guide.
 - **Extension Support**: All 3MF extensions (Production, Beam Lattice, etc.) are always available — they are not behind feature flags because spec compliance is a core goal.
-- **Custom Parts**: Support for known parts (thumbnails) and unknown parts (custom XML data)
+- **Custom Parts**: Support for known parts (thumbnails) and unknown parts (custom XML data). Files that a relationship points to are kept as unknown parts; other files in the archive, such as PrusaSlicer's `Metadata/Slic3r_PE.config`, are dropped when reading, or kept as unrelated parts with the `package-any` feature
+- **Foreign Content** (`any` feature): XML from extensions this library does not model (`xs:any` / `xs:anyAttribute`) is kept when reading and written back, and can be read, added or changed through the query and builder APIs
 
 ## Quick Start
 
@@ -101,6 +102,44 @@ let mut bytes: Vec<u8> = vec![];
 package.write(std::io::Cursor::new(&mut bytes)).unwrap();
 ```
 
+### Foreign extension content
+
+With the `any` feature, elements and attributes in other namespaces are kept wherever the 3MF schemas allow them (objects, meshes, vertices, build items, materials, slices, ...). Each type has an `any_extensions` field, and list types such as vertices also keep the content of each entry. Without the feature, these containers stay empty and foreign content is skipped when reading. The package readers report the namespaces of the skipped content per model part (`ThreemfPackage::skipped_content`, `package::query::get_skipped_content`, `ThreemfPackageLazyReader::skipped_content`), so you can tell when enabling `any` would keep it.
+
+Foreign content is held as [`AnyElement`](threemf2/src/model/domain/foreign/any.rs) and `AnyAttribute` values:
+
+```rust
+use threemf2::model::domain::any::AnyElement;
+
+const ACME_NS: &str = "http://acme.example/3mf/labels/2026";
+
+let label = AnyElement::new(ACME_NS, "label")?
+    .with_prefix_hint("acme")
+    .with_attribute(ACME_NS, "code", "42")?
+    .with_text("Print with brim");
+
+builder.add_mesh_object(|obj| {
+    // ...
+    obj.any_attribute(ACME_NS, "batch", "A-17")?
+        .any_element(label)?;
+    Ok(())
+})?;
+
+// Reading it back through the query API
+for object in threemf2::model::query::get_objects_from_model(&package.root) {
+    let batch = object.any_attribute(ACME_NS, "batch");
+    for element in object.any_elements_in(ACME_NS) {
+        // ...
+    }
+}
+```
+
+- **Typed extensions**: `AnyElement::encode(&value)` and `element.decode::<T>()` convert between an `AnyElement` and your own struct deriving `instant_xml::ToXml` / `FromXml` (use the same `instant-xml` version as this crate). Foreign attributes work the same way with `AnyAttributes::encode(&value)` and `attributes.decode::<T>(ns, name)`, where `ns` / `name` give the element the attributes are on (add an encoded set with `AnyAttributes::extend`). See [`extension_element.rs`](threemf2/examples/extension_element.rs).
+- **Namespaces**: foreign content must not use the 3MF core namespace, or the namespace of the extension element that holds it. Its namespaces are declared when written; `with_prefix_hint` picks the prefix, and the prefixes of unknown extensions listed in `requiredextensions` / `recommendedextensions` are reused.
+- **Foreign object shapes**: an object whose shape is a foreign element (instead of a mesh, components or a boolean shape) is read as `ObjectKind::Any`. Build one with `ModelBuilder::add_any_shape_object`, and query them with `get_any_shape_objects`.
+- **Mutable access**: builders give `*_any_extensions_mut()` accessors for each slot, for example `vertices_any_extensions_mut()` on a mesh, and the query views have the matching `*_any_extensions()` getters.
+- **Cost**: keeping foreign content makes reading a few percent slower on files with many small elements (many objects or build items), even when they have no foreign content.
+
 ## Performance Options
 
 - **Memory-Optimized-Read**: Lower memory usage, good for large files.
@@ -127,6 +166,15 @@ This crate uses optional Cargo features to control functionality. Enable only wh
 - `package-read` — Package reading with memory optimization (requires `read`)
 - `package-lazy-read` — Lazy loading functionality (requires `package-read`)
 
+### Extension Content Features
+
+- `any` — Keep foreign XML content (`xs:any` / `xs:anyAttribute`) when reading and write it back, and enable the `AnyElement` API and foreign object shapes (`ObjectKind::Any`). Not enabled by default.
+- `any-unbounded-read` — With `any`, also keep the unknown content that the schemas' `##other` rule excludes, such as an unmodelled attribute of an extension element (`displaypropertiesid` on `<m:colorgroup>`), an unprefixed attribute or an element in the parent's own namespace. It is read-only (`UnboundedContent`, through `unbounded()` on the slots and tables and `unbounded_content()` on the views) and is never written, so that the files written stay within the schemas; `Model::unwritten_content` and `package::query::get_unwritten_content` list what writing drops. Not enabled by default.
+
+### Package Content Features
+
+- `package-any` — Keep the files of the archive that are not package parts (neither `[Content_Types].xml`, a relationships file nor the target of a relationship), such as PrusaSlicer's `Metadata/Slic3r_PE.config`. They are read into `ThreemfPackage::unknown_unrelated_parts` (`package::query::get_unknown_unrelated_parts`; `unknown_unrelated_part_paths` and `with_unknown_unrelated_part` on the lazy reader), written back as bytes, and can be added with `ThreemfPackageBuilder::add_unknown_unrelated_part`. Not enabled by default.
+
 ### Utility Features
 
 - `uuid` — Enable UUID validation for Production extension data (requires the `uuid` crate)
@@ -149,6 +197,9 @@ threemf2 = { version = "0.4.0", features = ["package-lazy-read"], default-featur
 
 # With UUID validation
 threemf2 = { version = "0.4.0", features = ["uuid"] }
+
+# Keep foreign extension content
+threemf2 = { version = "0.4.0", features = ["any"] }
 ```
 
 ## Examples
@@ -159,12 +210,13 @@ The [examples/](examples/) directory contains runnable examples for different us
 - **`builder_example.rs`** — Using ModelBuilder for ergonomic model construction
 - **`builder_beamlattice_example.rs`** — Building models with beam lattice extensions
 - **`unpack.rs`** — Lazy loading with `ThreemfPackageLazyReader`
-- **`package_memory_optimized_read.rs`** — Memory-efficient reading
+- **`package_read.rs`** — Memory-efficient reading
 - **`string_extraction.rs`** — Access raw XML content
 - **`beamlattice_write.rs`** — Working with beam lattice extensions
 - **`query_example.rs`** — Using the query API to inspect package contents
 - **`boolean_write.rs`** — Creating boolean shape objects
 - **`slice_write.rs`** — Creating slice stack data
+- **`extension_element.rs`** — Adding a typed foreign extension element to an object and reading it back (`any` feature)
 
 Run examples with:
 
@@ -172,6 +224,7 @@ Run examples with:
 cargo run --example write --features package-write
 cargo run --example unpack --features package-lazy-read
 cargo run --example query_example --features package-read,uuid
+cargo run --example extension_element --features any
 ```
 
 ## Benchmarks
@@ -179,9 +232,12 @@ cargo run --example query_example --features package-read,uuid
 The benchmarks use Criterion.rs as the benchmark harness on stable Rust channel.
 Benchmarks are located in the `threemf2-benches` crate. To run them, use `cargo bench --package threemf2-benches`. The files used for the benchmarks are on Git LFS, so ensure `git lfs` is enabled.
 
-- **reader** — Benchmarks the different deserialization.
-- **threemf_reader** — Benchmarks the different reader methods on `ThreemfPackage`.
-- **threemf_write** — Benchmarks the writer method on a full 3MF package.
+- **reader** — Benchmarks deserializing a large model file directly.
+- **threemf_reader_multi** — Benchmarks reading mesh packages of different sizes with `ThreemfPackage`.
+- **threemf_reader_slices** — Benchmarks reading packages with slice data.
+- **threemf_writer** — Benchmarks the writer method on a full 3MF package.
+
+Enable the `any` feature of `threemf2-benches` (`--features any`) to measure reading with foreign content kept.
 
 ## API Overview
 
