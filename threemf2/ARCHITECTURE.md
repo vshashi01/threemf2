@@ -244,6 +244,8 @@ The content itself is owned ([foreign/any.rs](src/model/domain/foreign/any.rs)):
 
 **Skipped content.** Reading reports the foreign content it drops ([foreign/skipped.rs](src/model/domain/foreign/skipped.rs)): all of it without the `any` feature, and with it the content the types have no place for (such as a foreign element where only foreign attributes are kept). The package readers record a `SkippedContent`, the set of dropped namespaces, for each model part: `ThreemfPackage::skipped_content` (also `package::query::get_skipped_content`) and `ThreemfPackageLazyReader::skipped_content(path)`. The readers drop content through `rt::keep_foreign_attribute` / `rt::keep_foreign_element`, which add to a thread-local recording that the package reader opens around each model part.
 
+**Unbounded content (`any-unbounded-read`).** With this feature the readers also keep the content outside the `##other` rule that the type does not model: attributes and elements without namespace, in the core namespace or in the element's own namespace, and foreign content the slot has no storage for. `rt::keep_foreign_attribute` / `rt::keep_foreign_element` put it in an `UnboundedContent` of the slot (a boxed `unbounded` field, `None` until something is kept) or, for list entries, in a separate index table of the `ItemAttributeExtensions` / `ItemAnyExtensions`. Types without a slot (`()`) still drop it. It is read-only: the public API cannot add to it, and the writer never looks at it, so the files written stay within the schemas. `Model::unwritten_content` collects its namespaces with the same `ForeignContent` walk (in an "unwritten" mode of the `NamespaceCollector`), and `package::query::get_unwritten_content` lists it per model part. The content is no longer reported as skipped, since it was kept.
+
 ### 7.2. Reading
 
 The generated readers match the listed attributes and child elements first. Anything else is captured if it is foreign to the element and the element has a slot for it, and skipped otherwise. List readers report the foreign content of each entry to the list's per-entry table.
@@ -291,7 +293,7 @@ The crate uses Cargo features to control compilation of serialization, package I
 | ------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | **Serialization**   | `write`, `read`                                     | XML serialization and deserialization of the 3MF types.                             |
 | **Package I/O**     | `package-write`, `package-read`, `package-lazy-read` | Controls which ZIP I/O types and methods are compiled.                              |
-| **Foreign content** | `any`                                               | Keeps foreign XML content when reading and writes it back (see [Section 7](#7-foreign-content-any-feature)). |
+| **Foreign content** | `any`, `any-unbounded-read` | Keeps foreign XML content when reading and writes it back; `any-unbounded-read` also keeps the content outside the `##other` rule, read-only (see [Section 7](#7-foreign-content-any-feature)). |
 | **Utility**         | `uuid`                                              | Enables UUID validation for Production extension data.                              |
 
 ### 9.2. Default features

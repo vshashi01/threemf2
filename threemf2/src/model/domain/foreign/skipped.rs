@@ -17,6 +17,10 @@ use std::cell::RefCell;
 /// place for it (such as a foreign element on an element that only allows foreign attributes,
 /// or an attribute name that cannot be represented). Unknown content in a 3MF namespace the
 /// crate implements is invalid rather than foreign, and is not reported.
+///
+/// With the `any-unbounded-read` feature, that unknown content is kept read-only instead, and the
+/// same type lists what writing a model drops (`Model::unwritten_content`),
+/// with `""` for content without namespace.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SkippedContent {
     namespaces: BTreeSet<String>,
@@ -36,6 +40,14 @@ impl SkippedContent {
     /// Returns `true` if content in the namespace `ns` was dropped.
     pub fn contains(&self, ns: &str) -> bool {
         self.namespaces.contains(ns)
+    }
+
+    /// The report of the given namespaces.
+    #[cfg(feature = "any-unbounded-read")]
+    pub(crate) fn from_namespaces<'a>(namespaces: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            namespaces: namespaces.into_iter().map(str::to_owned).collect(),
+        }
     }
 }
 

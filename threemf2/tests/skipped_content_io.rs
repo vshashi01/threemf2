@@ -19,8 +19,9 @@ mod tests {
     /// A model with foreign content in a slot of every kind:
     /// - `a`: an attribute on `<model>`, kept with `any`
     /// - `b`: an attribute on `<metadata>`, kept with `any`
-    /// - `c`: an element in `<metadata>`, which keeps only attributes
-    /// - `d`: an element in `<vertex>`, which keeps only attributes
+    /// - `c`: an element in `<metadata>`, which keeps only attributes (kept read-only with
+    ///   `any-unbounded-read`)
+    /// - `d`: an element in `<vertex>`, which keeps no elements
     const FOREIGN_MODEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
     xmlns:a="http://example.com/a" xmlns:b="http://example.com/b"
@@ -89,7 +90,9 @@ mod tests {
 
     /// The namespaces the foreign model is expected to report.
     fn expected_namespaces() -> Vec<&'static str> {
-        if cfg!(feature = "any") {
+        if cfg!(feature = "any-unbounded-read") {
+            vec!["http://example.com/d"]
+        } else if cfg!(feature = "any") {
             vec!["http://example.com/c", "http://example.com/d"]
         } else {
             vec![
@@ -138,7 +141,7 @@ mod tests {
                 skipped.namespaces().collect::<Vec<_>>(),
                 expected_namespaces()
             );
-            assert!(skipped.contains("http://example.com/c"));
+            assert!(skipped.contains("http://example.com/d"));
         }
 
         let package =

@@ -82,6 +82,21 @@ xml_struct! {
     }
 }
 
+#[cfg(feature = "any-unbounded-read")]
+impl Model {
+    /// The namespaces of the unknown content kept read-only with the `any-unbounded-read`
+    /// feature, which writing this model drops (see
+    /// [`UnboundedContent`](crate::model::domain::any_extensions::UnboundedContent)); `""` for
+    /// content without namespace. Empty if writing keeps everything that was read.
+    pub fn unwritten_content(&self) -> crate::model::domain::skipped::SkippedContent {
+        use crate::model::domain::any::namespaces::{ForeignContent, NamespaceCollector};
+
+        let mut collector = NamespaceCollector::unwritten();
+        self.collect_namespaces(&mut collector);
+        crate::model::domain::skipped::SkippedContent::from_namespaces(collector.into_uris())
+    }
+}
+
 /// Model measurement unit, default is millimeter
 #[cfg_attr(feature = "read", derive(FromXml))]
 #[cfg_attr(feature = "write", derive(ToXml))]

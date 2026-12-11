@@ -81,13 +81,16 @@ macro_rules! xml_list {
                     match node {
                         Node::Attribute(attr) => {
                             let Ok(id) = deserializer.attribute_id(&attr) else { continue };
-                            if id.ns.is_empty() && !attr.value.is_empty() {
+                            if id.ns.is_empty() {
                                 #[allow(clippy::match_single_binding)]
                                 match id.name {
                                     $(
+                                        // An empty value leaves the field unset; it is not unknown content.
                                         stringify!($afield) => {
-                                            let value = attr.value.as_bytes();
-                                            rt::fast_item!(@assign $kind $aty, $afield, value);
+                                            if !attr.value.is_empty() {
+                                                let value = attr.value.as_bytes();
+                                                rt::fast_item!(@assign $kind $aty, $afield, value);
+                                            }
                                             continue;
                                         }
                                     )*

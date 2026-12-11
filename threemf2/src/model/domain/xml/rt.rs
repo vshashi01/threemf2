@@ -45,6 +45,10 @@ use crate::model::domain::any_extensions::AnySlot;
 /// Keeps the attribute `id` in `slot` if it is foreign to `own`, the namespace of the element
 /// being read; ignores it otherwise. A foreign attribute the slot cannot keep is reported as
 /// skipped (see [`skipped`](crate::model::domain::skipped)).
+///
+/// With `any-unbounded-read`, an attribute the slot cannot keep as foreign content (not foreign to
+/// `own`, or no attribute storage) is kept read-only with its unknown content instead, unless
+/// the type has no slot (`()`).
 #[cfg(feature = "read")]
 #[allow(unused_variables)]
 pub(crate) fn keep_foreign_attribute(
@@ -55,8 +59,15 @@ pub(crate) fn keep_foreign_attribute(
     value: &str,
 ) {
     #[cfg(feature = "any")]
-    if let Some(attributes) = slot.slot_attributes_mut() {
+    if crate::model::domain::any::is_foreign_for(id.ns, own)
+        && let Some(attributes) = slot.slot_attributes_mut()
+    {
         crate::model::domain::any::read::capture_attribute(attributes, id, own, prefix, value);
+        return;
+    }
+    #[cfg(feature = "any-unbounded-read")]
+    if let Some(unbounded) = slot.slot_unbounded_mut() {
+        crate::model::domain::any::read::capture_unbounded_attribute(unbounded, id, prefix, value);
         return;
     }
     skip(id.ns, own);
@@ -65,6 +76,9 @@ pub(crate) fn keep_foreign_attribute(
 /// Reads the child element `id`, whose start tag was just consumed, into `slot` if it is foreign
 /// to `own` and the slot keeps elements; skips it otherwise, reporting it as skipped if it is
 /// foreign.
+///
+/// With `any-unbounded-read`, an element the slot cannot keep as foreign content is kept
+/// read-only with its unknown content instead, unless the type has no slot (`()`).
 #[cfg(feature = "read")]
 #[allow(unused_variables)]
 pub(crate) fn keep_foreign_element<'xml>(
@@ -81,6 +95,12 @@ pub(crate) fn keep_foreign_element<'xml>(
             deserializer,
             id,
         )?);
+        return Ok(());
+    }
+    #[cfg(feature = "any-unbounded-read")]
+    if let Some(unbounded) = slot.slot_unbounded_mut() {
+        let element = crate::model::domain::any::read::read_element(deserializer, id)?;
+        unbounded.elements.push(element);
         return Ok(());
     }
     skip(id.ns, own);

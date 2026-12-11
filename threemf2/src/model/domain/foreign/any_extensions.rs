@@ -35,6 +35,48 @@ pub enum AnyError {
     InvalidName(String),
 }
 
+/// Unknown content kept while reading with the `any-unbounded-read` feature, that the slot's
+/// `##other` rule excludes or that the element has no slot for: attributes and child elements
+/// without namespace, in the 3MF core namespace or in the element's own namespace, such as an
+/// unmodelled attribute of an extension element.
+///
+/// It is read-only and never written: writing a model drops it, so that what is written stays
+/// within the schema. [`Model::unwritten_content`](crate::model::domain::model::Model::unwritten_content)
+/// lists what a model would drop.
+#[cfg(feature = "any-unbounded-read")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnboundedContent {
+    pub(crate) attributes: AnyAttributes,
+    pub(crate) elements: Vec<AnyElement>,
+}
+
+#[cfg(feature = "any-unbounded-read")]
+impl UnboundedContent {
+    /// A shared empty value, for slots that have read no unbounded content.
+    pub(crate) fn empty() -> &'static Self {
+        static EMPTY: UnboundedContent = UnboundedContent {
+            attributes: AnyAttributes::new_const(),
+            elements: Vec::new(),
+        };
+        &EMPTY
+    }
+
+    /// The attributes, in any namespace except `xmlns`.
+    pub fn attributes(&self) -> &AnyAttributes {
+        &self.attributes
+    }
+
+    /// The child elements, in document order.
+    pub fn elements(&self) -> &[AnyElement] {
+        &self.elements
+    }
+
+    /// Returns `true` if there are no attributes and elements.
+    pub fn is_empty(&self) -> bool {
+        self.attributes.is_empty() && self.elements.is_empty()
+    }
+}
+
 /// Foreign attributes and elements of an element with `xs:anyAttribute` and `xs:any` slots.
 ///
 /// Only populated with the `any` feature; empty and zero-sized otherwise.
@@ -44,6 +86,8 @@ pub struct AnyExtensions {
     pub(crate) attributes: AnyAttributes,
     #[cfg(feature = "any")]
     pub(crate) elements: Vec<AnyElement>,
+    #[cfg(feature = "any-unbounded-read")]
+    pub(crate) unbounded: Option<Box<UnboundedContent>>,
 }
 
 impl AnyExtensions {
@@ -109,6 +153,15 @@ impl AnyExtensions {
     pub fn is_empty(&self) -> bool {
         self.attributes.is_empty() && self.elements.is_empty()
     }
+
+    /// Returns `true` if unknown content was kept with `any-unbounded-read`.
+    #[cfg(feature = "read")]
+    pub(crate) fn has_unbounded(&self) -> bool {
+        #[cfg(feature = "any-unbounded-read")]
+        return self.unbounded.is_some();
+        #[cfg(not(feature = "any-unbounded-read"))]
+        false
+    }
 }
 
 /// Foreign attributes of an element that only has an `xs:anyAttribute` slot.
@@ -118,6 +171,8 @@ impl AnyExtensions {
 pub struct AnyAttributeExtensions {
     #[cfg(feature = "any")]
     pub(crate) attributes: AnyAttributes,
+    #[cfg(feature = "any-unbounded-read")]
+    pub(crate) unbounded: Option<Box<UnboundedContent>>,
 }
 
 impl AnyAttributeExtensions {
@@ -151,6 +206,25 @@ impl AnyAttributeExtensions {
     }
 }
 
+/// Implements the `unbounded` getter of the slot types.
+#[cfg(feature = "any-unbounded-read")]
+macro_rules! unbounded_getter {
+    ($($ty:ty),*) => {
+        $(
+            impl $ty {
+                /// Unknown content kept while reading with the `any-unbounded-read` feature, outside
+                /// the `##other` rule (see [`UnboundedContent`]). It is read-only and never written.
+                pub fn unbounded(&self) -> &UnboundedContent {
+                    self.unbounded.as_deref().unwrap_or(UnboundedContent::empty())
+                }
+            }
+        )*
+    };
+}
+
+#[cfg(feature = "any-unbounded-read")]
+unbounded_getter!(AnyExtensions, AnyAttributeExtensions, AnyElementExtensions);
+
 /// Common access to the foreign content slots ([`AnyExtensions`], [`AnyAttributeExtensions`],
 /// [`AnyElementExtensions`], or `()` for none) for the generated read/write code. Slots without
 /// attribute or element storage return `None` for it.
@@ -169,6 +243,17 @@ pub(crate) trait AnySlot {
     /// `None` if the slot cannot hold elements.
     #[cfg(feature = "any")]
     fn slot_elements_mut(&mut self) -> Option<&mut Vec<AnyElement>>;
+    /// The unknown content read outside the `##other` rule; `None` if there is none.
+    #[cfg(feature = "any-unbounded-read")]
+    fn slot_unbounded(&self) -> Option<&UnboundedContent> {
+        None
+    }
+    /// Storage for the unknown content read outside the `##other` rule; `None` if the slot
+    /// keeps none (`()`).
+    #[cfg(feature = "any-unbounded-read")]
+    fn slot_unbounded_mut(&mut self) -> Option<&mut UnboundedContent> {
+        None
+    }
 }
 
 impl AnySlot for AnyExtensions {
@@ -187,6 +272,14 @@ impl AnySlot for AnyExtensions {
     #[cfg(feature = "any")]
     fn slot_elements_mut(&mut self) -> Option<&mut Vec<AnyElement>> {
         Some(&mut self.elements)
+    }
+    #[cfg(feature = "any-unbounded-read")]
+    fn slot_unbounded(&self) -> Option<&UnboundedContent> {
+        self.unbounded.as_deref()
+    }
+    #[cfg(feature = "any-unbounded-read")]
+    fn slot_unbounded_mut(&mut self) -> Option<&mut UnboundedContent> {
+        Some(self.unbounded.get_or_insert_with(Default::default))
     }
 }
 
@@ -207,6 +300,14 @@ impl AnySlot for AnyAttributeExtensions {
     fn slot_elements_mut(&mut self) -> Option<&mut Vec<AnyElement>> {
         None
     }
+    #[cfg(feature = "any-unbounded-read")]
+    fn slot_unbounded(&self) -> Option<&UnboundedContent> {
+        self.unbounded.as_deref()
+    }
+    #[cfg(feature = "any-unbounded-read")]
+    fn slot_unbounded_mut(&mut self) -> Option<&mut UnboundedContent> {
+        Some(self.unbounded.get_or_insert_with(Default::default))
+    }
 }
 
 /// Foreign child elements of an element that only has an `xs:any` slot (no `xs:anyAttribute`),
@@ -217,6 +318,8 @@ impl AnySlot for AnyAttributeExtensions {
 pub struct AnyElementExtensions {
     #[cfg(feature = "any")]
     pub(crate) elements: Vec<AnyElement>,
+    #[cfg(feature = "any-unbounded-read")]
+    pub(crate) unbounded: Option<Box<UnboundedContent>>,
 }
 
 impl AnyElementExtensions {
@@ -283,6 +386,14 @@ impl AnySlot for AnyElementExtensions {
     fn slot_elements_mut(&mut self) -> Option<&mut Vec<AnyElement>> {
         Some(&mut self.elements)
     }
+    #[cfg(feature = "any-unbounded-read")]
+    fn slot_unbounded(&self) -> Option<&UnboundedContent> {
+        self.unbounded.as_deref()
+    }
+    #[cfg(feature = "any-unbounded-read")]
+    fn slot_unbounded_mut(&mut self) -> Option<&mut UnboundedContent> {
+        Some(self.unbounded.get_or_insert_with(Default::default))
+    }
 }
 
 /// No slot, for elements whose schema type allows no foreign content: what is read is dropped
@@ -325,6 +436,10 @@ pub(crate) trait ItemTable: Default {
     /// the table stays sorted. What the table has no storage for is reported as skipped.
     #[cfg(all(feature = "any", feature = "read"))]
     fn push_read(&mut self, index: usize, content: AnyExtensions);
+
+    /// The unknown content of the entries, kept outside the `##other` rule.
+    #[cfg(feature = "any-unbounded-read")]
+    fn unbounded_parts(&self) -> impl Iterator<Item = &UnboundedContent>;
 }
 
 /// Generates a per-entry table type and its sorted-map API for the entry type `$entry`.
@@ -338,6 +453,8 @@ macro_rules! item_table {
         pub struct $name {
             #[cfg(feature = "any")]
             pub(crate) entries: Vec<(usize, $entry)>,
+            #[cfg(feature = "any-unbounded-read")]
+            pub(crate) unbounded: Vec<(usize, UnboundedContent)>,
         }
 
         impl $name {
@@ -411,9 +528,29 @@ macro_rules! item_table {
                 self.entries.is_empty()
             }
 
-            /// Removes all entries.
+            /// Removes all entries, and with `any-unbounded-read` the unknown content of the entries.
             pub fn clear(&mut self) {
                 self.entries.clear();
+                #[cfg(feature = "any-unbounded-read")]
+                self.unbounded.clear();
+            }
+        }
+
+        #[cfg(feature = "any-unbounded-read")]
+        impl $name {
+            /// Unknown content of the entry at `index` kept while reading with the
+            /// `any-unbounded-read` feature, outside the `##other` rule (see [`UnboundedContent`]).
+            /// It is read-only and never written.
+            pub fn unbounded(&self, index: usize) -> Option<&UnboundedContent> {
+                self.unbounded
+                    .binary_search_by_key(&index, |(i, _)| *i)
+                    .ok()
+                    .map(|pos| &self.unbounded[pos].1)
+            }
+
+            /// Entries with unknown content as `(index, content)`, in index order.
+            pub fn unbounded_iter(&self) -> impl Iterator<Item = (usize, &UnboundedContent)> {
+                self.unbounded.iter().map(|(index, content)| (*index, content))
             }
         }
     };
@@ -465,9 +602,25 @@ impl ItemTable for ItemAttributeExtensions {
         if !content.attributes.is_empty() {
             self.entries.push((index, content.attributes));
         }
+        // The entries keep no foreign elements: with `any-unbounded-read` they are kept with the
+        // unknown content, read-only; otherwise they are dropped.
+        #[cfg(feature = "any-unbounded-read")]
+        {
+            let mut unbounded = content.unbounded.map(|u| *u).unwrap_or_default();
+            unbounded.elements.extend(content.elements);
+            if !unbounded.is_empty() {
+                self.unbounded.push((index, unbounded));
+            }
+        }
+        #[cfg(not(feature = "any-unbounded-read"))]
         for element in &content.elements {
             crate::model::domain::skipped::skip(element.ns(), "");
         }
+    }
+
+    #[cfg(feature = "any-unbounded-read")]
+    fn unbounded_parts(&self) -> impl Iterator<Item = &UnboundedContent> {
+        self.unbounded.iter().map(|(_, content)| content)
     }
 }
 
@@ -487,7 +640,20 @@ impl ItemTable for ItemAnyExtensions {
     #[cfg(all(feature = "any", feature = "read"))]
     fn push_read(&mut self, index: usize, content: AnyExtensions) {
         debug_assert!(self.entries.last().is_none_or(|(last, _)| *last < index));
-        self.entries.push((index, content));
+        #[cfg(feature = "any-unbounded-read")]
+        let mut content = content;
+        #[cfg(feature = "any-unbounded-read")]
+        if let Some(unbounded) = content.unbounded.take() {
+            self.unbounded.push((index, *unbounded));
+        }
+        if !content.is_empty() {
+            self.entries.push((index, content));
+        }
+    }
+
+    #[cfg(feature = "any-unbounded-read")]
+    fn unbounded_parts(&self) -> impl Iterator<Item = &UnboundedContent> {
+        self.unbounded.iter().map(|(_, content)| content)
     }
 }
 
@@ -513,6 +679,11 @@ impl ItemTable for () {
         for ns in attributes.chain(content.elements.iter().map(AnyElement::ns)) {
             crate::model::domain::skipped::skip(ns, "");
         }
+    }
+
+    #[cfg(feature = "any-unbounded-read")]
+    fn unbounded_parts(&self) -> impl Iterator<Item = &UnboundedContent> {
+        std::iter::empty()
     }
 }
 
@@ -676,6 +847,15 @@ macro_rules! any_extensions_view_methods {
                     .elements()
                     .iter()
                     .filter(move |element| element.ns() == ns)
+            }
+
+            /// Unknown content kept read-only with the `any-unbounded-read` feature, outside the
+            /// `##other` rule. It is never written.
+            #[cfg(feature = "any-unbounded-read")]
+            pub fn unbounded_content(
+                &self,
+            ) -> &'a $crate::model::domain::any_extensions::UnboundedContent {
+                self.any_extensions().unbounded()
             }
         }
     };

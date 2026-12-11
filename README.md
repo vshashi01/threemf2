@@ -169,6 +169,7 @@ This crate uses optional Cargo features to control functionality. Enable only wh
 ### Extension Content Features
 
 - `any` — Keep foreign XML content (`xs:any` / `xs:anyAttribute`) when reading and write it back, and enable the `AnyElement` API and foreign object shapes (`ObjectKind::Any`). Not enabled by default.
+- `any-unbounded-read` — With `any`, also keep the unknown content that the schemas' `##other` rule excludes, such as an unmodelled attribute of an extension element (`displaypropertiesid` on `<m:colorgroup>`), an unprefixed attribute or an element in the parent's own namespace. It is read-only (`UnboundedContent`, through `unbounded()` on the slots and tables and `unbounded_content()` on the views) and is never written, so that the files written stay within the schemas; `Model::unwritten_content` and `package::query::get_unwritten_content` list what writing drops. Not enabled by default.
 
 ### Utility Features
 

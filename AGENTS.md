@@ -5,7 +5,7 @@
 - **Build**: `cargo build --all-features`
 - **Test all**: `cargo test --all-features`
 - **Test lazy reader**: `cargo test --features package-lazy-read`
-- **Test foreign content**: `cargo test --features any`
+- **Test foreign content**: `cargo test --features any` (and `--features any-unbounded-read` for the read-only unknown content)
 - **Test feature combinations**: `cargo all-features test` (requires `cargo-all-features`)
 - **Run benchmarks**: `cargo bench --package threemf2-benches` (add `--features any` to measure with foreign content kept; data files are on Git LFS)
 - **Run examples**: `cargo run --example write --features package-write`
@@ -63,6 +63,7 @@ The workspace has the `threemf2` crate plus `threemf2-tests` (integration tests 
 - `package-write`, `package-read`: Package I/O with ZIP (requires `write` / `read`)
 - `package-lazy-read`: Lazy loading functionality (defers loading until accessed)
 - `any`: Keep foreign XML content (`xs:any` / `xs:anyAttribute`) when reading and write it back; enables `AnyElement` and `ObjectKind::Any`
+- `any-unbounded-read`: With `any`, also keep while reading the unknown content outside the `##other` rule (no namespace, core or the element's own namespace) as read-only `UnboundedContent`; writing drops it (`Model::unwritten_content`, `package::query::get_unwritten_content`)
 - `uuid`: UUID validation for Production extension data
 - Default: `package-write`, `package-read`, `package-lazy-read`, `write`, `read`
 - **Note**: 3MF extensions (beam lattice, production, etc.) are always available regardless of feature flags; `any` is about unknown extensions

@@ -22,3 +22,4 @@ instant-xml = { version = "0.7.6" }
 [features]
 default = []
 any = ["threemf2/any"]
+any-unbounded-read = ["any", "threemf2/any-unbounded-read"]

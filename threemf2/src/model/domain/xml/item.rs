@@ -139,6 +139,8 @@ macro_rules! xml_item {
                                     continue;
                                 }
                             )*
+                            #[cfg(feature = "any-unbounded-read")]
+                            rt::keep_foreign_attribute(capture, id, $ns, attr.prefix, &attr.value);
                         }
                         Node::Open(element) => {
                             let id = deserializer.element_id(&element)?;
@@ -302,6 +304,12 @@ macro_rules! fast_item {
                                         );
                                     }
                                 )*
+                                #[cfg(feature = "any-unbounded-read")]
+                                _ => {
+                                    let id = deserializer.attribute_id(&attr)?;
+                                    rt::keep_foreign_attribute(capture, id, $ns, None, &attr.value);
+                                }
+                                #[cfg(not(feature = "any-unbounded-read"))]
                                 _ => {}
                             }
                         }
@@ -363,7 +371,7 @@ pub(crate) fn read_item_into<T: XmlItem, Tb: ItemTable>(
     let mut capture = AnyExtensions::default();
     let item = T::read_item(deserializer, &mut capture)?;
     #[cfg(feature = "any")]
-    if !capture.is_empty() {
+    if !capture.is_empty() || capture.has_unbounded() {
         table.push_read(items.len(), capture);
     }
     #[cfg(not(feature = "any"))]

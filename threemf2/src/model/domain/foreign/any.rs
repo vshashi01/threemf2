@@ -150,6 +150,26 @@ impl AnyAttributes {
         Self::default()
     }
 
+    /// An empty collection, usable in constants.
+    #[cfg(feature = "any-unbounded-read")]
+    pub(crate) const fn new_const() -> Self {
+        Self(Vec::new())
+    }
+
+    /// Inserts an attribute without the foreign namespace check, replacing an existing attribute
+    /// with the same name; for the unknown content kept with `any-unbounded-read`.
+    #[cfg(feature = "any-unbounded-read")]
+    pub(crate) fn insert_unchecked(&mut self, attribute: AnyAttribute) {
+        match self
+            .0
+            .iter_mut()
+            .find(|a| a.is(attribute.ns(), attribute.name()))
+        {
+            Some(existing) => *existing = attribute,
+            None => self.0.push(attribute),
+        }
+    }
+
     /// Returns the value of the attribute `name` in namespace `ns`, if present.
     pub fn get(&self, ns: &str, name: &str) -> Option<&str> {
         self.get_attribute(ns, name).map(AnyAttribute::value)
@@ -561,6 +581,26 @@ pub(crate) mod read {
         }
     }
 
+    /// Keeps the attribute `id` in `unbounded`, whatever its namespace except `xmlns`; skips
+    /// attributes with names it cannot represent.
+    #[cfg(feature = "any-unbounded-read")]
+    pub(crate) fn capture_unbounded_attribute(
+        unbounded: &mut crate::model::domain::any_extensions::UnboundedContent,
+        id: Id<'_>,
+        prefix: Option<&str>,
+        value: &str,
+    ) {
+        if id.ns == super::XMLNS_NS {
+            return;
+        }
+        if let Ok(mut attribute) = AnyAttribute::new(id.ns, id.name, value) {
+            if let Some(prefix) = prefix {
+                attribute = attribute.with_prefix_hint(prefix);
+            }
+            unbounded.attributes.insert_unchecked(attribute);
+        }
+    }
+
     /// Reads the element `id` whose start tag was just consumed, including its whole subtree.
     pub(crate) fn read_element<'xml>(
         deserializer: &mut Deserializer<'_, 'xml>,
@@ -948,9 +988,35 @@ pub(crate) mod namespaces {
     #[derive(Default)]
     pub(crate) struct NamespaceCollector<'a> {
         uris: HashSet<&'a str>,
+        /// Collects the unknown content kept with `any-unbounded-read` instead of the foreign
+        /// content, including content without namespace (`""`).
+        #[cfg(feature = "any-unbounded-read")]
+        unwritten: bool,
     }
 
     impl<'a> NamespaceCollector<'a> {
+        /// A collector of the unknown content that writing drops (see [`Self::into_uris`]).
+        #[cfg(feature = "any-unbounded-read")]
+        pub(crate) fn unwritten() -> Self {
+            Self {
+                uris: HashSet::new(),
+                unwritten: true,
+            }
+        }
+
+        /// All collected namespace URIs.
+        #[cfg(feature = "any-unbounded-read")]
+        pub(crate) fn into_uris(self) -> impl Iterator<Item = &'a str> {
+            self.uris.into_iter()
+        }
+
+        fn collecting_unwritten(&self) -> bool {
+            #[cfg(feature = "any-unbounded-read")]
+            return self.unwritten;
+            #[cfg(not(feature = "any-unbounded-read"))]
+            false
+        }
+
         /// The collected namespaces that are 3MF namespaces known to this library.
         pub(crate) fn into_namespaces(self) -> Vec<ThreemfNamespace> {
             let mut namespaces: Vec<_> = self
@@ -972,8 +1038,15 @@ pub(crate) mod namespaces {
             );
         }
 
-        /// Records a foreign element, its attributes and all nested elements.
+        /// Records a foreign element, its attributes and all nested elements. Foreign elements are
+        /// written, so they are not recorded when collecting the unwritten content.
         pub(crate) fn element(&mut self, element: &'a AnyElement) {
+            if !self.collecting_unwritten() {
+                self.record_element(element);
+            }
+        }
+
+        fn record_element(&mut self, element: &'a AnyElement) {
             if !element.ns().is_empty() {
                 self.uris.insert(element.ns());
             }
@@ -985,17 +1058,31 @@ pub(crate) mod namespaces {
                     .filter(|ns| !ns.is_empty()),
             );
             for child in element.child_elements() {
-                self.element(child);
+                self.record_element(child);
             }
         }
 
         /// Records the foreign attributes and elements of a slot.
         pub(crate) fn slot(&mut self, slot: &'a impl AnySlot) {
+            #[cfg(feature = "any-unbounded-read")]
+            if self.unwritten {
+                if let Some(unbounded) = slot.slot_unbounded() {
+                    self.unbounded(unbounded);
+                }
+                return;
+            }
             self.content(slot.slot_attributes(), slot.slot_elements());
         }
 
         /// Records the foreign content of every entry in a per-entry table.
         pub(crate) fn table(&mut self, table: &'a impl ItemTable) {
+            #[cfg(feature = "any-unbounded-read")]
+            if self.unwritten {
+                for unbounded in table.unbounded_parts() {
+                    self.unbounded(unbounded);
+                }
+                return;
+            }
             for (_, attributes, elements) in table.entry_parts() {
                 self.content(attributes, elements);
             }
@@ -1004,8 +1091,21 @@ pub(crate) mod namespaces {
         fn content(&mut self, attributes: &'a AnyAttributes, elements: &'a [AnyElement]) {
             self.attributes(attributes);
             for element in elements {
-                self.element(element);
+                self.record_element(element);
             }
+        }
+
+        /// Records the namespaces of unknown attributes and elements, including no namespace (`""`).
+        /// The content nested in the elements is part of them and is not recorded separately.
+        #[cfg(feature = "any-unbounded-read")]
+        fn unbounded(
+            &mut self,
+            unbounded: &'a crate::model::domain::any_extensions::UnboundedContent,
+        ) {
+            self.uris
+                .extend(unbounded.attributes().iter().map(|a| a.ns()));
+            self.uris
+                .extend(unbounded.elements().iter().map(|e| e.ns()));
         }
     }
 

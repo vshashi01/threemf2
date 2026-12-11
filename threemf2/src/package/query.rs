@@ -288,3 +288,18 @@ pub fn get_skipped_content<'a>(
         .iter()
         .map(|(path, skipped)| (path.as_str(), skipped))
 }
+
+/// Returns an iterator over the models of the package that hold unknown content kept read-only
+/// with the `any-unbounded-read` feature, which writing the package drops, as
+/// `(model part path, namespaces of the content)`; the root model has no path (`None`). Empty if
+/// writing keeps everything that was read. See
+/// [Model::unwritten_content](crate::model::domain::model::Model::unwritten_content).
+#[cfg(feature = "any-unbounded-read")]
+pub fn get_unwritten_content<'a>(
+    package: &'a ThreemfPackage,
+) -> impl Iterator<Item = (Option<&'a str>, SkippedContent)> {
+    iter_models(package).filter_map(|model_ref| {
+        let unwritten = model_ref.model.unwritten_content();
+        (!unwritten.is_empty()).then_some((model_ref.path, unwritten))
+    })
+}
