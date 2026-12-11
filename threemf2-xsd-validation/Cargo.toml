@@ -9,7 +9,6 @@ publish = false
 
 [features]
 uuid = ["threemf2/uuid"]
-# Keep foreign content when reading third-party files, so that it is validated when written back.
 any = ["threemf2/any"]
 any-unbounded-read = ["any", "threemf2/any-unbounded-read"]
 

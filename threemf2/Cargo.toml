@@ -27,13 +27,8 @@ package-write = ["dep:zip", "write"]
 package-read = ["dep:zip", "read"]
 package-lazy-read = ["dep:once_cell", "package-read"]
 uuid = ["dep:uuid"]
-# Keep foreign (xs:any / xs:anyAttribute) XML content when reading and write it back.
 any = []
-# With `any`, also keep while reading the unknown content the `##other` rule excludes (no
-# namespace, the 3MF core namespace or the element's own namespace), read-only. It is never written.
 any-unbounded-read = ["any", "read"]
-# Keep the files of the archive that are not package parts: neither `[Content_Types].xml`, a
-# relationships file nor the target of a relationship. They are read and written back as bytes.
 package-any = []
 
 [dependencies]
