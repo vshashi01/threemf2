@@ -6,6 +6,7 @@
 - **Test all**: `cargo test --all-features`
 - **Test lazy reader**: `cargo test --features package-lazy-read`
 - **Test foreign content**: `cargo test --features any` (and `--features any-unbounded-read` for the read-only unknown content)
+- **Test archive files that are not parts**: `cargo test --features package-any`
 - **Test feature combinations**: `cargo all-features test` (requires `cargo-all-features`)
 - **Run benchmarks**: `cargo bench --package threemf2-benches` (add `--features any` to measure with foreign content kept; data files are on Git LFS)
 - **Run examples**: `cargo run --example write --features package-write`
@@ -53,7 +54,7 @@ The workspace has the `threemf2` crate plus `threemf2-tests` (integration tests 
 - `threemf2/src/model/domain/`: Core 3MF data structures (model, object, mesh, resources, build, beamlattice, slice, material, etc.) and, in submodules, foreign content (`foreign/`, public as `any`, `any_extensions` and `skipped`) and the XML macros (`xml/`)
 - `threemf2/src/model/builder.rs`, `threemf2/src/model/query.rs`: Model builder and query views
 - `threemf2/src/package/`: Package I/O (ThreemfPackage, ThreemfPackageLazyReader, package builder, query helpers)
-- `threemf2/tests/`: Integration tests (core_io, production_io, beamlattice_io, slice_io, material_io, displacement_io, boolean_io, any_io, any_items_io, roundtrip)
+- `threemf2/tests/`: Integration tests (core_io, production_io, beamlattice_io, slice_io, material_io, displacement_io, boolean_io, any_io, any_items_io, any_unbounded_io, package_any_io, roundtrip)
 - `threemf2/examples/`: Feature-specific examples (write, unpack, package_read, builder, query, extension_element, etc.)
 - `threemf2-benches/benches/`: Performance benchmarks
 
@@ -64,6 +65,7 @@ The workspace has the `threemf2` crate plus `threemf2-tests` (integration tests 
 - `package-lazy-read`: Lazy loading functionality (defers loading until accessed)
 - `any`: Keep foreign XML content (`xs:any` / `xs:anyAttribute`) when reading and write it back; enables `AnyElement` and `ObjectKind::Any`
 - `any-unbounded-read`: With `any`, also keep while reading the unknown content outside the `##other` rule (no namespace, core or the element's own namespace) as read-only `UnboundedContent`; writing drops it (`Model::unwritten_content`, `package::query::get_unwritten_content`)
+- `package-any`: Keep the files of the archive that are not package parts (no relationship points to them) in `ThreemfPackage::unknown_unrelated_parts`, and write them back as bytes
 - `uuid`: UUID validation for Production extension data
 - Default: `package-write`, `package-read`, `package-lazy-read`, `write`, `read`
 - **Note**: 3MF extensions (beam lattice, production, etc.) are always available regardless of feature flags; `any` is about unknown extensions
@@ -84,6 +86,7 @@ The workspace has the `threemf2` crate plus `threemf2-tests` (integration tests 
 - `ThreemfPackageLazyReader`: Lazy loading - loads metadata first, data on-demand
 - Query functions in `package::query` and `model::query` for inspecting loaded packages and models
 - `package::query::get_skipped_content`: the model parts that dropped foreign content when read (all of it without `any`)
+- `package::query::get_unknown_unrelated_parts`: the files of the archive that are not package parts (`package-any` feature)
 
 ### Usage Patterns
 

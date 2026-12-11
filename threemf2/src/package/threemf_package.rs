@@ -45,10 +45,22 @@ pub struct ThreemfPackage {
     /// Bytes of additional data found through Unknown relationship
     /// The key is the path of the part in the archive package.
     ///
-    /// Only files that a relationship points to are OPC parts, so only those are read and
-    /// written. Other files in the archive, such as the `Metadata/Slic3r_PE.config` that
-    /// PrusaSlicer writes without a relationship, are not kept.
+    /// Only files that a relationship points to are listed here. The other files of the archive,
+    /// such as the `Metadata/Slic3r_PE.config` that PrusaSlicer writes without a relationship, are
+    /// in [unknown_unrelated_parts](ThreemfPackage::unknown_unrelated_parts) with the
+    /// `package-any` feature.
     pub unknown_parts: HashMap<PathResource, Vec<u8>>,
+
+    /// Bytes of the files in the archive that are not package parts: neither
+    /// `[Content_Types].xml`, a relationships file nor the target of a relationship, such as the
+    /// `Metadata/Slic3r_PE.config` that PrusaSlicer writes without a relationship.
+    /// The key is the path of the file in the archive.
+    ///
+    /// Only filled when reading with the `package-any` feature, and only written with it; empty
+    /// otherwise. The files are kept as they are, with whatever content type
+    /// `[Content_Types].xml` gives them. Writing fails if a path is also written as a part or
+    /// relationships file.
+    pub unknown_unrelated_parts: HashMap<PathResource, Vec<u8>>,
 
     /// The relationships between the different parts in the 3mf package.
     /// The key is the path of the relationship file in the archive package.
@@ -90,6 +102,7 @@ impl ThreemfPackage {
             sub_models,
             thumbnails,
             unknown_parts,
+            unknown_unrelated_parts: HashMap::new(),
             relationships,
             content_types,
             skipped_content: HashMap::new(),
@@ -155,7 +168,39 @@ impl ThreemfPackage {
                 }
             }
         }
+        #[cfg(feature = "package-any")]
+        self.write_unknown_unrelated_parts(&mut zip)?;
         zip.finish()?;
+        Ok(())
+    }
+
+    /// Writes the files that are not package parts, after checking that none of them is also
+    /// written as `[Content_Types].xml`, a relationships file or a relationship target.
+    #[cfg(feature = "package-any")]
+    fn write_unknown_unrelated_parts<W: Write + Seek>(
+        &self,
+        zip: &mut ZipWriter<W>,
+    ) -> Result<(), Error> {
+        let mut written = std::collections::HashSet::from(["[Content_Types].xml"]);
+        for (path, relationships) in &self.relationships {
+            written.insert(path.as_str_without_leading_slash());
+            for relationship in &relationships.relationships {
+                written.insert(relationship.target.as_str_without_leading_slash());
+            }
+        }
+
+        let mut parts: Vec<_> = self.unknown_unrelated_parts.iter().collect();
+        parts.sort_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
+        for (path, bytes) in parts {
+            let filename = path.as_str_without_leading_slash();
+            if written.contains(filename) {
+                return Err(Error::WriteError(format!(
+                    "Unrelated part {path} is also written as a package part"
+                )));
+            }
+            zip.start_file(filename, SimpleFileOptions::default())?;
+            zip.write_all(bytes)?;
+        }
         Ok(())
     }
 
@@ -258,6 +303,23 @@ impl ThreemfPackage {
             }
         }
 
+        #[cfg(feature = "package-any")]
+        let unknown_unrelated_parts = {
+            let paths = zip_utils::unrelated_part_paths(
+                &mut zip,
+                rels_ext,
+                &root_rels_filename,
+                &relationships,
+                &XmlDeserializer::MemoryOptimized,
+            )?;
+            let mut parts = HashMap::with_capacity(paths.len());
+            for path in paths {
+                let bytes = zip_utils::read_bytes(&mut zip, &path)?;
+                parts.insert(path, bytes);
+            }
+            parts
+        };
+
         let mut processor = processor::ThreemfPackageProcessor::new(content_types, relationships);
 
         processor.process_relationships(
@@ -266,7 +328,13 @@ impl ThreemfPackage {
             &root_model_path,
         )?;
 
-        Ok(processor.into_threemf_package())
+        #[allow(unused_mut)]
+        let mut package = processor.into_threemf_package();
+        #[cfg(feature = "package-any")]
+        {
+            package.unknown_unrelated_parts = unknown_unrelated_parts;
+        }
+        Ok(package)
     }
 
     /// Returns the namespaces used by a specific model in the package.
@@ -294,6 +362,7 @@ impl PartialEq for ThreemfPackage {
             && self.sub_models == other.sub_models
             && self.thumbnails == other.thumbnails
             && self.unknown_parts == other.unknown_parts
+            && self.unknown_unrelated_parts == other.unknown_unrelated_parts
             && self.relationships == other.relationships
             && self.content_types == other.content_types
         //skip namespaces comparison altogether

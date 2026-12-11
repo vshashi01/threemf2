@@ -125,8 +125,8 @@ The `package` module handles the physical ZIP archive format that 3MF files use.
 
 `ThreemfPackage` (`threemf_package.rs`) loads the entire 3MF file into memory upfront:
 
-- **Reading**: The `from_reader()` method reads the ZIP archive, parses `[Content_Types].xml`, discovers all relationship files, and loads all models, thumbnails, and unknown parts into the respective `HashMap`s.
-- **Writing**: The `write()` method writes a well-formed ZIP archive with all parts, relationship files, and content types.
+- **Reading**: The `from_reader()` method reads the ZIP archive, parses `[Content_Types].xml`, discovers all relationship files, and loads all models, thumbnails, and unknown parts into the respective `HashMap`s. With the `package-any` feature it also reads the files that are not package parts (neither `[Content_Types].xml`, a relationships file nor the target of a relationship in any relationships file) into `unknown_unrelated_parts`; `zip_utils::unrelated_part_paths` finds them, reading the relationships files that were not processed for their targets.
+- **Writing**: The `write()` method writes a well-formed ZIP archive with all parts, relationship files, and content types. With `package-any` it then writes the unrelated files as they are, and fails if one of their paths is also written as a part or relationships file.
 
 ### 4.2. Lazy loading: `ThreemfPackageLazyReader`
 
@@ -135,7 +135,7 @@ The `package` module handles the physical ZIP archive format that 3MF files use.
 **How it works**:
 
 - On construction, it only parses `[Content_Types].xml` and relationship files.
-- Models, thumbnails, and unknown parts are loaded **on-demand** via `with_model()`, `with_thumbnail()`, and `with_unknown_part()` callbacks.
+- Models, thumbnails, and unknown parts are loaded **on-demand** via `with_model()`, `with_thumbnail()`, and `with_unknown_part()` callbacks. With `package-any`, the paths of the files that are not package parts are found on construction (`unknown_unrelated_part_paths()`) and their bytes are read with `with_unknown_unrelated_part()`.
 - The `CachePolicy` controls whether loaded data is cached:
   - `CacheAll` — caches after first access (good for repeated access).
   - `NoCache` — re-reads from ZIP each time (best for memory-constrained, one-pass patterns).
@@ -292,7 +292,7 @@ The crate uses Cargo features to control compilation of serialization, package I
 | Category            | Features                                            | Description                                                                         |
 | ------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | **Serialization**   | `write`, `read`                                     | XML serialization and deserialization of the 3MF types.                             |
-| **Package I/O**     | `package-write`, `package-read`, `package-lazy-read` | Controls which ZIP I/O types and methods are compiled.                              |
+| **Package I/O**     | `package-write`, `package-read`, `package-lazy-read`, `package-any` | Controls which ZIP I/O types and methods are compiled; `package-any` also keeps the archive files that are not package parts.                              |
 | **Foreign content** | `any`, `any-unbounded-read` | Keeps foreign XML content when reading and writes it back; `any-unbounded-read` also keeps the content outside the `##other` rule, read-only (see [Section 7](#7-foreign-content-any-feature)). |
 | **Utility**         | `uuid`                                              | Enables UUID validation for Production extension data.                              |
 

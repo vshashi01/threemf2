@@ -90,6 +90,8 @@ mod tests {
         );
         let attachment = PathResource::new("/mycompanydata/attachment.json", true).unwrap();
         assert_eq!(package.unknown_parts[&attachment], br#"{ "test": 1234 }"#);
+        // Every file of the archive is a part, so there is no unrelated file to keep.
+        assert!(package.unknown_unrelated_parts.is_empty());
 
         let reread = read(&write(&package));
         assert_eq!(reread.unknown_parts, package.unknown_parts);

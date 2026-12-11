@@ -45,7 +45,7 @@ threemf2 provides:
   - Easy reading of data through query APIs.
   - Easy creation of 3MF Model through builder APIs. See [`builder_example.rs`](examples/builder_example.rs) for the most basic starter guide.
 - **Extension Support**: All 3MF extensions (Production, Beam Lattice, etc.) are always available — they are not behind feature flags because spec compliance is a core goal.
-- **Custom Parts**: Support for known parts (thumbnails) and unknown parts (custom XML data). Only files that a relationship points to are OPC parts and are kept; other files in the archive, such as PrusaSlicer's `Metadata/Slic3r_PE.config`, are dropped when reading
+- **Custom Parts**: Support for known parts (thumbnails) and unknown parts (custom XML data). Files that a relationship points to are kept as unknown parts; other files in the archive, such as PrusaSlicer's `Metadata/Slic3r_PE.config`, are dropped when reading, or kept as unrelated parts with the `package-any` feature
 - **Foreign Content** (`any` feature): XML from extensions this library does not model (`xs:any` / `xs:anyAttribute`) is kept when reading and written back, and can be read, added or changed through the query and builder APIs
 
 ## Quick Start
@@ -170,6 +170,10 @@ This crate uses optional Cargo features to control functionality. Enable only wh
 
 - `any` — Keep foreign XML content (`xs:any` / `xs:anyAttribute`) when reading and write it back, and enable the `AnyElement` API and foreign object shapes (`ObjectKind::Any`). Not enabled by default.
 - `any-unbounded-read` — With `any`, also keep the unknown content that the schemas' `##other` rule excludes, such as an unmodelled attribute of an extension element (`displaypropertiesid` on `<m:colorgroup>`), an unprefixed attribute or an element in the parent's own namespace. It is read-only (`UnboundedContent`, through `unbounded()` on the slots and tables and `unbounded_content()` on the views) and is never written, so that the files written stay within the schemas; `Model::unwritten_content` and `package::query::get_unwritten_content` list what writing drops. Not enabled by default.
+
+### Package Content Features
+
+- `package-any` — Keep the files of the archive that are not package parts (neither `[Content_Types].xml`, a relationships file nor the target of a relationship), such as PrusaSlicer's `Metadata/Slic3r_PE.config`. They are read into `ThreemfPackage::unknown_unrelated_parts` (`package::query::get_unknown_unrelated_parts`; `unknown_unrelated_part_paths` and `with_unknown_unrelated_part` on the lazy reader), written back as bytes, and can be added with `ThreemfPackageBuilder::add_unknown_unrelated_part`. Not enabled by default.
 
 ### Utility Features
 

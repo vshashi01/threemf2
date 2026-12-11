@@ -303,3 +303,16 @@ pub fn get_unwritten_content<'a>(
         (!unwritten.is_empty()).then_some((model_ref.path, unwritten))
     })
 }
+
+/// Returns an iterator over the files of the archive that are not package parts, as
+/// `(path, bytes)`, kept with the `package-any` feature. See
+/// [ThreemfPackage::unknown_unrelated_parts].
+#[cfg(feature = "package-any")]
+pub fn get_unknown_unrelated_parts<'a>(
+    package: &'a ThreemfPackage,
+) -> impl Iterator<Item = (&'a str, &'a [u8])> {
+    package
+        .unknown_unrelated_parts
+        .iter()
+        .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+}
