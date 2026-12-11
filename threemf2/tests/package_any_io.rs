@@ -65,10 +65,28 @@ mod tests {
 
     #[cfg(not(feature = "package-any"))]
     #[test]
-    fn unrelated_files_are_not_kept_without_package_any() {
+    fn unrelated_files_are_dropped_without_package_any() {
         let package = read(&package_bytes(), true);
-        assert!(package.unknown_unrelated_parts.is_empty());
         assert_eq!(package.unknown_parts.len(), 1);
+
+        let mut written = Cursor::new(Vec::new());
+        package.write(&mut written).unwrap();
+        let archive = zip::ZipArchive::new(written).unwrap();
+        let mut names: Vec<String> = archive
+            .file_names()
+            .map(|name| name.unwrap().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "3D/3dmodel.model",
+                "3D/_rels/3dmodel.model.rels",
+                "Attachments/data.json",
+                "[Content_Types].xml",
+                "_rels/.rels",
+            ]
+        );
     }
 
     #[cfg(feature = "package-any")]

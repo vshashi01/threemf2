@@ -128,9 +128,6 @@ mod tests {
         assert!(package.unknown_parts.is_empty());
         assert_eq!(lazy(&bytes).unknown_part_paths().count(), 0);
 
-        #[cfg(not(feature = "package-any"))]
-        assert!(package.unknown_unrelated_parts.is_empty());
-
         #[cfg(feature = "package-any")]
         {
             let mut paths: Vec<_> = package

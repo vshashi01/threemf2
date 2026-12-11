@@ -47,8 +47,7 @@ pub struct ThreemfPackage {
     ///
     /// Only files that a relationship points to are listed here. The other files of the archive,
     /// such as the `Metadata/Slic3r_PE.config` that PrusaSlicer writes without a relationship, are
-    /// in [unknown_unrelated_parts](ThreemfPackage::unknown_unrelated_parts) with the
-    /// `package-any` feature.
+    /// in `unknown_unrelated_parts` with the `package-any` feature.
     pub unknown_parts: HashMap<PathResource, Vec<u8>>,
 
     /// Bytes of the files in the archive that are not package parts: neither
@@ -56,10 +55,10 @@ pub struct ThreemfPackage {
     /// `Metadata/Slic3r_PE.config` that PrusaSlicer writes without a relationship.
     /// The key is the path of the file in the archive.
     ///
-    /// Only filled when reading with the `package-any` feature, and only written with it; empty
-    /// otherwise. The files are kept as they are, with whatever content type
-    /// `[Content_Types].xml` gives them. Writing fails if a path is also written as a part or
-    /// relationships file.
+    /// The files are kept as they are, with whatever content type `[Content_Types].xml` gives
+    /// them. Writing fails if a path is also written as a part or relationships file. Requires
+    /// the `package-any` feature.
+    #[cfg(feature = "package-any")]
     pub unknown_unrelated_parts: HashMap<PathResource, Vec<u8>>,
 
     /// The relationships between the different parts in the 3mf package.
@@ -102,6 +101,7 @@ impl ThreemfPackage {
             sub_models,
             thumbnails,
             unknown_parts,
+            #[cfg(feature = "package-any")]
             unknown_unrelated_parts: HashMap::new(),
             relationships,
             content_types,
@@ -358,14 +358,16 @@ impl ThreemfPackage {
 
 impl PartialEq for ThreemfPackage {
     fn eq(&self, other: &Self) -> bool {
-        self.root == other.root
+        let equal = self.root == other.root
             && self.sub_models == other.sub_models
             && self.thumbnails == other.thumbnails
             && self.unknown_parts == other.unknown_parts
-            && self.unknown_unrelated_parts == other.unknown_unrelated_parts
             && self.relationships == other.relationships
-            && self.content_types == other.content_types
+            && self.content_types == other.content_types;
         //skip namespaces comparison altogether
+        #[cfg(feature = "package-any")]
+        let equal = equal && self.unknown_unrelated_parts == other.unknown_unrelated_parts;
+        equal
     }
 }
 
