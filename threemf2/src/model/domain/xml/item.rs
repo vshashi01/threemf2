@@ -46,6 +46,24 @@ pub(crate) trait XmlItem: Sized {
         &self,
         serializer: &mut Serializer<'_, W>,
     ) -> Result<instant_xml::ser::Element<'static, 0>, Error>;
+
+    /// Whether the entry has child elements of its own (such as `<sub>`), which
+    /// [`write_children`](Self::write_children) writes after the start tag.
+    #[cfg(feature = "write")]
+    #[cfg_attr(not(feature = "any"), allow(dead_code))]
+    fn has_children(&self) -> bool {
+        false
+    }
+
+    /// Writes the entry's own child elements; see [`has_children`](Self::has_children).
+    #[cfg(feature = "write")]
+    #[cfg_attr(not(feature = "any"), allow(dead_code))]
+    fn write_children<W: std::fmt::Write + ?Sized>(
+        &self,
+        _serializer: &mut Serializer<'_, W>,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 /// Implements `FromXml` and [`XmlItem`] for a list entry whose fields are all attributes. Its
@@ -196,6 +214,16 @@ pub(crate) use xml_item;
 /// - `optional`: an `OptionalResourceIndex` / `OptionalResourceId`, `none()` if missing or
 ///   invalid.
 /// - `bytes`: a type built with `From<&[u8]>` from the raw value, `none()` if missing.
+/// - `checked`: a plain integer, `0` if missing; an invalid value fails the entry.
+/// - `checked_number`: a [`Double`](crate::model::Double), `0` if missing; an invalid value fails
+///   the entry.
+/// - `opt` / `opt_number`: an `Option` of an integer / of a `Double`, `None` if missing; an
+///   invalid value fails the entry.
+///
+/// `elements` (optional) lists child element fields of the entry as `field: Vec<Type>`, read with
+/// `Type`'s `FromXml` (such as the `<sub>` points of a toolpath hatch). With them, the macro also
+/// implements `ToXml`, which writes an empty element when every list is empty; without them,
+/// `ToXml` stays derived. Other child elements are dropped and reported as skipped.
 ///
 /// ```ignore
 /// fast_item! {
@@ -235,7 +263,27 @@ macro_rules! fast_item {
         })?
     };
 
+    (@init checked_number $ty:ty) => { 0.0_f64 };
+    (@assign checked_number $ty:ty, $var:ident, $value:expr) => {
+        $var = ::lexical_core::parse($value).map_err(|_| {
+            ::instant_xml::Error::MissingValue(concat!("Invalid values as ", stringify!($var)))
+        })?
+    };
+    (@init opt $ty:ty) => { ::std::option::Option::None };
+    (@assign opt $ty:ty, $var:ident, $value:expr) => {
+        $var = Some(::lexical_core::parse($value).map_err(|_| {
+            ::instant_xml::Error::MissingValue(concat!("Invalid values as ", stringify!($var)))
+        })?)
+    };
+    (@init opt_number $ty:ty) => { ::std::option::Option::None };
+    (@assign opt_number $ty:ty, $var:ident, $value:expr) => {
+        $var = Some($crate::model::Double::new(::lexical_core::parse($value).map_err(|_| {
+            ::instant_xml::Error::MissingValue(concat!("Invalid values as ", stringify!($var)))
+        })?))
+    };
+
     (@done number $var:ident) => { $crate::model::Double::new($var) };
+    (@done checked_number $var:ident) => { $crate::model::Double::new($var) };
     (@done $kind:ident $var:ident) => { $var };
 
     (
@@ -244,6 +292,7 @@ macro_rules! fast_item {
             ns: $ns:expr,
             $(force_prefix: $force:literal,)?
             attributes: { $($afield:ident: $aty:ty = $kind:ident),* $(,)? },
+            $(elements: { $($efield:ident: $ety:ty),* $(,)? },)?
         }
     ) => {
         #[cfg(feature = "read")]
@@ -284,6 +333,10 @@ macro_rules! fast_item {
                 use ::instant_xml::de::Node;
 
                 $(let mut $afield = rt::fast_item!(@init $kind $aty);)*
+                $($(
+                    let mut $efield: <$ety as ::instant_xml::FromXml<'_>>::Accumulator =
+                        ::std::default::Default::default();
+                )*)?
 
                 while let Some(node) = deserializer.next() {
                     match node? {
@@ -314,9 +367,19 @@ macro_rules! fast_item {
                             }
                         }
                         Node::Open(data) => {
-                            // The entries keep no foreign elements.
+                            // The entries keep no foreign elements, only their own children.
                             let id = deserializer.element_id(&data)?;
                             let mut nested = deserializer.nested(data);
+                            $($(
+                                if <$ety as ::instant_xml::FromXml<'_>>::matches(id, None) {
+                                    <$ety as ::instant_xml::FromXml<'_>>::deserialize(
+                                        &mut $efield,
+                                        stringify!($efield),
+                                        &mut nested,
+                                    )?;
+                                    continue;
+                                }
+                            )*)?
                             rt::keep_foreign_element(&mut (), &mut nested, id, $ns)?;
                         }
                         Node::Text(_) => {}
@@ -330,6 +393,7 @@ macro_rules! fast_item {
 
                 Ok(Self {
                     $($afield: rt::fast_item!(@done $kind $afield),)*
+                    $($($efield: ::instant_xml::Accumulate::try_done($efield, stringify!($efield))?,)*)?
                 })
             }
 
@@ -353,7 +417,46 @@ macro_rules! fast_item {
                 )*
                 Ok(element)
             }
+
+            $(
+                #[cfg(feature = "write")]
+                fn has_children(&self) -> bool {
+                    false $(|| !self.$efield.is_empty())*
+                }
+
+                #[cfg(feature = "write")]
+                fn write_children<W: ::std::fmt::Write + ?Sized>(
+                    &self,
+                    serializer: &mut ::instant_xml::Serializer<'_, W>,
+                ) -> ::std::result::Result<(), ::instant_xml::Error> {
+                    $(::instant_xml::ToXml::serialize(&self.$efield, None, serializer)?;)*
+                    Ok(())
+                }
+            )?
         }
+
+        // An entry with child elements writes itself; one without keeps its derived `ToXml`.
+        $(
+            #[cfg(feature = "write")]
+            impl ::instant_xml::ToXml for $ty {
+                fn serialize<W: ::std::fmt::Write + ?Sized>(
+                    &self,
+                    _: Option<::instant_xml::Id<'_>>,
+                    serializer: &mut ::instant_xml::Serializer<W>,
+                ) -> ::std::result::Result<(), ::instant_xml::Error> {
+                    use $crate::model::domain::xml::rt::XmlItem;
+
+                    let element = self.write_open(serializer)?;
+                    if false $(|| !self.$efield.is_empty())* {
+                        serializer.end_start()?;
+                        self.write_children(serializer)?;
+                        serializer.write_close(element)
+                    } else {
+                        serializer.end_empty()
+                    }
+                }
+            }
+        )?
     };
 }
 
@@ -409,10 +512,11 @@ pub(crate) fn write_items<T: XmlItem + ToXml, Tb: ItemTable, W: std::fmt::Write 
                 {
                     let element = item.write_open(serializer)?;
                     write_item_attributes(serializer, scope, attributes)?;
-                    if elements.is_empty() {
+                    if elements.is_empty() && !item.has_children() {
                         serializer.end_empty()?;
                     } else {
                         serializer.end_start()?;
+                        item.write_children(serializer)?;
                         write_foreign_elements(serializer, scope, elements)?;
                         serializer.write_close(element)?;
                     }

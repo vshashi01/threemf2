@@ -34,7 +34,9 @@
 //! </layer>
 //! ```
 
-use crate::model::domain::any_extensions::{AnyAttributeExtensions, AnyExtensions};
+use crate::model::domain::any_extensions::{
+    AnyAttributeExtensions, AnyExtensions, ItemAttributeExtensions,
+};
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
 use crate::model::domain::xml::xml_struct;
 use crate::model::{Double, UuidResource};
@@ -319,6 +321,26 @@ pub struct Segment {
     /// The lines of a hatch segment.
     pub hatch: Vec<Hatch>,
 
+    /// Foreign attributes of the individual `point` entries, by index in [`Self::point`].
+    ///
+    /// Only populated with the `any` feature.
+    pub point_any_extensions: ItemAttributeExtensions,
+
+    /// Foreign attributes of the individual `point3d` entries, by index in [`Self::point3d`].
+    ///
+    /// Only populated with the `any` feature.
+    pub point3d_any_extensions: ItemAttributeExtensions,
+
+    /// Foreign attributes of the individual `point6d` entries, by index in [`Self::point6d`].
+    ///
+    /// Only populated with the `any` feature.
+    pub point6d_any_extensions: ItemAttributeExtensions,
+
+    /// Foreign attributes of the individual `hatch` entries, by index in [`Self::hatch`].
+    ///
+    /// Only populated with the `any` feature.
+    pub hatch_any_extensions: ItemAttributeExtensions,
+
     /// Foreign attributes and child elements (`xs:anyAttribute` / `xs:any`), such as geometry
     /// of a binary encoding extension.
     ///
@@ -341,11 +363,11 @@ xml_struct! {
             jumpprediction: Option<u32>,
             tag: Option<u32>,
         },
-        elements: {
-            point: Vec<Point>,
-            point3d: Vec<Point3d>,
-            point6d: Vec<Point6d>,
-            hatch: Vec<Hatch>,
+        items: {
+            point: Point => point_any_extensions,
+            point3d: Point3d => point3d_any_extensions,
+            point6d: Point6d => point6d_any_extensions,
+            hatch: Hatch => hatch_any_extensions,
         },
         any: AnyExtensions,
         self_closing: true,
@@ -354,11 +376,13 @@ xml_struct! {
 
 /// Generates a geometry entry type (point or hatch) with the shared `tag`, the modifier factors
 /// (`AG_ModifierFactors`: `e` … `h` for constant modifiers, `e1`/`e2` … `h1`/`h2` for linear
-/// ones, all in `0..=1`), the `<sub>` children and the foreign attributes.
+/// ones, all in `0..=1`) and the `<sub>` children. The entries are numerous, so they are read
+/// with the fast entry reader (`fast_item!`) and their foreign attributes are kept by the
+/// [`Segment`].
 macro_rules! geometry_entry {
     (
         $(#[$meta:meta])*
-        $ty:ident, $tag:literal, { $($(#[$fmeta:meta])* $field:ident: $fty:ty),* $(,)? }
+        $ty:ident, $tag:literal, { $($(#[$fmeta:meta])* $field:ident: $fty:ty = $kind:ident),* $(,)? }
     ) => {
         $(#[$meta])*
         #[derive(Debug, PartialEq, Clone, Default)]
@@ -395,39 +419,32 @@ macro_rules! geometry_entry {
 
             /// Support points of nonlinear modifiers along the line.
             pub sub: Vec<Sub>,
-
-            /// Foreign attributes (`xs:anyAttribute`).
-            ///
-            /// Only populated with the `any` feature.
-            pub any_extensions: AnyAttributeExtensions,
         }
 
-        #[cfg(any(feature = "read", feature = "write", feature = "any"))]
-        xml_struct! {
+        #[cfg(any(feature = "read", feature = "write"))]
+        crate::model::domain::xml::fast_item! {
             $ty {
                 tag: $tag,
                 ns: TOOLPATH_NS,
                 attributes: {
-                    $($field: $fty,)*
-                    tag: Option<u32>,
-                    e: Option<Double>,
-                    f: Option<Double>,
-                    g: Option<Double>,
-                    h: Option<Double>,
-                    e1: Option<Double>,
-                    e2: Option<Double>,
-                    f1: Option<Double>,
-                    f2: Option<Double>,
-                    g1: Option<Double>,
-                    g2: Option<Double>,
-                    h1: Option<Double>,
-                    h2: Option<Double>,
+                    $($field: $fty = $kind,)*
+                    tag: Option<u32> = opt,
+                    e: Option<Double> = opt_number,
+                    f: Option<Double> = opt_number,
+                    g: Option<Double> = opt_number,
+                    h: Option<Double> = opt_number,
+                    e1: Option<Double> = opt_number,
+                    e2: Option<Double> = opt_number,
+                    f1: Option<Double> = opt_number,
+                    f2: Option<Double> = opt_number,
+                    g1: Option<Double> = opt_number,
+                    g2: Option<Double> = opt_number,
+                    h1: Option<Double> = opt_number,
+                    h2: Option<Double> = opt_number,
                 },
                 elements: {
                     sub: Vec<Sub>,
                 },
-                any: AnyAttributeExtensions,
-                self_closing: true,
             }
         }
     };
@@ -438,9 +455,9 @@ geometry_entry! {
     /// the line that ends at the point.
     Point, "point", {
         /// X coordinate, in device units.
-        x: i32,
+        x: i32 = checked,
         /// Y coordinate, in device units.
-        y: i32,
+        y: i32 = checked,
     }
 }
 
@@ -448,11 +465,11 @@ geometry_entry! {
     /// A point of a 3-axis polyline segment (`<point3d>`).
     Point3d, "point3d", {
         /// X coordinate, in device units.
-        x: i32,
+        x: i32 = checked,
         /// Y coordinate, in device units.
-        y: i32,
+        y: i32 = checked,
         /// Z coordinate, in device units.
-        z: i32,
+        z: i32 = checked,
     }
 }
 
@@ -461,19 +478,19 @@ geometry_entry! {
     /// the tool as a unit quaternion (`i`, `j`, `k`, `w`).
     Point6d, "point6d", {
         /// X coordinate, in device units.
-        x: i32,
+        x: i32 = checked,
         /// Y coordinate, in device units.
-        y: i32,
+        y: i32 = checked,
         /// Z coordinate, in device units.
-        z: i32,
+        z: i32 = checked,
         /// Quaternion `i` value.
-        i: Double,
+        i: Double = checked_number,
         /// Quaternion `j` value.
-        j: Double,
+        j: Double = checked_number,
         /// Quaternion `k` value.
-        k: Double,
+        k: Double = checked_number,
         /// Quaternion `w` value.
-        w: Double,
+        w: Double = checked_number,
     }
 }
 
@@ -481,13 +498,13 @@ geometry_entry! {
     /// A line of a hatch segment (`<hatch>`), from (`x1`, `y1`) to (`x2`, `y2`).
     Hatch, "hatch", {
         /// X coordinate of the start point, in device units.
-        x1: i32,
+        x1: i32 = checked,
         /// Y coordinate of the start point, in device units.
-        y1: i32,
+        y1: i32 = checked,
         /// X coordinate of the end point, in device units.
-        x2: i32,
+        x2: i32 = checked,
         /// Y coordinate of the end point, in device units.
-        y2: i32,
+        y2: i32 = checked,
     }
 }
 

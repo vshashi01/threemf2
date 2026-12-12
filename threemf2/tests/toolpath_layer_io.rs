@@ -61,6 +61,10 @@ mod toolpath_layer {
             point3d: vec![],
             point6d: vec![],
             hatch: vec![],
+            point_any_extensions: Default::default(),
+            point3d_any_extensions: Default::default(),
+            point6d_any_extensions: Default::default(),
+            hatch_any_extensions: Default::default(),
             any_extensions: Default::default(),
         }
     }
@@ -197,6 +201,10 @@ mod toolpath_layer {
         );
         assert!(Layer::from_xml(&xml).is_err());
         assert!(Layer::from_xml_bytes(&[0xff, 0xfe]).is_err());
+        let xml = format!(
+            r#"<layer xmlns="{TOOLPATH_NS}"><segments><segment type="hatch" profileid="1" partid="1"><hatch x1="1.5" y1="0" x2="0" y2="0"/></segment></segments></layer>"#
+        );
+        assert!(Layer::from_xml(&xml).is_err());
     }
 
     #[test]
@@ -241,20 +249,29 @@ mod toolpath_layer {
                 &format!(r#"<layer xmlns="{TOOLPATH_NS}" xmlns:sky="{SKY_NS}">"#),
             )
             .replace(r#"type="hatch""#, r#"type="hatch" sky:mode="2""#)
+            .replace(r#"<point x="5000""#, r#"<point sky:power="9" x="5000""#)
             .replace(r#"f="1""#, r#"f="1" sky:delay="5""#)
             .replace("<data/>", r#"<data><sky:snapshot id="4"/></data>"#);
         let layer: Layer = xml_roundtrip(&xml);
 
         let segments = &layer.segments.as_ref().unwrap().segment;
         assert_eq!(
+            segments[0]
+                .point_any_extensions
+                .get(2)
+                .and_then(|attributes| attributes.get(SKY_NS, "power")),
+            Some("9")
+        );
+        assert_eq!(segments[0].point[2].sub.len(), 1);
+        assert_eq!(
             segments[1].any_extensions.attributes().get(SKY_NS, "mode"),
             Some("2")
         );
         assert_eq!(
-            segments[1].hatch[0]
-                .any_extensions
-                .attributes()
-                .get(SKY_NS, "delay"),
+            segments[1]
+                .hatch_any_extensions
+                .get(0)
+                .and_then(|attributes| attributes.get(SKY_NS, "delay")),
             Some("5")
         );
         let data = layer.data.as_ref().unwrap().any_extensions.elements();
