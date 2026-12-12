@@ -78,7 +78,7 @@ thread_local! {
 }
 
 /// Runs `read` and returns its result with the foreign content it dropped.
-#[cfg(feature = "package-read")]
+#[cfg(feature = "read")]
 pub(crate) fn record_skipped<T>(read: impl FnOnce() -> T) -> (T, SkippedContent) {
     /// Restores the enclosing recording, also when `read` panics.
     struct Scope(Option<BTreeSet<String>>);

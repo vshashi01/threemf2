@@ -69,6 +69,10 @@ impl Model {
             used.push(ThreemfNamespace::Displacement);
         }
 
+        if self.uses_toolpath_ns() {
+            used.push(ThreemfNamespace::Toolpath);
+        }
+
         // A prefix listed in `requiredextensions` or `recommendedextensions` must be declared.
         for ns in self.listed_extensions() {
             if !used.contains(ns) {
@@ -227,6 +231,10 @@ impl Model {
             || !self.resources.compositematerials.is_empty()
             || !self.resources.multiproperties.is_empty()
             || !self.resources.texture2d.is_empty()
+    }
+
+    fn uses_toolpath_ns(&self) -> bool {
+        !self.resources.toolpathresource.is_empty() || self.build.toolpathid.is_some()
     }
 
     fn uses_displacement_ns(&self) -> bool {
@@ -530,10 +538,12 @@ mod tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
+                toolpathid: Default::default(),
                 item: vec![Item {
                     objectid: 1,
                     transform: None,
@@ -600,10 +610,12 @@ mod tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
+                toolpathid: Default::default(),
                 item: vec![Item {
                     objectid: 1,
                     transform: None,
@@ -692,10 +704,12 @@ mod tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
+                toolpathid: Default::default(),
                 item: vec![Item {
                     objectid: 1,
                     transform: None,
@@ -788,10 +802,12 @@ mod tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
+                toolpathid: Default::default(),
                 item: vec![Item {
                     objectid: 1,
                     transform: None,
@@ -868,10 +884,12 @@ mod tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
+                toolpathid: Default::default(),
                 item: vec![Item {
                     objectid: 1,
                     transform: None,
@@ -934,10 +952,12 @@ mod tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
+                toolpathid: Default::default(),
                 item: vec![Item {
                     objectid: 1,
                     transform: None,
@@ -1001,10 +1021,12 @@ mod tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
+                toolpathid: Default::default(),
                 item: vec![],
                 any_extensions: Default::default(),
             },
@@ -1114,10 +1136,12 @@ mod tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
+                toolpathid: Default::default(),
                 item: vec![Item {
                     objectid: 1,
                     transform: None,
@@ -1206,10 +1230,12 @@ mod tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
+                toolpathid: Default::default(),
                 item: vec![],
                 any_extensions: Default::default(),
             },
@@ -1251,10 +1277,12 @@ mod tests {
                 }],
                 normvectorgroup: vec![],
                 disp2dgroup: vec![],
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
+                toolpathid: Default::default(),
                 item: vec![],
                 any_extensions: Default::default(),
             },

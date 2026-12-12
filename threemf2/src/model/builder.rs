@@ -39,6 +39,7 @@
 //! - Beam lattice balls extension when balls are used
 //! - Boolean operations extension when boolean shapes are added
 //! - Production extension when enabled
+//! - Toolpath extension when toolpath resources are added or the build selects one
 //! - Triangle sets as recommended extension
 //!
 //! # Type Safety
@@ -64,6 +65,11 @@ use crate::{
         object::{self},
         resources::{Base, BaseMaterials, Resources},
         slice::{self},
+        toolpath::{
+            LaserSource, LaserSources, ModifierFactor, ModifierType, SyncGroup, ToolpathData,
+            ToolpathLayer, ToolpathLayers, ToolpathProfile, ToolpathProfileModifier,
+            ToolpathProfiles, ToolpathResource, ToolpathType,
+        },
         transform::Transform,
         triangle_set,
     },
@@ -131,6 +137,10 @@ pub enum ModelError {
     /// Error occurred while building a build item.
     #[error("Something wrong when adding Items")]
     ItemError(#[from] ItemError),
+
+    /// A resource id is 0 or larger than the 3MF limit of 2,147,483,647.
+    #[error("Resource id {0} is outside the valid range 1..=2147483647")]
+    InvalidResourceId(ResourceId),
 }
 
 /// Errors related to the 3MF Production extension.
@@ -205,24 +215,8 @@ pub struct ModelBuilder {
     // else adding Build is not allowed
     is_root: bool,
 
-    // tracks next object id
-    next_object_id: ObjectId,
-
-    // tracks next slicestack id
-    next_slicestack_id: SliceStackId,
-
-    // tracks next material resource ids
-    next_colorgroup_id: ResourceId,
-    next_texture2dgroup_id: ResourceId,
-    next_texture2d_id: ResourceId,
-    next_composite_materials_id: ResourceId,
-    next_multi_properties_id: ResourceId,
-    next_basematerials_id: ResourceId,
-
-    // tracks next displacement resource ids
-    next_displacement2d_id: ResourceId,
-    next_normvectorgroup_id: ResourceId,
-    next_disp2dgroup_id: ResourceId,
+    // the id the next resource gets: resource ids are unique across all resource types
+    next_resource_id: ResourceId,
 
     // tracks if the model requires production ext
     // ensures UUID is set at the minimum
@@ -236,6 +230,13 @@ any_extensions_builder_methods!(ModelBuilder);
 impl ModelBuilder {
     /// Language (`xml:lang`) of models built without calling [`ModelBuilder::lang`].
     pub const DEFAULT_LANG: &str = "en-US";
+
+    /// Marks `id` as used, so that later resources get higher ids. Resource ids are unique across
+    /// all resource types of a model; an id set on a builder passed to a `*_from_builder` method
+    /// moves the counter past it.
+    fn claim_resource_id(&mut self, id: ResourceId) {
+        self.next_resource_id = self.next_resource_id.max(id.saturating_add(1));
+    }
 
     /// Create a new `ModelBuilder` with default values.
     ///
@@ -257,17 +258,7 @@ impl ModelBuilder {
             resources: ResourcesBuilder::new(),
             build: None,
             is_root,
-            next_object_id: 1.into(),
-            next_slicestack_id: 1.into(),
-            next_colorgroup_id: 1,
-            next_texture2dgroup_id: 1,
-            next_texture2d_id: 1,
-            next_composite_materials_id: 1,
-            next_multi_properties_id: 1,
-            next_basematerials_id: 1,
-            next_displacement2d_id: 1,
-            next_normvectorgroup_id: 1,
-            next_disp2dgroup_id: 1,
+            next_resource_id: 1,
             is_production_ext_required: false,
             any_extensions: AnyExtensions::default(),
         }
@@ -427,6 +418,49 @@ impl ModelBuilder {
         self.build.as_mut().map(|build| &mut build.any_extensions)
     }
 
+    /// Selects the toolpath resource used to fabricate the build (`tp:toolpathid`, Toolpath
+    /// extension).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ModelError::BuildItemNotSet`] if [`add_build()`](ModelBuilder::add_build) hasn't
+    /// been called yet, and [`ModelError::InvalidResourceId`] for an id outside the 3MF range.
+    pub fn build_toolpath_id(&mut self, id: ResourceId) -> Result<&mut Self, ModelError> {
+        if !(1..=2_147_483_647).contains(&id) {
+            return Err(ModelError::InvalidResourceId(id));
+        }
+        let build = self.build.as_mut().ok_or(ModelError::BuildItemNotSet)?;
+        build.toolpathid = OptionalResourceId::new(id);
+        Ok(self)
+    }
+
+    /// Add a toolpath resource (Toolpath extension) using a builder closure and return its id.
+    ///
+    /// The Toolpath extension is added to the required extensions. It also requires the Production
+    /// extension, so call
+    /// [`make_production_extension_required()`](ModelBuilder::make_production_extension_required)
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolpathResourceError::ProductionNotRequired`] if the Production extension is not
+    /// required yet, and otherwise the [`ToolpathResourceError`] of the closure or of the checks
+    /// of [`ToolpathResourceBuilder`] when the resource is built.
+    pub fn add_toolpath_resource<F>(&mut self, f: F) -> Result<ResourceId, ToolpathResourceError>
+    where
+        F: FnOnce(&mut ToolpathResourceBuilder) -> Result<(), ToolpathResourceError>,
+    {
+        if !self.is_production_ext_required {
+            return Err(ToolpathResourceError::ProductionNotRequired);
+        }
+        let id = self.next_resource_id;
+        let mut builder = ToolpathResourceBuilder::new(id);
+        f(&mut builder)?;
+        self.resources.toolpathresource.push(builder.build()?);
+        self.claim_resource_id(id);
+        Ok(id)
+    }
+
     /// Add a mesh object to the model using a builder closure.
     ///
     /// The object is automatically assigned a unique [`ObjectId`] which is returned.
@@ -443,7 +477,7 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut MeshObjectBuilder) -> Result<(), MeshObjectError>,
     {
-        let id = self.next_object_id;
+        let id = ObjectId(self.next_resource_id);
 
         let mut obj_builder = MeshObjectBuilder::new(id, self.is_production_ext_required);
         f(&mut obj_builder)?;
@@ -467,7 +501,7 @@ impl ModelBuilder {
         }
 
         self.resources.objects.push(object);
-        self.next_object_id = ObjectId(id.0 + 1);
+        self.claim_resource_id(id.0);
 
         Ok(id)
     }
@@ -480,7 +514,7 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut DisplacementMeshObjectBuilder) -> Result<(), DisplacementMeshObjectError>,
     {
-        let id = self.next_object_id;
+        let id = ObjectId(self.next_resource_id);
 
         let mut obj_builder =
             DisplacementMeshObjectBuilder::new(id, self.is_production_ext_required);
@@ -502,7 +536,7 @@ impl ModelBuilder {
         }
 
         self.resources.objects.push(object);
-        self.next_object_id = ObjectId(id.0 + 1);
+        self.claim_resource_id(id.0);
 
         Ok(id)
     }
@@ -525,7 +559,7 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut ComponentsObjectBuilder) -> Result<(), ComponentsObjectError>,
     {
-        let id = self.next_object_id;
+        let id = ObjectId(self.next_resource_id);
 
         let all_object_ids = self
             .resources
@@ -553,7 +587,7 @@ impl ModelBuilder {
         let object = builder.build()?;
 
         self.resources.objects.push(object);
-        self.next_object_id = ObjectId(id.0 + 1);
+        self.claim_resource_id(id.0);
 
         Ok(id)
     }
@@ -585,7 +619,7 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut BooleanObjectBuilder) -> Result<(), BooleanShapeError>,
     {
-        let id = self.next_object_id;
+        let id = ObjectId(self.next_resource_id);
 
         let mut obj_builder = BooleanObjectBuilder::new(id, self.is_production_ext_required);
         f(&mut obj_builder)?;
@@ -605,7 +639,7 @@ impl ModelBuilder {
         let object = builder.build()?;
 
         self.resources.objects.push(object);
-        self.next_object_id = ObjectId(id.0 + 1);
+        self.claim_resource_id(id.0);
 
         Ok(id)
     }
@@ -631,7 +665,7 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut AnyShapeObjectBuilder) -> Result<(), AnyShapeObjectError>,
     {
-        let id = self.next_object_id;
+        let id = ObjectId(self.next_resource_id);
 
         let mut obj_builder = AnyShapeObjectBuilder::new(id, self.is_production_ext_required);
         f(&mut obj_builder)?;
@@ -653,7 +687,7 @@ impl ModelBuilder {
         let object = builder.build()?;
 
         self.resources.objects.push(object);
-        self.next_object_id = ObjectId(id.0 + 1);
+        self.claim_resource_id(id.0);
 
         Ok(id)
     }
@@ -756,14 +790,14 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut SliceStackBuilder) -> Result<(), SliceStackBuilderError>,
     {
-        let id = self.next_slicestack_id;
+        let id = SliceStackId(self.next_resource_id);
         let mut builder = SliceStackBuilder::new(id);
 
         f(&mut builder)?;
         let slice_stack = builder.build()?;
 
         self.resources.slicestack.push(slice_stack);
-        self.next_slicestack_id = SliceStackId(id.0 + 1);
+        self.claim_resource_id(id.0);
 
         Ok(id)
     }
@@ -780,7 +814,7 @@ impl ModelBuilder {
         let object = builder.build()?;
 
         self.resources.slicestack.push(object);
-        self.next_slicestack_id = SliceStackId(id.0 + 1);
+        self.claim_resource_id(id.0);
 
         Ok(SliceStackId(id.0))
     }
@@ -790,11 +824,11 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut ColorGroupBuilder),
     {
-        let id = self.next_colorgroup_id;
+        let id = self.next_resource_id;
         let mut builder = ColorGroupBuilder::new(id);
         f(&mut builder);
         self.resources.colorgroup.push(builder.build());
-        self.next_colorgroup_id += 1;
+        self.claim_resource_id(id);
         id
     }
 
@@ -803,12 +837,12 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut Texture2DBuilder) -> Result<(), Texture2DError>,
     {
-        let id = self.next_texture2d_id;
+        let id = self.next_resource_id;
         let mut builder = Texture2DBuilder::new(id);
         f(&mut builder)?;
         let texture = builder.build()?;
         self.resources.texture2d.push(texture);
-        self.next_texture2d_id += 1;
+        self.claim_resource_id(id);
         Ok(id)
     }
 
@@ -817,12 +851,12 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut Texture2DGroupBuilder),
     {
-        let id = self.next_texture2dgroup_id;
+        let id = self.next_resource_id;
         let mut builder = Texture2DGroupBuilder::new(id);
         f(&mut builder);
         let group = builder.build()?;
         self.resources.texture2dgroup.push(group);
-        self.next_texture2dgroup_id += 1;
+        self.claim_resource_id(id);
         Ok(id)
     }
 
@@ -834,12 +868,12 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut CompositeMaterialsBuilder),
     {
-        let id = self.next_composite_materials_id;
+        let id = self.next_resource_id;
         let mut builder = CompositeMaterialsBuilder::new(id);
         f(&mut builder);
         let materials = builder.build()?;
         self.resources.compositematerials.push(materials);
-        self.next_composite_materials_id += 1;
+        self.claim_resource_id(id);
         Ok(id)
     }
 
@@ -848,12 +882,12 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut MultiPropertiesBuilder),
     {
-        let id = self.next_multi_properties_id;
+        let id = self.next_resource_id;
         let mut builder = MultiPropertiesBuilder::new(id);
         f(&mut builder);
         let props = builder.build()?;
         self.resources.multiproperties.push(props);
-        self.next_multi_properties_id += 1;
+        self.claim_resource_id(id);
         Ok(id)
     }
 
@@ -862,11 +896,11 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut BaseMaterialsBuilder),
     {
-        let id = self.next_basematerials_id;
+        let id = self.next_resource_id;
         let mut builder = BaseMaterialsBuilder::new(id);
         f(&mut builder);
         self.resources.basematerials.push(builder.build());
-        self.next_basematerials_id += 1;
+        self.claim_resource_id(id);
         id
     }
 
@@ -875,12 +909,12 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut Displacement2DBuilder) -> Result<(), Displacement2DError>,
     {
-        let id = self.next_displacement2d_id;
+        let id = self.next_resource_id;
         let mut builder = Displacement2DBuilder::new(id);
         f(&mut builder)?;
         let displacement = builder.build()?;
         self.resources.displacement2d.push(displacement);
-        self.next_displacement2d_id += 1;
+        self.claim_resource_id(id);
         Ok(id)
     }
 
@@ -889,11 +923,11 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut NormVectorGroupBuilder),
     {
-        let id = self.next_normvectorgroup_id;
+        let id = self.next_resource_id;
         let mut builder = NormVectorGroupBuilder::new(id);
         f(&mut builder);
         self.resources.normvectorgroup.push(builder.build());
-        self.next_normvectorgroup_id += 1;
+        self.claim_resource_id(id);
         id
     }
 
@@ -902,12 +936,12 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut Disp2DGroupBuilder),
     {
-        let id = self.next_disp2dgroup_id;
+        let id = self.next_resource_id;
         let mut builder = Disp2DGroupBuilder::new(id);
         f(&mut builder);
         let group = builder.build()?;
         self.resources.disp2dgroup.push(group);
-        self.next_disp2dgroup_id += 1;
+        self.claim_resource_id(id);
         Ok(id)
     }
 
@@ -940,6 +974,7 @@ impl ModelBuilder {
         } else {
             Build {
                 uuid: None,
+                toolpathid: OptionalResourceId::none(),
                 item: vec![],
                 any_extensions: Default::default(),
             }
@@ -1033,6 +1068,16 @@ impl ModelBuilder {
             if is_boolean_ext_set.is_none() {
                 required_extensions.push(ThreemfNamespace::Boolean);
             }
+        }
+
+        // Detect toolpath extension
+        let is_toolpath_required = !self.resources.toolpathresource.is_empty()
+            || self
+                .build
+                .as_ref()
+                .is_some_and(|build| build.toolpathid.is_some());
+        if is_toolpath_required && !required_extensions.contains(&ThreemfNamespace::Toolpath) {
+            required_extensions.push(ThreemfNamespace::Toolpath);
         }
 
         // Detect slice extension
@@ -1186,6 +1231,7 @@ pub struct ResourcesBuilder {
     displacement2d: Vec<displacement::Displacement2D>,
     normvectorgroup: Vec<displacement::NormVectorGroup>,
     disp2dgroup: Vec<displacement::Disp2DGroup>,
+    toolpathresource: Vec<ToolpathResource>,
     any_extensions: AnyExtensions,
 }
 
@@ -1203,6 +1249,7 @@ impl ResourcesBuilder {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Vec::new(),
             any_extensions: Default::default(),
         }
     }
@@ -1220,6 +1267,7 @@ impl ResourcesBuilder {
             displacement2d: self.displacement2d,
             normvectorgroup: self.normvectorgroup,
             disp2dgroup: self.disp2dgroup,
+            toolpathresource: self.toolpathresource,
             any_extensions: self.any_extensions,
         }
     }
@@ -1243,6 +1291,7 @@ pub enum BuildError {
 pub struct BuildBuilder {
     items: Vec<Item>,
     uuid: Option<UuidResource>,
+    toolpathid: OptionalResourceId,
     any_extensions: AnyAttributeExtensions,
 }
 
@@ -1251,6 +1300,7 @@ impl BuildBuilder {
         Self {
             items: Vec::new(),
             uuid: None,
+            toolpathid: OptionalResourceId::none(),
             any_extensions: Default::default(),
         }
     }
@@ -1291,6 +1341,7 @@ impl BuildBuilder {
 
         Ok(Build {
             uuid: self.uuid,
+            toolpathid: self.toolpathid,
             item: self.items,
             any_extensions: self.any_extensions,
         })
@@ -4840,11 +4891,491 @@ impl PolygonBuilder {
     foreign_content_accessor!(entries segment_any_extensions_mut => segment_any_extensions: ItemAttributeExtensions, "s:segment");
 }
 
+/// Errors that can occur when building a toolpath resource.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum ToolpathResourceError {
+    /// The Production extension is not required: the Toolpath extension requires it, so
+    /// [`ModelBuilder::make_production_extension_required`] must be called before a toolpath
+    /// resource is added.
+    #[error("The Toolpath extension requires the Production extension to be required first")]
+    ProductionNotRequired,
+
+    /// The UUID of the toolpath resource is not set.
+    #[error("Toolpath resource UUID is not set")]
+    UuidNotSet,
+
+    /// The unit factor is not set, or not a positive number.
+    #[error("Toolpath resource unit factor must be set to a positive number")]
+    InvalidUnitFactor,
+
+    /// Two laser sources have the same index.
+    #[error("Duplicate laser source index: {0}")]
+    DuplicateLaserIndex(u32),
+
+    /// A laser index (the default laser, a sync group or a profile) names no declared laser
+    /// source.
+    #[error("Laser index {0} names no declared laser source")]
+    UnknownLaserIndex(u32),
+
+    /// Two sync groups have the same id.
+    #[error("Duplicate sync group id: {0}")]
+    DuplicateSyncGroup(u32),
+
+    /// Two profiles have the same UUID.
+    #[error("Duplicate toolpath profile UUID: {0}")]
+    DuplicateProfileUuid(String),
+
+    /// A path passed to a builder method is not a valid package path.
+    #[error("Invalid path: {0}")]
+    InvalidPath(#[from] PathResourceError),
+}
+
+/// Builder for a toolpath resource (`<tp:toolpathresource>`, Toolpath extension), created by
+/// [`ModelBuilder::add_toolpath_resource`].
+///
+/// A UUID and a positive unit factor are required. When the resource is built, the laser
+/// sources must have unique indices, and the default laser, the sync groups and the profiles
+/// may only name declared lasers (when laser sources are declared).
+pub struct ToolpathResourceBuilder {
+    id: ResourceId,
+    uuid: Option<UuidResource>,
+    unitfactor: Option<f64>,
+    toolpathtype: Option<ToolpathType>,
+    lasersources: Option<LaserSources>,
+    profiles: Vec<ToolpathProfile>,
+    zbottom: Option<u32>,
+    layers: Vec<ToolpathLayer>,
+    data: Option<ToolpathData>,
+    any_extensions: AnyAttributeExtensions,
+}
+
+impl ToolpathResourceBuilder {
+    fn new(id: ResourceId) -> Self {
+        Self {
+            id,
+            uuid: None,
+            unitfactor: None,
+            toolpathtype: None,
+            lasersources: None,
+            profiles: Vec::new(),
+            zbottom: None,
+            layers: Vec::new(),
+            data: None,
+            any_extensions: Default::default(),
+        }
+    }
+
+    /// The id the resource gets in the model.
+    pub fn id(&self) -> ResourceId {
+        self.id
+    }
+
+    /// Sets the globally unique identifier of the resource (required).
+    pub fn uuid(&mut self, uuid: &str) -> &mut Self {
+        self.uuid = Some(UuidResource::from(uuid));
+        self
+    }
+
+    /// Sets the factor that scales the integer toolpath coordinates to document units
+    /// (required, positive).
+    pub fn unit_factor(&mut self, unitfactor: f64) -> &mut Self {
+        self.unitfactor = Some(unitfactor);
+        self
+    }
+
+    /// Sets the kind of toolpath; [`ToolpathType::Planar`] if not set.
+    pub fn toolpath_type(&mut self, toolpathtype: ToolpathType) -> &mut Self {
+        self.toolpathtype = Some(toolpathtype);
+        self
+    }
+
+    fn lasersources(&mut self) -> &mut LaserSources {
+        self.lasersources.get_or_insert_with(|| LaserSources {
+            default_laser: None,
+            lasersource: Vec::new(),
+            syncgroup: Vec::new(),
+        })
+    }
+
+    /// Sets the laser used when neither a segment nor its profile selects one.
+    pub fn default_laser(&mut self, index: u32) -> &mut Self {
+        self.lasersources().default_laser = Some(index);
+        self
+    }
+
+    /// Adds a laser source with its `index` and `name`; `f` sets its optional field.
+    pub fn add_laser_source<F>(&mut self, index: u32, name: &str, f: F) -> &mut Self
+    where
+        F: FnOnce(&mut LaserSourceBuilder),
+    {
+        let mut builder = LaserSourceBuilder(LaserSource {
+            index,
+            name: StrResource::new(name),
+            minx: None,
+            maxx: None,
+            miny: None,
+            maxy: None,
+            centerx: None,
+            centery: None,
+            cornerradius: None,
+        });
+        f(&mut builder);
+        self.lasersources().lasersource.push(builder.0);
+        self
+    }
+
+    /// Adds a sync group `id` of the lasers with the given indices.
+    pub fn add_sync_group(&mut self, id: u32, lasers: &[u32]) -> &mut Self {
+        self.lasersources().syncgroup.push(SyncGroup {
+            id,
+            lasers: ResourceIndexCollection::from(lasers.to_vec()),
+        });
+        self
+    }
+
+    /// Adds a process profile with its `uuid` and `name`; `f` sets its process parameters and
+    /// modifiers.
+    pub fn add_profile<F>(&mut self, uuid: &str, name: &str, f: F) -> &mut Self
+    where
+        F: FnOnce(&mut ToolpathProfileBuilder),
+    {
+        let mut builder = ToolpathProfileBuilder(ToolpathProfile {
+            uuid: UuidResource::from(uuid),
+            name: StrResource::new(name),
+            laserpower: None,
+            laserspeed: None,
+            jumpspeed: None,
+            laserfocus: None,
+            spotradius: None,
+            laserindex: None,
+            depositionspeed: None,
+            beadwidth: None,
+            beadheight: None,
+            prewaittime: None,
+            postwaittime: None,
+            modifier: Vec::new(),
+            any_extensions: Default::default(),
+        });
+        f(&mut builder);
+        self.profiles.push(builder.0);
+        self
+    }
+
+    /// Sets the bottom z of the first layer, in device units.
+    pub fn z_bottom(&mut self, zbottom: u32) -> &mut Self {
+        self.zbottom = Some(zbottom);
+        self
+    }
+
+    /// Adds a reference to the layer part at `path`, whose top is at `ztop` (device units).
+    /// Layers are executed in the order they are added. Add the layer part itself with
+    /// `ThreemfPackageBuilder::add_toolpath_layer`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolpathResourceError::InvalidPath`] if `path` is not a valid package path.
+    pub fn add_layer(
+        &mut self,
+        path: &str,
+        ztop: Option<u32>,
+    ) -> Result<&mut Self, ToolpathResourceError> {
+        self.layers.push(ToolpathLayer {
+            ztop,
+            path: PathResource::try_from(path)?,
+            any_extensions: Default::default(),
+        });
+        Ok(self)
+    }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyAttributeExtensions, "tp:toolpathresource");
+
+    foreign_content_accessor!(entry profile_any_extensions_mut => profiles[]: AnyAttributeExtensions, "tp:toolpathprofile");
+
+    foreign_content_accessor!(entry layer_any_extensions_mut => layers[]: AnyAttributeExtensions, "tp:toolpathlayer");
+
+    /// Direct access to the foreign content of `<tp:toolpathdata>`, the vendor data of the
+    /// resource, which is written once it has content.
+    ///
+    /// Content added here is checked when the model is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn data_any_extensions_mut(&mut self) -> &mut AnyExtensions {
+        &mut self
+            .data
+            .get_or_insert_with(|| ToolpathData {
+                any_extensions: Default::default(),
+            })
+            .any_extensions
+    }
+
+    fn build(self) -> Result<ToolpathResource, ToolpathResourceError> {
+        let uuid = self.uuid.ok_or(ToolpathResourceError::UuidNotSet)?;
+        let unitfactor = self
+            .unitfactor
+            .filter(|factor| factor.is_finite() && *factor > 0.0)
+            .ok_or(ToolpathResourceError::InvalidUnitFactor)?;
+
+        if let Some(lasers) = &self.lasersources {
+            let mut indices: Vec<u32> = Vec::with_capacity(lasers.lasersource.len());
+            for laser in &lasers.lasersource {
+                if indices.contains(&laser.index) {
+                    return Err(ToolpathResourceError::DuplicateLaserIndex(laser.index));
+                }
+                indices.push(laser.index);
+            }
+            let named = lasers
+                .default_laser
+                .into_iter()
+                .chain(
+                    lasers
+                        .syncgroup
+                        .iter()
+                        .flat_map(|group| group.lasers.iter().copied()),
+                )
+                .chain(
+                    self.profiles
+                        .iter()
+                        .filter_map(|profile| profile.laserindex),
+                );
+            for index in named {
+                if !indices.contains(&index) {
+                    return Err(ToolpathResourceError::UnknownLaserIndex(index));
+                }
+            }
+            let mut groups: Vec<u32> = Vec::with_capacity(lasers.syncgroup.len());
+            for group in &lasers.syncgroup {
+                if groups.contains(&group.id) {
+                    return Err(ToolpathResourceError::DuplicateSyncGroup(group.id));
+                }
+                groups.push(group.id);
+            }
+        }
+
+        let mut uuids: Vec<&UuidResource> = Vec::with_capacity(self.profiles.len());
+        for profile in &self.profiles {
+            if uuids.contains(&&profile.uuid) {
+                return Err(ToolpathResourceError::DuplicateProfileUuid(
+                    profile.uuid.to_string().unwrap_or_default(),
+                ));
+            }
+            uuids.push(&profile.uuid);
+        }
+
+        Ok(ToolpathResource {
+            id: self.id,
+            uuid,
+            unitfactor: unitfactor.into(),
+            toolpathtype: self.toolpathtype,
+            lasersources: self.lasersources,
+            toolpathprofiles: (!self.profiles.is_empty()).then_some(ToolpathProfiles {
+                toolpathprofile: self.profiles,
+            }),
+            toolpathlayers: (!self.layers.is_empty() || self.zbottom.is_some()).then_some(
+                ToolpathLayers {
+                    zbottom: self.zbottom,
+                    toolpathlayer: self.layers,
+                },
+            ),
+            toolpathdata: self.data,
+            any_extensions: self.any_extensions,
+        })
+    }
+}
+
+/// Builder for the optional fields of a laser source (`<tp:lasersource>`), used by
+/// [`ToolpathResourceBuilder::add_laser_source`]. Values are in device units.
+pub struct LaserSourceBuilder(LaserSource);
+
+impl LaserSourceBuilder {
+    /// Sets the field of the laser, from (`minx`, `miny`) to (`maxx`, `maxy`).
+    pub fn bounds(&mut self, minx: i32, miny: i32, maxx: i32, maxy: i32) -> &mut Self {
+        self.0.minx = Some(minx);
+        self.0.miny = Some(miny);
+        self.0.maxx = Some(maxx);
+        self.0.maxy = Some(maxy);
+        self
+    }
+
+    /// Sets the center of the laser field.
+    pub fn center(&mut self, x: i32, y: i32) -> &mut Self {
+        self.0.centerx = Some(x);
+        self.0.centery = Some(y);
+        self
+    }
+
+    /// Sets the corner radius of the laser field.
+    pub fn corner_radius(&mut self, radius: u32) -> &mut Self {
+        self.0.cornerradius = Some(radius);
+        self
+    }
+}
+
+/// Builder for the process parameters and modifiers of a toolpath profile
+/// (`<tp:toolpathprofile>`), used by [`ToolpathResourceBuilder::add_profile`]. Speeds are in
+/// mm/s, lengths in mm, power in W and wait times in microseconds.
+pub struct ToolpathProfileBuilder(ToolpathProfile);
+
+impl ToolpathProfileBuilder {
+    /// Sets the laser power, in W.
+    pub fn laser_power(&mut self, value: f64) -> &mut Self {
+        self.0.laserpower = Some(value.into());
+        self
+    }
+
+    /// Sets the marking speed, in mm/s.
+    pub fn laser_speed(&mut self, value: f64) -> &mut Self {
+        self.0.laserspeed = Some(value.into());
+        self
+    }
+
+    /// Sets the jump speed, in mm/s.
+    pub fn jump_speed(&mut self, value: f64) -> &mut Self {
+        self.0.jumpspeed = Some(value.into());
+        self
+    }
+
+    /// Sets the focus offset, in mm.
+    pub fn laser_focus(&mut self, value: f64) -> &mut Self {
+        self.0.laserfocus = Some(value.into());
+        self
+    }
+
+    /// Sets the spot radius, in mm.
+    pub fn spot_radius(&mut self, value: f64) -> &mut Self {
+        self.0.spotradius = Some(value.into());
+        self
+    }
+
+    /// Sets the laser that marks with this profile.
+    pub fn laser_index(&mut self, index: u32) -> &mut Self {
+        self.0.laserindex = Some(index);
+        self
+    }
+
+    /// Sets the deposition speed, in mm/s.
+    pub fn deposition_speed(&mut self, value: f64) -> &mut Self {
+        self.0.depositionspeed = Some(value.into());
+        self
+    }
+
+    /// Sets the bead width, in mm.
+    pub fn bead_width(&mut self, value: f64) -> &mut Self {
+        self.0.beadwidth = Some(value.into());
+        self
+    }
+
+    /// Sets the bead height, in mm.
+    pub fn bead_height(&mut self, value: f64) -> &mut Self {
+        self.0.beadheight = Some(value.into());
+        self
+    }
+
+    /// Sets the wait time before marking, in microseconds.
+    pub fn pre_wait_time(&mut self, value: f64) -> &mut Self {
+        self.0.prewaittime = Some(value.into());
+        self
+    }
+
+    /// Sets the wait time after marking, in microseconds.
+    pub fn post_wait_time(&mut self, value: f64) -> &mut Self {
+        self.0.postwaittime = Some(value.into());
+        self
+    }
+
+    /// Adds a modifier that scales the profile `attribute` between `minvalue` and `maxvalue`
+    /// by the per-point `factor`.
+    pub fn add_modifier(
+        &mut self,
+        attribute: &str,
+        modifiertype: ModifierType,
+        minvalue: f64,
+        maxvalue: f64,
+        factor: ModifierFactor,
+    ) -> &mut Self {
+        self.0.modifier.push(ToolpathProfileModifier {
+            attribute: StrResource::new(attribute),
+            modifiertype,
+            minvalue: minvalue.into(),
+            maxvalue: maxvalue.into(),
+            factor,
+            any_extensions: Default::default(),
+        });
+        self
+    }
+
+    /// Direct access to the foreign attributes of `<tp:toolpathprofile>`, such as
+    /// machine-specific process parameters.
+    ///
+    /// Content added here is checked when the model is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn any_extensions_mut(&mut self) -> &mut AnyAttributeExtensions {
+        &mut self.0.any_extensions
+    }
+
+    /// Foreign attributes of the `<tp:modifier>` at `index`, in the order the modifiers were
+    /// added, or `None` if there is no such modifier.
+    ///
+    /// Content added here is checked when the model is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn modifier_any_extensions_mut(
+        &mut self,
+        index: usize,
+    ) -> Option<&mut AnyAttributeExtensions> {
+        self.0
+            .modifier
+            .get_mut(index)
+            .map(|modifier| &mut modifier.any_extensions)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn resource_ids_are_unique_across_resource_types() {
+        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+        // The Toolpath extension requires the Production extension.
+        builder.make_production_extension_required().unwrap();
+        let object = builder
+            .add_mesh_object(|obj| {
+                obj.uuid("11111111-1111-1111-1111-111111111111")
+                    .add_vertex(&[0.0, 0.0, 0.0]);
+                Ok(())
+            })
+            .unwrap();
+        let base = builder.add_base_materials(|materials| {
+            materials.add_base("red", "#FF0000");
+        });
+        let colors = builder.add_color_group(|_| {});
+        let stack = builder.add_slice_stack(|_| Ok(())).unwrap();
+        let toolpath = builder
+            .add_toolpath_resource(|tp| {
+                tp.uuid("22222222-2222-2222-2222-222222222222")
+                    .unit_factor(0.001);
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!([object.0, base, colors, stack.0, toolpath], [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn ids_set_on_a_builder_move_the_shared_counter_past_them() {
+        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+        let stack = builder
+            .add_slice_stack_from_builder(SliceStackBuilder::new(SliceStackId(10)))
+            .unwrap();
+        let colors = builder.add_color_group(|_| {});
+        // A lower id set on a builder does not move the counter back.
+        builder
+            .add_slice_stack_from_builder(SliceStackBuilder::new(SliceStackId(3)))
+            .unwrap();
+        let base = builder.add_base_materials(|_| {});
+
+        assert_eq!([stack.0, colors, base], [10, 11, 12]);
+    }
 
     #[test]
     fn test_model_builder_basic() {

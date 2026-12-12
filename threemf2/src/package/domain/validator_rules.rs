@@ -452,6 +452,7 @@ mod tests {
     fn create_empty_build() -> Build {
         Build {
             uuid: None,
+            toolpathid: Default::default(),
             item: Vec::new(),
             any_extensions: Default::default(),
         }
@@ -475,6 +476,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -497,6 +499,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -521,6 +524,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -545,6 +549,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -574,6 +579,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -602,6 +608,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -624,6 +631,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -653,6 +661,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -691,6 +700,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -725,6 +735,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -752,6 +763,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -767,6 +779,7 @@ mod tests {
     fn create_test_build_with_items(items: Vec<build::Item>) -> Build {
         Build {
             uuid: None,
+            toolpathid: Default::default(),
             item: items,
             any_extensions: Default::default(),
         }
@@ -867,6 +880,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let build = create_test_build_with_items(vec![create_test_build_item(1)]);
@@ -894,6 +908,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let build = create_test_build_with_items(vec![create_test_build_item(2)]); // References object 2 which doesn't exist
@@ -924,6 +939,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let build = create_test_build_with_items(vec![
@@ -959,6 +975,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let build = create_test_build_with_items(vec![]);
@@ -990,6 +1007,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -1019,6 +1037,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -1060,6 +1079,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -1088,6 +1108,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -1116,6 +1137,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -1147,6 +1169,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -1173,6 +1196,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let build = create_test_build_with_items(vec![create_test_build_item(1)]);
@@ -1199,6 +1223,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let model = create_test_model(resources, create_empty_build());
@@ -1225,6 +1250,7 @@ mod tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let build = create_test_build_with_items(vec![

@@ -50,6 +50,14 @@ pub struct ThreemfPackage {
     /// in `unknown_unrelated_parts` with the `package-any` feature.
     pub unknown_parts: HashMap<PathResource, Vec<u8>>,
 
+    /// Bytes of the toolpath layer parts (Toolpath extension), the targets of the toolpath layer
+    /// relationships of the model parts. The key is the path of the part in the archive package.
+    ///
+    /// The parts are kept as they are; read one with
+    /// [Layer::from_xml_bytes](crate::model::domain::toolpath_layer::Layer::from_xml_bytes) or
+    /// [query::get_toolpath_layer](crate::package::query::get_toolpath_layer).
+    pub toolpath_layers: HashMap<PathResource, Vec<u8>>,
+
     /// Bytes of the files in the archive that are not package parts: neither
     /// `[Content_Types].xml`, a relationships file nor the target of a relationship, such as the
     /// `Metadata/Slic3r_PE.config` that PrusaSlicer writes without a relationship.
@@ -101,6 +109,7 @@ impl ThreemfPackage {
             sub_models,
             thumbnails,
             unknown_parts,
+            toolpath_layers: HashMap::new(),
             #[cfg(feature = "package-any")]
             unknown_unrelated_parts: HashMap::new(),
             relationships,
@@ -150,6 +159,17 @@ impl ThreemfPackage {
                         } else {
                             return Err(Error::WriteError(format!(
                                 "No thumbnail image found for relationship target {}",
+                                relationship.target
+                            )));
+                        }
+                    }
+                    RelationshipType::ToolpathLayer => {
+                        if let Some(bytes) = self.toolpath_layers.get(&relationship.target) {
+                            zip.start_file(filename, SimpleFileOptions::default())?;
+                            zip.write_all(bytes)?;
+                        } else {
+                            return Err(Error::WriteError(format!(
+                                "No toolpath layer found for relationship target {}",
                                 relationship.target
                             )));
                         }
@@ -362,6 +382,7 @@ impl PartialEq for ThreemfPackage {
             && self.sub_models == other.sub_models
             && self.thumbnails == other.thumbnails
             && self.unknown_parts == other.unknown_parts
+            && self.toolpath_layers == other.toolpath_layers
             && self.relationships == other.relationships
             && self.content_types == other.content_types;
         //skip namespaces comparison altogether
@@ -401,6 +422,7 @@ mod processor {
         sub_models: HashMap<PathResource, Model>,
         thumbnails: HashMap<PathResource, ThumbnailHandle>,
         unknown_parts: HashMap<PathResource, Vec<u8>>,
+        toolpath_layers: HashMap<PathResource, Vec<u8>>,
         relationships: HashMap<PathResource, Relationships>,
         content_types: ContentTypes,
         skipped_content: HashMap<PathResource, SkippedContent>,
@@ -417,6 +439,7 @@ mod processor {
                 sub_models: HashMap::new(),
                 thumbnails: HashMap::new(),
                 unknown_parts: HashMap::new(),
+                toolpath_layers: HashMap::new(),
                 relationships,
                 content_types,
                 skipped_content: HashMap::new(),
@@ -434,6 +457,7 @@ mod processor {
                 self.content_types,
             );
             package.skipped_content = self.skipped_content;
+            package.toolpath_layers = self.toolpath_layers;
             package
         }
 
@@ -496,6 +520,11 @@ mod processor {
                                     } else {
                                         self.sub_models.insert(rel.target.clone(), model);
                                     }
+                                }
+                                RelationshipType::ToolpathLayer => {
+                                    let mut bytes = Vec::with_capacity(file.size() as usize);
+                                    file.read_to_end(&mut bytes)?;
+                                    self.toolpath_layers.insert(rel.target.clone(), bytes);
                                 }
                                 RelationshipType::Unknown(_) => {
                                     let size = file.size() as usize;
@@ -619,10 +648,12 @@ mod tests {
                         displacement2d: Vec::new(),
                         normvectorgroup: Vec::new(),
                         disp2dgroup: Vec::new(),
+                        toolpathresource: Default::default(),
                         any_extensions: Default::default(),
                     },
                     build: Build {
                         uuid: None,
+                        toolpathid: Default::default(),
                         item: vec![],
                         any_extensions: Default::default(),
                     },
@@ -691,10 +722,12 @@ mod tests {
                     displacement2d: Vec::new(),
                     normvectorgroup: Vec::new(),
                     disp2dgroup: Vec::new(),
+                    toolpathresource: Default::default(),
                     any_extensions: Default::default(),
                 },
                 build: Build {
                     uuid: None,
+                    toolpathid: Default::default(),
                     item: vec![],
                     any_extensions: Default::default(),
                 },
@@ -791,10 +824,12 @@ mod tests {
                     displacement2d: Vec::new(),
                     normvectorgroup: Vec::new(),
                     disp2dgroup: Vec::new(),
+                    toolpathresource: Default::default(),
                     any_extensions: Default::default(),
                 },
                 build: Build {
                     uuid: None,
+                    toolpathid: Default::default(),
                     item: vec![],
                     any_extensions: Default::default(),
                 },

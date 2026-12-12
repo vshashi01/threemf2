@@ -49,7 +49,9 @@
 //! - `items` (optional): list entry fields as `field: Type => table`, where `Type` implements
 //!   [`XmlItem`](super::item::XmlItem) and `table` is the `ItemAttributeExtensions` field holding
 //!   the foreign attributes of the entries. Written after `elements`.
-//! - `any`: the type of the `any_extensions` field holding the foreign content.
+//! - `any`: the type of the `any_extensions` field holding the foreign content. `any: ()` for a
+//!   type whose schema allows no foreign content: it has no such field, and what is read is
+//!   dropped (and reported as skipped).
 //! - `shape: field => Variant` (optional): an `Option<Enum>` element field whose foreign
 //!   alternative (`Variant(AnyElement)`) takes the first foreign element when no other value was
 //!   read, as for the shape of a 3MF object.
@@ -60,7 +62,7 @@
 //!   - `start_hook: path` is called right after the start tag is opened with
 //!     `(&self, &mut Serializer)` and returns the `(prefix, namespace)` pairs it declared.
 //! - `self_closing: true` (optional): write `<tag ... />` when no child element is present
-//!   (`None` optional children are skipped). The default matches the derive, which writes an
+//!   (`None` optional children and empty lists are skipped). The default matches the derive, which writes an
 //!   open/close pair whenever the type has child element fields.
 
 macro_rules! xml_struct {
@@ -81,6 +83,12 @@ macro_rules! xml_struct {
     };
     (@prefixes) => { [] };
     (@prefixes $prefixes:expr) => { $prefixes };
+    // The `any_extensions` slot of `$this`, or `&()` for a type declared with `any: ()`.
+    (@slot $this:tt ()) => { &() };
+    (@slot $this:tt $anyty:tt) => { &$this.any_extensions };
+    // The struct literal, with the `any_extensions` field unless the type has no slot.
+    (@new $slot:ident () { $($body:tt)* }) => { Self { $($body)* } };
+    (@new $slot:ident $anyty:tt { $($body:tt)* }) => { Self { $($body)* $slot } };
     (
         $ty:ident {
             tag: $tag:literal,
@@ -90,7 +98,7 @@ macro_rules! xml_struct {
             attributes: { $($afield:ident: $aty:ty $(=> $aspec:tt)?),* $(,)? },
             $(elements: { $($efield:ident: $ety:ty $(=> $espec:tt)?),* $(,)? },)?
             $(items: { $($ifield:ident: $ity:ty => $itable:ident),* $(,)? },)?
-            any: $anyty:ty,
+            any: $anyty:tt,
             $(shape: $shape:ident => $variant:path,)?
             $(document_root: { namespaces: $doc:path, start_hook: $hook:path $(,)? },)?
             $(self_closing: $self_closing:literal,)?
@@ -169,12 +177,11 @@ macro_rules! xml_struct {
                     rt::fill_shape($shape.get_mut(), &mut any_extensions, $variant);
                 )?
 
-                *into = Some(Self {
+                *into = Some(rt::xml_struct!(@new any_extensions $anyty {
                     $($afield: $afield.try_done(stringify!($afield))?,)*
                     $($($efield: $efield.try_done(stringify!($efield))?,)*)?
                     $($($ifield, $itable,)*)?
-                    any_extensions,
-                });
+                }));
                 Ok(())
             }
 
@@ -212,11 +219,13 @@ macro_rules! xml_struct {
                     rt::write_attribute(serializer, name, ns, &self.$afield)?;
                 )*
                 #[allow(unused_mut)]
-                let mut foreign = rt::Foreign::write_attributes(serializer, $ns, &self.any_extensions, start.declared())?;
+                let mut foreign = rt::Foreign::write_attributes(serializer, $ns, rt::xml_struct!(@slot self $anyty), start.declared())?;
                 $($(foreign.declare_items(serializer, <$ity as rt::XmlItem>::NS, &self.$ifield, &self.$itable)?;)*)?
 
+                #[allow(unused_imports)]
+                use rt::{AnyChild as _, ListChild as _};
                 let has_children = match SELF_CLOSING {
-                    true => false $($(|| ToXml::present(&self.$efield))*)? $($(|| !self.$ifield.is_empty())*)?,
+                    true => false $($(|| (&self.$efield).child_present())*)? $($(|| !self.$ifield.is_empty())*)?,
                     false => !CHILD_FIELDS.is_empty(),
                 };
                 if !has_children && !foreign.has_elements() {
@@ -244,7 +253,7 @@ macro_rules! xml_struct {
                 #[allow(unused_imports)]
                 use $crate::model::domain::xml::rt::ForeignContent;
 
-                collector.slot(&self.any_extensions);
+                collector.slot($crate::model::domain::xml::rt::xml_struct!(@slot self $anyty));
                 $($(self.$efield.collect_namespaces(collector);)*)?
                 $($(collector.table(&self.$itable);)*)?
             }

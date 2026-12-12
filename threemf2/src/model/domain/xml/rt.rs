@@ -127,6 +127,35 @@ pub(crate) fn fill_shape<T>(
 
 // --- Writing ---
 
+/// Whether a child element field of a `self_closing` type writes anything: a list when it is not
+/// empty. Called as `(&field).child_present()`, which picks this impl for `Vec` and
+/// [`AnyChild`] (through one more reference) for every other type.
+#[cfg(feature = "write")]
+pub(crate) trait ListChild {
+    fn child_present(&self) -> bool;
+}
+
+#[cfg(feature = "write")]
+impl<T> ListChild for Vec<T> {
+    fn child_present(&self) -> bool {
+        !self.is_empty()
+    }
+}
+
+/// Whether a child element field that is not a list writes anything, as `ToXml::present` says
+/// (`false` for `None`). See [`ListChild`].
+#[cfg(feature = "write")]
+pub(crate) trait AnyChild {
+    fn child_present(&self) -> bool;
+}
+
+#[cfg(feature = "write")]
+impl<T: ToXml> AnyChild for &T {
+    fn child_present(&self) -> bool {
+        ToXml::present(*self)
+    }
+}
+
 /// The open start tag of an element being written, with the document scopes it entered.
 #[cfg(feature = "write")]
 pub(crate) struct Start<'a, const N: usize> {

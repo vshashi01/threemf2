@@ -331,10 +331,12 @@ mod validator_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
+                toolpathid: Default::default(),
                 item: vec![Item {
                     objectid: 1,
                     transform: None,

@@ -20,6 +20,7 @@ This crate is **100% safe Rust** — it explicitly forbids unsafe code (`#![forb
 | Slice              | Extension | MUST<sup>3</sup> | OPTIONAL<sup>3</sup> |                     1.0.2 |
 | Materials          | Extension | MUST<sup>4</sup> | OPTIONAL<sup>4</sup> |                     1.2.1 |
 | Displacement       | Extension | MUST<sup>5</sup> | OPTIONAL<sup>5</sup> |                     1.0.0 |
+| Toolpath           | Extension | MUST<sup>6</sup> | OPTIONAL<sup>6</sup> |                     1.0.0 |
 
 **Note: This library is still in active development, expect frequent API changes!!**
 
@@ -32,6 +33,8 @@ This crate is **100% safe Rust** — it explicitly forbids unsafe code (`#![forb
 **Note<sub>4</sub>: Material extension data are read and written always as optional fields however the query and builder APIs are not stabilized hence expect future API changes. All display specific material properties defined in this extension are not supported currently.**
 
 **Note<sub>5</sub>: Displacement extension data are read and written always as optional fields however the query and builder APIs are not stabilized hence expect future API changes.**
+
+**Note<sub>6</sub>: Toolpath extension: the toolpath resource and the `tp:toolpathid` build attribute of the model document are read and written. Layer parts are kept as bytes in `ThreemfPackage::toolpath_layers`; `Layer::from_xml` / `package::query::get_toolpath_layer` parse them and `ThreemfPackageBuilder::add_toolpath_layer` writes them with their relationship. The deprecated 2019/05 draft namespace is not recognized. The query and builder APIs are not stabilized.**
 
 ## Overview
 
@@ -245,6 +248,8 @@ Enable the `any` feature of `threemf2-benches` (`--features any`) to measure rea
 
 - `Model` — Root 3MF model with resources and build configuration
 - `Object` — 3D objects (meshes, component assemblies, boolean shapes, or displacement meshes)
+- `ToolpathResource` — Toolpath extension resource: laser sources, process profiles and layer part references
+- `toolpath_layer::Layer` — Toolpath extension layer part: segments of points, 3D/6D points and hatches
 - `Mesh` — Triangle mesh geometry with vertices and triangles
 - `Component` — Object references with transforms (for assembly objects)
 - `Build` — Defines which objects should be printed
