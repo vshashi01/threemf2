@@ -522,9 +522,11 @@ fn validate_simple_boolean_difference() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         },
         build: Build {
+            toolpathid: Default::default(),
             uuid: None,
             item: vec![Item {
                 objectid: 3,
@@ -639,9 +641,11 @@ fn validate_simple_boolean_intersection() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         },
         build: Build {
+            toolpathid: Default::default(),
             uuid: None,
             item: vec![Item {
                 objectid: 3,
@@ -774,9 +778,11 @@ fn validate_boolean_with_multiple_operands() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         },
         build: Build {
+            toolpathid: Default::default(),
             uuid: None,
             item: vec![Item {
                 objectid: 3,
@@ -941,9 +947,11 @@ fn validate_nested_boolean_shapes() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         },
         build: Build {
+            toolpathid: Default::default(),
             uuid: None,
             item: vec![Item {
                 objectid: 5,
@@ -1063,9 +1071,11 @@ fn validate_boolean_with_production_extension() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         },
         build: Build {
+            toolpathid: Default::default(),
             uuid: Some(UuidResource::NotUuid(
                 "44444444-4444-4444-4444-444444444444".into(),
             )),

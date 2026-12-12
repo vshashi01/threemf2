@@ -6,12 +6,13 @@ use crate::model::domain::{
     material::{ColorGroup, CompositeMaterials, MultiProperties, Texture2D, Texture2DGroup},
     object::Object,
     slice::SliceStack,
+    toolpath::ToolpathResource,
     types::{ResourceId, StrResource},
 };
 #[cfg(any(feature = "read", feature = "write"))]
-use crate::threemf_namespaces::{CORE_NS, DISPLACEMENT_NS, MATERIAL_NS, SLICE_NS};
+use crate::threemf_namespaces::{CORE_NS, DISPLACEMENT_NS, MATERIAL_NS, SLICE_NS, TOOLPATH_NS};
 #[cfg(feature = "write")]
-use crate::threemf_namespaces::{MATERIAL_PREFIX, SLICE_PREFIX};
+use crate::threemf_namespaces::{MATERIAL_PREFIX, SLICE_PREFIX, TOOLPATH_PREFIX};
 
 /// A collection of Objects and other properties that are referenced by other elements.
 #[derive(Default, PartialEq, Debug, Clone)]
@@ -49,6 +50,9 @@ pub struct Resources {
     /// Collection of displacement coordinate groups.
     pub disp2dgroup: Vec<Disp2DGroup>,
 
+    /// Collection of toolpath resources. See [`ToolpathResource`]
+    pub toolpathresource: Vec<ToolpathResource>,
+
     /// Foreign attributes and foreign resources (`xs:anyAttribute` / `xs:any`).
     ///
     /// Foreign resources are written after all known resources. Only populated with the `any`
@@ -61,7 +65,11 @@ xml_struct! {
     Resources {
         tag: "resources",
         ns: CORE_NS,
-        prefixes: [(MATERIAL_PREFIX, MATERIAL_NS), (SLICE_PREFIX, SLICE_NS)],
+        prefixes: [
+            (MATERIAL_PREFIX, MATERIAL_NS),
+            (SLICE_PREFIX, SLICE_NS),
+            (TOOLPATH_PREFIX, TOOLPATH_NS),
+        ],
         attributes: {},
         elements: {
             object: Vec<Object>,
@@ -75,6 +83,7 @@ xml_struct! {
             displacement2d: Vec<Displacement2D> => (DISPLACEMENT_NS),
             normvectorgroup: Vec<NormVectorGroup> => (DISPLACEMENT_NS),
             disp2dgroup: Vec<Disp2DGroup> => (DISPLACEMENT_NS),
+            toolpathresource: Vec<ToolpathResource> => (TOOLPATH_NS),
         },
         any: AnyExtensions,
     }
@@ -155,7 +164,7 @@ mod write_tests {
         model::{Color, OptionalResourceId, OptionalResourceIndex, PathResource},
         threemf_namespaces::{
             BOOLEAN_NS, BOOLEAN_PREFIX, CORE_NS, MATERIAL_NS, MATERIAL_PREFIX, PROD_NS,
-            PROD_PREFIX, SLICE_NS, SLICE_PREFIX,
+            PROD_PREFIX, SLICE_NS, SLICE_PREFIX, TOOLPATH_NS, TOOLPATH_PREFIX,
         },
     };
 
@@ -164,7 +173,7 @@ mod write_tests {
     #[test]
     pub fn toxml_resources_with_object_test() {
         let xml_string = format!(
-            r#"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}"><object xmlns:{}="{}" xmlns:{}="{}" id="1"></object></resources>"#,
+            r#"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{TOOLPATH_PREFIX}="{TOOLPATH_NS}"><object xmlns:{}="{}" xmlns:{}="{}" id="1"></object></resources>"#,
             CORE_NS,
             MATERIAL_PREFIX,
             MATERIAL_NS,
@@ -202,6 +211,7 @@ mod write_tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let resources_string = to_string(&resources).unwrap();
@@ -212,7 +222,7 @@ mod write_tests {
     #[test]
     pub fn toxml_resources_with_basematerials_test() {
         let xml_string = format!(
-            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}"><basematerials id="1"><base name="Base" displaycolor="#FEFEFE00" /></basematerials></resources>"##,
+            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{TOOLPATH_PREFIX}="{TOOLPATH_NS}"><basematerials id="1"><base name="Base" displaycolor="#FEFEFE00" /></basematerials></resources>"##,
             CORE_NS, MATERIAL_PREFIX, MATERIAL_NS, SLICE_PREFIX, SLICE_NS
         );
         let resources = Resources {
@@ -235,6 +245,7 @@ mod write_tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let resources_string = to_string(&resources).unwrap();
@@ -245,7 +256,7 @@ mod write_tests {
     #[test]
     pub fn toxml_resources_with_slicestack_test() {
         let xml_string = format!(
-            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}"><{}:slicestack id="236" zbottom="0.5"><{}:sliceref slicestackid="154" slicepath="/2D/model.model" /></{}:slicestack></resources>"##,
+            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{TOOLPATH_PREFIX}="{TOOLPATH_NS}"><{}:slicestack id="236" zbottom="0.5"><{}:sliceref slicestackid="154" slicepath="/2D/model.model" /></{}:slicestack></resources>"##,
             CORE_NS,
             MATERIAL_PREFIX,
             MATERIAL_NS,
@@ -277,6 +288,7 @@ mod write_tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let resources_string = to_string(&resources).unwrap();
@@ -330,7 +342,7 @@ mod write_tests {
     #[test]
     pub fn toxml_resources_with_colorgroup_test() {
         let xml_string = format!(
-            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}"><{}:colorgroup id="1"><{}:color color="#FF0000FF" /><{}:color color="#00FF00FF" /></{}:colorgroup></resources>"##,
+            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{TOOLPATH_PREFIX}="{TOOLPATH_NS}"><{}:colorgroup id="1"><{}:color color="#FF0000FF" /><{}:color color="#00FF00FF" /></{}:colorgroup></resources>"##,
             CORE_NS,
             MATERIAL_PREFIX,
             MATERIAL_NS,
@@ -364,6 +376,7 @@ mod write_tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let resources_string = to_string(&resources).unwrap();
@@ -374,7 +387,7 @@ mod write_tests {
     #[test]
     pub fn toxml_resources_with_texture2dgroup_test() {
         let xml_string = format!(
-            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}"><{}:texture2dgroup id="2" texid="1"><{}:tex2coord u="0" v="0" /><{}:tex2coord u="1" v="1" /></{}:texture2dgroup></resources>"##,
+            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{TOOLPATH_PREFIX}="{TOOLPATH_NS}"><{}:texture2dgroup id="2" texid="1"><{}:tex2coord u="0" v="0" /><{}:tex2coord u="1" v="1" /></{}:texture2dgroup></resources>"##,
             CORE_NS,
             MATERIAL_PREFIX,
             MATERIAL_NS,
@@ -412,6 +425,7 @@ mod write_tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let resources_string = to_string(&resources).unwrap();
@@ -422,7 +436,7 @@ mod write_tests {
     #[test]
     pub fn toxml_resources_with_compositematerials_test() {
         let xml_string = format!(
-            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}"><{}:compositematerials id="1" matid="10" matindices="0 1"><{}:composite values="1 0" /><{}:composite values="0.5 0.5" /></{}:compositematerials></resources>"##,
+            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{TOOLPATH_PREFIX}="{TOOLPATH_NS}"><{}:compositematerials id="1" matid="10" matindices="0 1"><{}:composite values="1 0" /><{}:composite values="0.5 0.5" /></{}:compositematerials></resources>"##,
             CORE_NS,
             MATERIAL_PREFIX,
             MATERIAL_NS,
@@ -458,6 +472,7 @@ mod write_tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let resources_string = to_string(&resources).unwrap();
@@ -468,7 +483,7 @@ mod write_tests {
     #[test]
     pub fn toxml_resources_with_multiproperties_test() {
         let xml_string = format!(
-            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}"><{}:multiproperties id="1" pids="10 20 30" blendmethods="mix multiply"><{}:multi pindices="0 0 0" /><{}:multi pindices="1 2 3" /></{}:multiproperties></resources>"##,
+            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{TOOLPATH_PREFIX}="{TOOLPATH_NS}"><{}:multiproperties id="1" pids="10 20 30" blendmethods="mix multiply"><{}:multi pindices="0 0 0" /><{}:multi pindices="1 2 3" /></{}:multiproperties></resources>"##,
             CORE_NS,
             MATERIAL_PREFIX,
             MATERIAL_NS,
@@ -505,6 +520,7 @@ mod write_tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let resources_string = to_string(&resources).unwrap();
@@ -515,7 +531,7 @@ mod write_tests {
     #[test]
     pub fn toxml_resources_with_texture2d_test() {
         let xml_string = format!(
-            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}"><{}:texture2d id="1" path="/3D/texture.png" contenttype="image/png" tilestyleu="wrap" tilestylev="mirror" filter="linear" /></resources>"##,
+            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{TOOLPATH_PREFIX}="{TOOLPATH_NS}"><{}:texture2d id="1" path="/3D/texture.png" contenttype="image/png" tilestyleu="wrap" tilestylev="mirror" filter="linear" /></resources>"##,
             CORE_NS, MATERIAL_PREFIX, MATERIAL_NS, SLICE_PREFIX, SLICE_NS, MATERIAL_PREFIX
         );
         let resources = Resources {
@@ -538,6 +554,7 @@ mod write_tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let resources_string = to_string(&resources).unwrap();
@@ -548,7 +565,7 @@ mod write_tests {
     #[test]
     pub fn toxml_resources_with_multiple_material_types_test() {
         let xml_string = format!(
-            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}"><{}:colorgroup id="1"><{}:color color="#FF0000FF" /></{}:colorgroup><{}:texture2d id="2" path="/3D/texture.png" contenttype="image/png" /></resources>"##,
+            r##"<resources xmlns="{}" xmlns:{}="{}" xmlns:{}="{}" xmlns:{TOOLPATH_PREFIX}="{TOOLPATH_NS}"><{}:colorgroup id="1"><{}:color color="#FF0000FF" /></{}:colorgroup><{}:texture2d id="2" path="/3D/texture.png" contenttype="image/png" /></resources>"##,
             CORE_NS,
             MATERIAL_PREFIX,
             MATERIAL_NS,
@@ -585,6 +602,7 @@ mod write_tests {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         };
         let resources_string = to_string(&resources).unwrap();
@@ -652,6 +670,7 @@ mod memory_optimized_read_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             }
         );
@@ -687,6 +706,7 @@ mod memory_optimized_read_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             }
         );
@@ -724,6 +744,7 @@ mod memory_optimized_read_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             }
         );
@@ -815,6 +836,7 @@ mod memory_optimized_read_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             }
         );
@@ -863,6 +885,7 @@ mod memory_optimized_read_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             }
         );
@@ -909,6 +932,7 @@ mod memory_optimized_read_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             }
         );
@@ -956,6 +980,7 @@ mod memory_optimized_read_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             }
         );
@@ -991,6 +1016,7 @@ mod memory_optimized_read_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             }
         );
@@ -1038,6 +1064,7 @@ mod memory_optimized_read_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             }
         );

@@ -39,6 +39,7 @@
 //! - Beam lattice balls extension when balls are used
 //! - Boolean operations extension when boolean shapes are added
 //! - Production extension when enabled
+//! - Toolpath extension when toolpath resources are added or the build selects one
 //! - Triangle sets as recommended extension
 //!
 //! # Type Safety
@@ -64,6 +65,7 @@ use crate::{
         object::{self},
         resources::{Base, BaseMaterials, Resources},
         slice::{self},
+        toolpath::ToolpathResource,
         transform::Transform,
         triangle_set,
     },
@@ -131,6 +133,10 @@ pub enum ModelError {
     /// Error occurred while building a build item.
     #[error("Something wrong when adding Items")]
     ItemError(#[from] ItemError),
+
+    /// A resource id is 0 or larger than the 3MF limit of 2,147,483,647.
+    #[error("Resource id {0} is outside the valid range 1..=2147483647")]
+    InvalidResourceId(ResourceId),
 }
 
 /// Errors related to the 3MF Production extension.
@@ -425,6 +431,34 @@ impl ModelBuilder {
     #[cfg(feature = "any")]
     pub fn build_any_extensions_mut(&mut self) -> Option<&mut AnyAttributeExtensions> {
         self.build.as_mut().map(|build| &mut build.any_extensions)
+    }
+
+    /// Selects the toolpath resource used to fabricate the build (`tp:toolpathid`, Toolpath
+    /// extension).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ModelError::BuildItemNotSet`] if [`add_build()`](ModelBuilder::add_build) hasn't
+    /// been called yet, and [`ModelError::InvalidResourceId`] for an id outside the 3MF range.
+    pub fn build_toolpath_id(&mut self, id: ResourceId) -> Result<&mut Self, ModelError> {
+        if !(1..=2_147_483_647).contains(&id) {
+            return Err(ModelError::InvalidResourceId(id));
+        }
+        let build = self.build.as_mut().ok_or(ModelError::BuildItemNotSet)?;
+        build.toolpathid = OptionalResourceId::new(id);
+        Ok(self)
+    }
+
+    /// Add a toolpath resource (Toolpath extension) and return its id.
+    ///
+    /// The resource is built by the caller, including its id, which must be unique among the
+    /// resources of the model. The Toolpath extension is added to the required extensions. The
+    /// extension also requires the Production extension to be required, which is left to the
+    /// caller ([`make_production_extension_required()`](ModelBuilder::make_production_extension_required)).
+    pub fn add_toolpath_resource(&mut self, resource: ToolpathResource) -> ResourceId {
+        let id = resource.id;
+        self.resources.toolpathresource.push(resource);
+        id
     }
 
     /// Add a mesh object to the model using a builder closure.
@@ -940,6 +974,7 @@ impl ModelBuilder {
         } else {
             Build {
                 uuid: None,
+                toolpathid: OptionalResourceId::none(),
                 item: vec![],
                 any_extensions: Default::default(),
             }
@@ -1033,6 +1068,16 @@ impl ModelBuilder {
             if is_boolean_ext_set.is_none() {
                 required_extensions.push(ThreemfNamespace::Boolean);
             }
+        }
+
+        // Detect toolpath extension
+        let is_toolpath_required = !self.resources.toolpathresource.is_empty()
+            || self
+                .build
+                .as_ref()
+                .is_some_and(|build| build.toolpathid.is_some());
+        if is_toolpath_required && !required_extensions.contains(&ThreemfNamespace::Toolpath) {
+            required_extensions.push(ThreemfNamespace::Toolpath);
         }
 
         // Detect slice extension
@@ -1186,6 +1231,7 @@ pub struct ResourcesBuilder {
     displacement2d: Vec<displacement::Displacement2D>,
     normvectorgroup: Vec<displacement::NormVectorGroup>,
     disp2dgroup: Vec<displacement::Disp2DGroup>,
+    toolpathresource: Vec<ToolpathResource>,
     any_extensions: AnyExtensions,
 }
 
@@ -1203,6 +1249,7 @@ impl ResourcesBuilder {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Vec::new(),
             any_extensions: Default::default(),
         }
     }
@@ -1220,6 +1267,7 @@ impl ResourcesBuilder {
             displacement2d: self.displacement2d,
             normvectorgroup: self.normvectorgroup,
             disp2dgroup: self.disp2dgroup,
+            toolpathresource: self.toolpathresource,
             any_extensions: self.any_extensions,
         }
     }
@@ -1243,6 +1291,7 @@ pub enum BuildError {
 pub struct BuildBuilder {
     items: Vec<Item>,
     uuid: Option<UuidResource>,
+    toolpathid: OptionalResourceId,
     any_extensions: AnyAttributeExtensions,
 }
 
@@ -1251,6 +1300,7 @@ impl BuildBuilder {
         Self {
             items: Vec::new(),
             uuid: None,
+            toolpathid: OptionalResourceId::none(),
             any_extensions: Default::default(),
         }
     }
@@ -1291,6 +1341,7 @@ impl BuildBuilder {
 
         Ok(Build {
             uuid: self.uuid,
+            toolpathid: self.toolpathid,
             item: self.items,
             any_extensions: self.any_extensions,
         })

@@ -43,6 +43,9 @@ pub mod material;
 /// Defines the type representing the Displacement extension elements and related elements.
 pub mod displacement;
 
+/// Defines the types of the Toolpath extension elements of the model document.
+pub mod toolpath;
+
 pub mod types;
 
 mod foreign;

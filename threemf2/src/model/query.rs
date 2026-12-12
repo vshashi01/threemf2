@@ -15,6 +15,7 @@ use crate::model::domain::{
     object::{self, Object},
     resources::BaseMaterials,
     slice::{self},
+    toolpath::ToolpathResource,
     transform::Transform,
     triangle_set::TriangleSet,
 };
@@ -83,6 +84,16 @@ impl<'a> ModelView<'a> {
             #[cfg(not(feature = "uuid"))]
             UuidResource::MaybeUuid(res) => Cow::Borrowed(res.as_ref()),
         })
+    }
+
+    /// Returns the id of the toolpath resource selected for the build (`tp:toolpathid`), if any.
+    pub fn build_toolpath_id(&self) -> Option<u32> {
+        self.model.build.toolpathid.get()
+    }
+
+    /// Returns the number of toolpath resources in the model.
+    pub fn toolpath_resource_count(&self) -> usize {
+        self.model.resources.toolpathresource.len()
     }
 
     /// Returns the number of slice stacks in the model.
@@ -1545,6 +1556,23 @@ pub fn get_slice_stack_from_model<'a>(
         .iter()
         .find(|s| s.id == slicestack_id)
         .map(SliceStackView::new)
+}
+
+/// Returns an iterator over all toolpath resources in the model.
+pub fn get_toolpath_resources_from_model(model: &Model) -> impl Iterator<Item = &ToolpathResource> {
+    model.resources.toolpathresource.iter()
+}
+
+/// Returns the toolpath resource with the given id from the model, if found.
+pub fn get_toolpath_resource_from_model(
+    toolpath_id: u32,
+    model: &Model,
+) -> Option<&ToolpathResource> {
+    model
+        .resources
+        .toolpathresource
+        .iter()
+        .find(|t| t.id == toolpath_id)
 }
 
 /// Returns an iterator over all color groups in the model.

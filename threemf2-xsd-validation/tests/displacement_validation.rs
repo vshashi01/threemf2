@@ -35,6 +35,7 @@ fn validate_displacement_model_schema() {
         recommendedextensions: ThreemfExtensions::default(),
         metadata: vec![],
         resources: Resources {
+            toolpathresource: Default::default(),
             object: vec![Object {
                 id: 1,
                 objecttype: Some(ObjectType::Model),
@@ -209,6 +210,7 @@ fn validate_displacement_model_schema() {
         },
         build: Build {
             uuid: None,
+            toolpathid: Default::default(),
             item: vec![Item {
                 objectid: 1,
                 transform: None,
