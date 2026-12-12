@@ -217,7 +217,10 @@ mod toolpath {
         use threemf2::model::builder::{ModelBuilder, ModelError};
         use threemf2::model::domain::model::Unit;
 
-        use super::common::{package_roundtrip, triangle_object};
+        use threemf2::model::domain::toolpath_layer::Layer;
+        use threemf2::package::{ThreemfPackage, ThreemfPackageBuilder};
+
+        use super::common::triangle_object;
 
         let mut builder = ModelBuilder::new(Unit::Millimeter, true);
         assert!(matches!(
@@ -242,7 +245,18 @@ mod toolpath {
                 .get()
                 .contains(&ThreemfNamespace::Toolpath)
         );
-        let package = package_roundtrip(model.clone());
+        let mut package = ThreemfPackageBuilder::new();
+        package.set_root_model(model.clone());
+        for path in [
+            "/Toolpath/Layers/layer00001.xml",
+            "/Toolpath/Layers/layer00002.xml",
+        ] {
+            package.add_toolpath_layer(path, &Layer::default()).unwrap();
+        }
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        package.build().unwrap().write(&mut bytes).unwrap();
+        bytes.set_position(0);
+        let package = ThreemfPackage::from_reader(bytes, true).unwrap();
         assert_eq!(package.root, model);
     }
 

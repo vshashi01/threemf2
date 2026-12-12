@@ -54,7 +54,7 @@ The workspace has the `threemf2` crate plus `threemf2-tests` (integration tests 
 - `threemf2/src/model/domain/`: Core 3MF data structures (model, object, mesh, resources, build, beamlattice, slice, material, etc.) and, in submodules, foreign content (`foreign/`, public as `any`, `any_extensions` and `skipped`) and the XML macros (`xml/`)
 - `threemf2/src/model/builder.rs`, `threemf2/src/model/query.rs`: Model builder and query views
 - `threemf2/src/package/`: Package I/O (ThreemfPackage, ThreemfPackageLazyReader, package builder, query helpers)
-- `threemf2/tests/`: Integration tests (core_io, production_io, beamlattice_io, slice_io, material_io, displacement_io, boolean_io, toolpath_io, any_io, any_items_io, any_unbounded_io, package_any_io, roundtrip)
+- `threemf2/tests/`: Integration tests (core_io, production_io, beamlattice_io, slice_io, material_io, displacement_io, boolean_io, toolpath_io, toolpath_layer_io, any_io, any_items_io, any_unbounded_io, package_any_io, roundtrip)
 - `threemf2/examples/`: Feature-specific examples (write, unpack, package_read, builder, query, extension_element, etc.)
 - `threemf2-benches/benches/`: Performance benchmarks
 

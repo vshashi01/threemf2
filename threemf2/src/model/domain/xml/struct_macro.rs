@@ -62,7 +62,7 @@
 //!   - `start_hook: path` is called right after the start tag is opened with
 //!     `(&self, &mut Serializer)` and returns the `(prefix, namespace)` pairs it declared.
 //! - `self_closing: true` (optional): write `<tag ... />` when no child element is present
-//!   (`None` optional children are skipped). The default matches the derive, which writes an
+//!   (`None` optional children and empty lists are skipped). The default matches the derive, which writes an
 //!   open/close pair whenever the type has child element fields.
 
 macro_rules! xml_struct {
@@ -222,8 +222,10 @@ macro_rules! xml_struct {
                 let mut foreign = rt::Foreign::write_attributes(serializer, $ns, rt::xml_struct!(@slot self $anyty), start.declared())?;
                 $($(foreign.declare_items(serializer, <$ity as rt::XmlItem>::NS, &self.$ifield, &self.$itable)?;)*)?
 
+                #[allow(unused_imports)]
+                use rt::{AnyChild as _, ListChild as _};
                 let has_children = match SELF_CLOSING {
-                    true => false $($(|| ToXml::present(&self.$efield))*)? $($(|| !self.$ifield.is_empty())*)?,
+                    true => false $($(|| (&self.$efield).child_present())*)? $($(|| !self.$ifield.is_empty())*)?,
                     false => !CHILD_FIELDS.is_empty(),
                 };
                 if !has_children && !foreign.has_elements() {

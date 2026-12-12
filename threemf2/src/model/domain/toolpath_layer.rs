@@ -1,0 +1,524 @@
+//! 3MF Toolpath Extension layer parts
+//!
+//! This module provides the data structures of a toolpath layer part (Part II of the 3MF
+//! Toolpath Extension 1.0.0): the `<layer>` document stored in its own OPC part, such as
+//! `/Toolpath/Layers/layer00001.xml`, and referenced by a
+//! [`ToolpathLayer`](crate::model::domain::toolpath::ToolpathLayer) of a toolpath resource.
+//!
+//! A layer part is not a model part, so the package keeps it as an unknown part
+//! ([`ThreemfPackage::unknown_parts`](crate::package::ThreemfPackage::unknown_parts)). Read it
+//! with [`Layer::from_xml`](crate::model::domain::toolpath_layer::Layer::from_xml) (or
+//! `package::query::get_toolpath_layer`) and write it with
+//! [`Layer::to_xml`](crate::model::domain::toolpath_layer::Layer::to_xml) (or
+//! `ThreemfPackageBuilder::add_toolpath_layer`).
+//!
+//! All coordinates are integer device units; multiply them with the `unitfactor` of the
+//! toolpath resource to get document units.
+//!
+//! # Example XML Structure
+//!
+//! ```xml
+//! <layer xmlns="http://schemas.3mf.io/3dmanufacturing/toolpath/2026/03">
+//!   <parts>
+//!     <part id="1" uuid="2f1d3c4b-5a6e-4d7c-8b9a-0c1d2e3f4a5b"/>
+//!   </parts>
+//!   <profiles>
+//!     <profile id="1" uuid="54066b90-8346-402b-8bc9-7d7cfdd54686"/>
+//!   </profiles>
+//!   <segments>
+//!     <segment type="hatch" profileid="1" partid="1" laserindex="1">
+//!       <hatch x1="0" y1="0" x2="10000" y2="0"/>
+//!       <hatch x1="0" y1="100" x2="10000" y2="100"/>
+//!     </segment>
+//!   </segments>
+//! </layer>
+//! ```
+
+use crate::model::domain::any_extensions::{AnyAttributeExtensions, AnyExtensions};
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+use crate::model::domain::xml::xml_struct;
+use crate::model::{Double, UuidResource};
+#[cfg(any(feature = "read", feature = "write"))]
+use crate::threemf_namespaces::TOOLPATH_NS;
+
+#[cfg(feature = "write")]
+use instant_xml::ToXml;
+
+#[cfg(feature = "read")]
+use instant_xml::FromXml;
+
+/// A toolpath layer part (`<layer>`): the marking geometry of one layer of the build.
+#[derive(Debug, PartialEq, Clone, Default)]
+pub struct Layer {
+    /// The build items the segments reference, by layer-local id.
+    pub parts: Option<LayerParts>,
+
+    /// The toolpath profiles the segments reference, by layer-local id.
+    pub profiles: Option<LayerProfiles>,
+
+    /// Vendor-defined data of the layer (`<data>`), which holds only foreign content.
+    pub data: Option<LayerData>,
+
+    /// The segments of the layer, in execution order.
+    pub segments: Option<Segments>,
+
+    /// Foreign attributes (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    Layer {
+        tag: "layer",
+        ns: TOOLPATH_NS,
+        force_prefix: false,
+        attributes: {},
+        elements: {
+            parts: Option<LayerParts>,
+            profiles: Option<LayerProfiles>,
+            data: Option<LayerData>,
+            segments: Option<Segments>,
+        },
+        any: AnyAttributeExtensions,
+        self_closing: true,
+    }
+}
+
+#[cfg(feature = "read")]
+impl Layer {
+    /// Reads a layer part from its XML.
+    pub fn from_xml(xml: &str) -> Result<Self, instant_xml::Error> {
+        instant_xml::from_str(xml)
+    }
+
+    /// Reads a layer part from its bytes, which must be UTF-8.
+    pub fn from_xml_bytes(bytes: &[u8]) -> Result<Self, instant_xml::Error> {
+        let xml = std::str::from_utf8(bytes)
+            .map_err(|e| instant_xml::Error::Other(format!("layer part is not UTF-8: {e}")))?;
+        Self::from_xml(xml)
+    }
+}
+
+#[cfg(feature = "write")]
+impl Layer {
+    /// Writes the layer as the XML of a layer part, with the XML declaration.
+    pub fn to_xml(&self) -> Result<String, instant_xml::Error> {
+        const XML_HEADER: &str = r#"<?xml version="1.0" encoding="UTF-8"?>"#;
+        Ok(format!("{XML_HEADER}\n{}", instant_xml::to_string(self)?))
+    }
+}
+
+/// The build items of a layer (`<parts>`).
+#[derive(Debug, PartialEq, Clone, Default)]
+pub struct LayerParts {
+    /// The build item references.
+    pub part: Vec<LayerPart>,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    LayerParts {
+        tag: "parts",
+        ns: TOOLPATH_NS,
+        attributes: {},
+        elements: {
+            part: Vec<LayerPart>,
+        },
+        any: (),
+    }
+}
+
+/// A layer-local reference to a build item (`<part>`).
+#[derive(Debug, PartialEq, Clone)]
+pub struct LayerPart {
+    /// Identifier unique within the layer, used by [`Segment::partid`].
+    pub id: u32,
+
+    /// UUID of the referenced build item.
+    pub uuid: UuidResource,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    LayerPart {
+        tag: "part",
+        ns: TOOLPATH_NS,
+        attributes: {
+            id: u32,
+            uuid: UuidResource,
+        },
+        any: (),
+    }
+}
+
+/// The toolpath profiles of a layer (`<profiles>`).
+#[derive(Debug, PartialEq, Clone, Default)]
+pub struct LayerProfiles {
+    /// The profile references.
+    pub profile: Vec<LayerProfile>,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    LayerProfiles {
+        tag: "profiles",
+        ns: TOOLPATH_NS,
+        attributes: {},
+        elements: {
+            profile: Vec<LayerProfile>,
+        },
+        any: (),
+    }
+}
+
+/// A layer-local reference to a toolpath profile (`<profile>`).
+#[derive(Debug, PartialEq, Clone)]
+pub struct LayerProfile {
+    /// Identifier unique within the layer, used by [`Segment::profileid`].
+    pub id: u32,
+
+    /// UUID of a [`ToolpathProfile`](crate::model::domain::toolpath::ToolpathProfile) of the
+    /// toolpath resource.
+    pub uuid: UuidResource,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    LayerProfile {
+        tag: "profile",
+        ns: TOOLPATH_NS,
+        attributes: {
+            id: u32,
+            uuid: UuidResource,
+        },
+        any: (),
+    }
+}
+
+/// Vendor-defined data of a layer (`<data>`), the counterpart of
+/// [`ToolpathData`](crate::model::domain::toolpath::ToolpathData).
+#[derive(Debug, PartialEq, Clone, Default)]
+pub struct LayerData {
+    /// Foreign attributes and child elements (`xs:anyAttribute` / `xs:any`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    LayerData {
+        tag: "data",
+        ns: TOOLPATH_NS,
+        attributes: {},
+        any: AnyExtensions,
+    }
+}
+
+/// The segments of a layer (`<segments>`), in execution order.
+#[derive(Debug, PartialEq, Clone, Default)]
+pub struct Segments {
+    /// The segments.
+    pub segment: Vec<Segment>,
+
+    /// Foreign attributes (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    Segments {
+        tag: "segments",
+        ns: TOOLPATH_NS,
+        attributes: {},
+        elements: {
+            segment: Vec<Segment>,
+        },
+        any: AnyAttributeExtensions,
+    }
+}
+
+/// The geometry form of a segment (`ST_SegmentType`).
+#[cfg_attr(feature = "read", derive(FromXml))]
+#[cfg_attr(feature = "write", derive(ToXml))]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[cfg_attr(any(feature = "write", feature = "read"), xml(scalar, ns(TOOLPATH_NS)))]
+pub enum SegmentType {
+    /// A closed polygon of planar [`Point`]s; the last point connects back to the first.
+    #[cfg_attr(any(feature = "write", feature = "read"), xml(rename = "loop"))]
+    Loop,
+
+    /// An open chain of planar [`Point`]s.
+    #[cfg_attr(any(feature = "write", feature = "read"), xml(rename = "polyline"))]
+    Polyline,
+
+    /// Independent planar lines ([`Hatch`]).
+    #[cfg_attr(any(feature = "write", feature = "read"), xml(rename = "hatch"))]
+    Hatch,
+
+    /// An open chain of [`Point3d`]s (3-axis toolpaths).
+    #[cfg_attr(any(feature = "write", feature = "read"), xml(rename = "polyline3d"))]
+    Polyline3d,
+
+    /// An open chain of [`Point6d`]s (6-axis toolpaths).
+    #[cfg_attr(any(feature = "write", feature = "read"), xml(rename = "polyline6d"))]
+    Polyline6d,
+}
+
+/// A segment (`<segment>`): one unit of toolpath content.
+///
+/// Its [`segmenttype`](Segment::segmenttype) says which of the geometry lists it holds:
+/// [`point`](Segment::point) for loops and polylines, [`hatch`](Segment::hatch) for hatches,
+/// [`point3d`](Segment::point3d) and [`point6d`](Segment::point6d) for the non-planar
+/// polylines.
+#[derive(Debug, PartialEq, Clone)]
+pub struct Segment {
+    /// The geometry form of the segment.
+    pub segmenttype: SegmentType,
+
+    /// The layer-local id of the profile ([`LayerProfile::id`]).
+    pub profileid: u32,
+
+    /// The layer-local id of the build item ([`LayerPart::id`]).
+    pub partid: u32,
+
+    /// The laser that marks this segment, overriding the profile's laser.
+    pub laserindex: Option<u32>,
+
+    /// The id of a [`SyncGroup`](crate::model::domain::toolpath::SyncGroup) whose lasers must
+    /// finish before this segment starts.
+    pub lasersync: Option<u32>,
+
+    /// Estimated marking time of the segment, in microseconds.
+    pub timeprediction: Option<u32>,
+
+    /// Estimated jump time to the start of the segment, in microseconds.
+    pub jumpprediction: Option<u32>,
+
+    /// Producer-defined grouping or ordering hint.
+    pub tag: Option<u32>,
+
+    /// The planar points of a loop or polyline segment.
+    pub point: Vec<Point>,
+
+    /// The points of a 3-axis polyline segment.
+    pub point3d: Vec<Point3d>,
+
+    /// The points of a 6-axis polyline segment.
+    pub point6d: Vec<Point6d>,
+
+    /// The lines of a hatch segment.
+    pub hatch: Vec<Hatch>,
+
+    /// Foreign attributes and child elements (`xs:anyAttribute` / `xs:any`), such as geometry
+    /// of a binary encoding extension.
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    Segment {
+        tag: "segment",
+        ns: TOOLPATH_NS,
+        attributes: {
+            segmenttype: SegmentType => "type",
+            profileid: u32,
+            partid: u32,
+            laserindex: Option<u32>,
+            lasersync: Option<u32>,
+            timeprediction: Option<u32>,
+            jumpprediction: Option<u32>,
+            tag: Option<u32>,
+        },
+        elements: {
+            point: Vec<Point>,
+            point3d: Vec<Point3d>,
+            point6d: Vec<Point6d>,
+            hatch: Vec<Hatch>,
+        },
+        any: AnyExtensions,
+        self_closing: true,
+    }
+}
+
+/// Generates a geometry entry type (point or hatch) with the shared `tag`, the modifier factors
+/// (`AG_ModifierFactors`: `e` … `h` for constant modifiers, `e1`/`e2` … `h1`/`h2` for linear
+/// ones, all in `0..=1`), the `<sub>` children and the foreign attributes.
+macro_rules! geometry_entry {
+    (
+        $(#[$meta:meta])*
+        $ty:ident, $tag:literal, { $($(#[$fmeta:meta])* $field:ident: $fty:ty),* $(,)? }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, PartialEq, Clone, Default)]
+        pub struct $ty {
+            $($(#[$fmeta])* pub $field: $fty,)*
+
+            /// Producer-defined marker of the line.
+            pub tag: Option<u32>,
+
+            /// Constant `e` modifier factor of the line.
+            pub e: Option<Double>,
+            /// Constant `f` modifier factor of the line.
+            pub f: Option<Double>,
+            /// Constant `g` modifier factor of the line.
+            pub g: Option<Double>,
+            /// Constant `h` modifier factor of the line.
+            pub h: Option<Double>,
+            /// Linear `e` modifier factor at the start of the line.
+            pub e1: Option<Double>,
+            /// Linear `e` modifier factor at the end of the line.
+            pub e2: Option<Double>,
+            /// Linear `f` modifier factor at the start of the line.
+            pub f1: Option<Double>,
+            /// Linear `f` modifier factor at the end of the line.
+            pub f2: Option<Double>,
+            /// Linear `g` modifier factor at the start of the line.
+            pub g1: Option<Double>,
+            /// Linear `g` modifier factor at the end of the line.
+            pub g2: Option<Double>,
+            /// Linear `h` modifier factor at the start of the line.
+            pub h1: Option<Double>,
+            /// Linear `h` modifier factor at the end of the line.
+            pub h2: Option<Double>,
+
+            /// Support points of nonlinear modifiers along the line.
+            pub sub: Vec<Sub>,
+
+            /// Foreign attributes (`xs:anyAttribute`).
+            ///
+            /// Only populated with the `any` feature.
+            pub any_extensions: AnyAttributeExtensions,
+        }
+
+        #[cfg(any(feature = "read", feature = "write", feature = "any"))]
+        xml_struct! {
+            $ty {
+                tag: $tag,
+                ns: TOOLPATH_NS,
+                attributes: {
+                    $($field: $fty,)*
+                    tag: Option<u32>,
+                    e: Option<Double>,
+                    f: Option<Double>,
+                    g: Option<Double>,
+                    h: Option<Double>,
+                    e1: Option<Double>,
+                    e2: Option<Double>,
+                    f1: Option<Double>,
+                    f2: Option<Double>,
+                    g1: Option<Double>,
+                    g2: Option<Double>,
+                    h1: Option<Double>,
+                    h2: Option<Double>,
+                },
+                elements: {
+                    sub: Vec<Sub>,
+                },
+                any: AnyAttributeExtensions,
+                self_closing: true,
+            }
+        }
+    };
+}
+
+geometry_entry! {
+    /// A planar point (`<point>`) of a loop or polyline segment. Its tag and factors apply to
+    /// the line that ends at the point.
+    Point, "point", {
+        /// X coordinate, in device units.
+        x: i32,
+        /// Y coordinate, in device units.
+        y: i32,
+    }
+}
+
+geometry_entry! {
+    /// A point of a 3-axis polyline segment (`<point3d>`).
+    Point3d, "point3d", {
+        /// X coordinate, in device units.
+        x: i32,
+        /// Y coordinate, in device units.
+        y: i32,
+        /// Z coordinate, in device units.
+        z: i32,
+    }
+}
+
+geometry_entry! {
+    /// A point of a 6-axis polyline segment (`<point6d>`): a position and the orientation of
+    /// the tool as a unit quaternion (`i`, `j`, `k`, `w`).
+    Point6d, "point6d", {
+        /// X coordinate, in device units.
+        x: i32,
+        /// Y coordinate, in device units.
+        y: i32,
+        /// Z coordinate, in device units.
+        z: i32,
+        /// Quaternion `i` value.
+        i: Double,
+        /// Quaternion `j` value.
+        j: Double,
+        /// Quaternion `k` value.
+        k: Double,
+        /// Quaternion `w` value.
+        w: Double,
+    }
+}
+
+geometry_entry! {
+    /// A line of a hatch segment (`<hatch>`), from (`x1`, `y1`) to (`x2`, `y2`).
+    Hatch, "hatch", {
+        /// X coordinate of the start point, in device units.
+        x1: i32,
+        /// Y coordinate of the start point, in device units.
+        y1: i32,
+        /// X coordinate of the end point, in device units.
+        x2: i32,
+        /// Y coordinate of the end point, in device units.
+        y2: i32,
+    }
+}
+
+/// A support point of a nonlinear modifier (`<sub>`): the factor values at parameter `t`
+/// along the line.
+#[derive(Debug, PartialEq, Clone, Default)]
+pub struct Sub {
+    /// Position along the line, strictly between 0 and 1.
+    pub t: Double,
+    /// `e` factor at `t`.
+    pub e: Option<Double>,
+    /// `f` factor at `t`.
+    pub f: Option<Double>,
+    /// `g` factor at `t`.
+    pub g: Option<Double>,
+    /// `h` factor at `t`.
+    pub h: Option<Double>,
+
+    /// Foreign attributes (`xs:anyAttribute`).
+    ///
+    /// Only populated with the `any` feature.
+    pub any_extensions: AnyAttributeExtensions,
+}
+
+#[cfg(any(feature = "read", feature = "write", feature = "any"))]
+xml_struct! {
+    Sub {
+        tag: "sub",
+        ns: TOOLPATH_NS,
+        attributes: {
+            t: Double,
+            e: Option<Double>,
+            f: Option<Double>,
+            g: Option<Double>,
+            h: Option<Double>,
+        },
+        any: AnyAttributeExtensions,
+    }
+}

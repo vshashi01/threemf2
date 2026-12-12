@@ -4,12 +4,13 @@
 //! (`http://schemas.3mf.io/3dmanufacturing/toolpath/2026/03`), which describes how a build is
 //! fabricated: the process profiles, the laser sources and the per-layer toolpath parts.
 //!
-//! Only the part of the extension that lives in the model document is modelled here: the
+//! This module holds the part of the extension that lives in the model document: the
 //! [`ToolpathResource`](crate::model::domain::toolpath::ToolpathResource) in `<resources>`
 //! and the `tp:toolpathid` attribute on `<build>`
 //! ([`Build::toolpathid`](crate::model::domain::build::Build::toolpathid)). The layer parts
 //! that a [`ToolpathLayer`](crate::model::domain::toolpath::ToolpathLayer) points to are
-//! separate OPC parts; they are kept as unknown parts of the package and are not parsed.
+//! separate OPC parts, kept as unknown parts of the package; their types are in
+//! [`toolpath_layer`](crate::model::domain::toolpath_layer).
 //!
 //! # Example XML Structure
 //!

@@ -11,7 +11,7 @@ use thiserror::Error;
 use crate::{
     model::{
         PathResource, PathResourceError, StrResource,
-        domain::{component, model::Model},
+        domain::{component, model::Model, toolpath_layer::Layer},
     },
     package::{
         ThreemfPackage,
@@ -21,6 +21,7 @@ use crate::{
             thumbnail_handle::{ImageFormat, ThumbnailHandle},
         },
     },
+    threemf_namespaces::TOOLPATH_LAYER_RELATIONSHIP_TYPE,
 };
 
 const DEFAULT_ROOT_MODEL_PATH: &str = "/3D/3Dmodel.model";
@@ -47,6 +48,14 @@ pub enum PackageBuildError {
     /// OPC Part Path is missing an extension.
     #[error("OPC Part Path is missing an extension: {0}")]
     MissingOPCPartExtension(String),
+
+    /// A toolpath layer path referenced by a model was not added to the package.
+    #[error("Referenced toolpath layer part not found: {0}")]
+    MissingToolpathLayer(String),
+
+    /// A toolpath layer could not be written.
+    #[error("Toolpath layer could not be written: {0}")]
+    InvalidToolpathLayer(String),
 }
 
 /// Builder for assembling 3MF packages with multiple model files.
@@ -213,6 +222,54 @@ impl ThreemfPackageBuilder {
         }
     }
 
+    /// Adds a toolpath layer part at `path`.
+    ///
+    /// The builder adds the layer relationship from each model whose toolpath resource lists
+    /// `path` in a [`ToolpathLayer`](crate::model::domain::toolpath::ToolpathLayer); building
+    /// fails if a listed layer part was not added.
+    pub fn add_toolpath_layer(
+        &mut self,
+        path: &str,
+        layer: &Layer,
+    ) -> Result<&mut Self, PackageBuildError> {
+        let normalized = normalize_model_path(path)?;
+        let xml = layer
+            .to_xml()
+            .map_err(|e| PackageBuildError::InvalidToolpathLayer(e.to_string()))?;
+        self.unknown_parts.insert(
+            normalized,
+            (
+                TOOLPATH_LAYER_RELATIONSHIP_TYPE.to_owned(),
+                xml.into_bytes(),
+            ),
+        );
+        self.add_extension_content_type(path, "application/xml")
+    }
+
+    /// Declares `content_type` as the default content type of the extension of `path`, unless
+    /// one is declared already.
+    fn add_extension_content_type(
+        &mut self,
+        path: &str,
+        content_type: &str,
+    ) -> Result<&mut Self, PackageBuildError> {
+        let Some(ext) = path.rsplit_once('.').map(|(_, ext)| ext) else {
+            return Err(PackageBuildError::MissingOPCPartExtension(path.to_owned()));
+        };
+        if !self
+            .content_types
+            .defaults
+            .iter()
+            .any(|c| c.extension == ext.into())
+        {
+            self.content_types.defaults.push(DefaultContentTypes {
+                extension: ext.into(),
+                content_type: DefaultContentTypeEnum::Unknown(StrResource::from(content_type)),
+            });
+        }
+        Ok(self)
+    }
+
     /// Adds a file to the archive that is not a package part: no relationship points to it and
     /// no content type is declared for it. See
     /// [ThreemfPackage::unknown_unrelated_parts](crate::package::ThreemfPackage::unknown_unrelated_parts).
@@ -239,6 +296,15 @@ impl ThreemfPackageBuilder {
             }
             if !self.sub_models.contains_key(reference) {
                 return Err(PackageBuildError::MissingModel(reference.to_string()));
+            }
+        }
+
+        for model in std::iter::once(&root).chain(self.sub_models.values()) {
+            if let Some(missing) = toolpath_layer_paths(model)
+                .into_iter()
+                .find(|path| !self.unknown_parts.contains_key(*path))
+            {
+                return Err(PackageBuildError::MissingToolpathLayer(missing.to_string()));
             }
         }
 
@@ -309,6 +375,23 @@ fn collect_referenced_model_paths<'a>(
         referenced.extend(collect_model_references(model));
     }
     referenced
+}
+
+/// The layer part paths listed by the toolpath resources of `model`, without duplicates.
+fn toolpath_layer_paths(model: &Model) -> Vec<&PathResource> {
+    let mut paths: Vec<&PathResource> = Vec::new();
+    let layers = model
+        .resources
+        .toolpathresource
+        .iter()
+        .filter_map(|resource| resource.toolpathlayers.as_ref())
+        .flat_map(|layers| &layers.toolpathlayer);
+    for layer in layers {
+        if !paths.contains(&&layer.path) {
+            paths.push(&layer.path);
+        }
+    }
+    paths
 }
 
 fn collect_model_references(model: &Model) -> HashSet<&PathResource> {
@@ -410,9 +493,7 @@ fn build_relationships(
             }
 
             let referenced = collect_model_references(model);
-            if referenced.is_empty() {
-                continue;
-            }
+            let layer_ids = referenced.len()..;
 
             let mut rels = Vec::new();
             for (index, target) in referenced.into_iter().enumerate() {
@@ -423,6 +504,15 @@ fn build_relationships(
                     id: format_compact!("rel{}", index).into(),
                     target: target.clone(),
                     relationship_type: RelationshipType::Model,
+                });
+            }
+            for (index, target) in layer_ids.zip(toolpath_layer_paths(model)) {
+                rels.push(Relationship {
+                    id: format_compact!("rel{}", index).into(),
+                    target: target.clone(),
+                    relationship_type: RelationshipType::Unknown(
+                        TOOLPATH_LAYER_RELATIONSHIP_TYPE.into(),
+                    ),
                 });
             }
 
