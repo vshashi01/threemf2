@@ -70,6 +70,10 @@ use crate::{
             ToolpathLayer, ToolpathLayers, ToolpathProfile, ToolpathProfileModifier,
             ToolpathProfiles, ToolpathResource, ToolpathType,
         },
+        toolpath_layer::{
+            Hatch, Layer, LayerData, LayerPart, LayerParts, LayerProfile, LayerProfiles, Point,
+            Point3d, Point6d, Segment, SegmentType, Segments,
+        },
         transform::Transform,
         triangle_set,
     },
@@ -83,7 +87,7 @@ pub use object::ObjectType;
 pub use slice::MeshResolution;
 
 use crate::model::{
-    OptionalResourceId, OptionalResourceIndex, PathResource, PathResourceError, ResourceId,
+    Double, OptionalResourceId, OptionalResourceIndex, PathResource, PathResourceError, ResourceId,
     ResourceIdCollection, ResourceIndex, ResourceIndexCollection, StrResource, UuidResource,
 };
 
@@ -5324,6 +5328,433 @@ impl ToolpathProfileBuilder {
             .modifier
             .get_mut(index)
             .map(|modifier| &mut modifier.any_extensions)
+    }
+}
+
+/// Errors that can occur when building a toolpath layer part.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum LayerError {
+    /// A segment references a part id not added with [`LayerBuilder::add_part`].
+    #[error("Unknown part id: {0}")]
+    UnknownPart(u32),
+
+    /// A segment references a profile id not added with [`LayerBuilder::add_profile`].
+    #[error("Unknown profile id: {0}")]
+    UnknownProfile(u32),
+
+    /// The segment type is not allowed for the toolpath type of the layer.
+    #[error("A {segment:?} segment is not allowed in a {toolpath:?} toolpath")]
+    SegmentTypeNotAllowed {
+        /// The type of the segment.
+        segment: SegmentType,
+        /// The toolpath type of the layer.
+        toolpath: ToolpathType,
+    },
+
+    /// The segment holds geometry of another kind than its type, such as a hatch line in a loop.
+    #[error("A {0:?} segment holds geometry of another kind")]
+    WrongGeometry(SegmentType),
+
+    /// The segment has fewer points or lines than its type needs.
+    #[error("A {segment:?} segment needs at least {min} entries, but has {count}")]
+    TooFewEntries {
+        /// The type of the segment.
+        segment: SegmentType,
+        /// The number of points or lines it has.
+        count: usize,
+        /// The number its type needs.
+        min: usize,
+    },
+
+    /// A 6-axis point has a quaternion that cannot be normalized (all zero).
+    #[error("A 6-axis point has an all-zero quaternion")]
+    InvalidQuaternion,
+}
+
+/// Builder for a toolpath layer part ([`Layer`], Toolpath extension).
+///
+/// Parts and profiles get layer-local ids from [`add_part`](Self::add_part) and
+/// [`add_profile`](Self::add_profile); segments must reference ids added before them. Each
+/// segment is checked when it is added: its type must be allowed for the toolpath type given to
+/// [`new`](Self::new), it may only hold the geometry of its type, and it needs at least 3 points
+/// (loop), 2 points (polylines) or 1 line (hatch). Write the layer into a package with
+/// `ThreemfPackageBuilder::add_toolpath_layer`.
+pub struct LayerBuilder {
+    toolpathtype: ToolpathType,
+    parts: Vec<LayerPart>,
+    profiles: Vec<LayerProfile>,
+    data: Option<LayerData>,
+    segments: Vec<Segment>,
+    segments_any_extensions: AnyAttributeExtensions,
+    any_extensions: AnyAttributeExtensions,
+}
+
+impl LayerBuilder {
+    /// Creates a builder for a layer of a toolpath resource of type `toolpathtype`.
+    pub fn new(toolpathtype: ToolpathType) -> Self {
+        Self {
+            toolpathtype,
+            parts: Vec::new(),
+            profiles: Vec::new(),
+            data: None,
+            segments: Vec::new(),
+            segments_any_extensions: Default::default(),
+            any_extensions: Default::default(),
+        }
+    }
+
+    /// Adds a reference to the build item with the given UUID and returns its layer-local id.
+    pub fn add_part(&mut self, uuid: &str) -> u32 {
+        let id = self.parts.len() as u32 + 1;
+        self.parts.push(LayerPart {
+            id,
+            uuid: UuidResource::from(uuid),
+        });
+        id
+    }
+
+    /// Adds a reference to the toolpath profile with the given UUID and returns its layer-local
+    /// id.
+    pub fn add_profile(&mut self, uuid: &str) -> u32 {
+        let id = self.profiles.len() as u32 + 1;
+        self.profiles.push(LayerProfile {
+            id,
+            uuid: UuidResource::from(uuid),
+        });
+        id
+    }
+
+    /// Adds a segment of `segmenttype` marked with the profile `profileid` for the part `partid`;
+    /// `f` adds its points or lines and sets its optional attributes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayerError`] if an id is unknown, or if the segment type is not allowed for the
+    /// toolpath type, holds other geometry or has too few entries.
+    pub fn add_segment<F>(
+        &mut self,
+        segmenttype: SegmentType,
+        profileid: u32,
+        partid: u32,
+        f: F,
+    ) -> Result<&mut Self, LayerError>
+    where
+        F: FnOnce(&mut SegmentBuilder),
+    {
+        if !self.profiles.iter().any(|profile| profile.id == profileid) {
+            return Err(LayerError::UnknownProfile(profileid));
+        }
+        if !self.parts.iter().any(|part| part.id == partid) {
+            return Err(LayerError::UnknownPart(partid));
+        }
+        let allowed = match segmenttype {
+            SegmentType::Loop | SegmentType::Polyline | SegmentType::Hatch => {
+                self.toolpathtype == ToolpathType::Planar
+            }
+            SegmentType::Polyline3d => self.toolpathtype == ToolpathType::ThreeAxis,
+            SegmentType::Polyline6d => self.toolpathtype == ToolpathType::SixAxis,
+        };
+        if !allowed {
+            return Err(LayerError::SegmentTypeNotAllowed {
+                segment: segmenttype,
+                toolpath: self.toolpathtype,
+            });
+        }
+
+        let mut builder = SegmentBuilder(Segment {
+            segmenttype,
+            profileid,
+            partid,
+            laserindex: None,
+            lasersync: None,
+            timeprediction: None,
+            jumpprediction: None,
+            tag: None,
+            point: Vec::new(),
+            point3d: Vec::new(),
+            point6d: Vec::new(),
+            hatch: Vec::new(),
+            point_any_extensions: Default::default(),
+            point3d_any_extensions: Default::default(),
+            point6d_any_extensions: Default::default(),
+            hatch_any_extensions: Default::default(),
+            any_extensions: Default::default(),
+        });
+        f(&mut builder);
+        let segment = builder.0;
+
+        let (count, others, min) = match segmenttype {
+            SegmentType::Loop => (
+                segment.point.len(),
+                segment.point3d.len() + segment.point6d.len() + segment.hatch.len(),
+                3,
+            ),
+            SegmentType::Polyline => (
+                segment.point.len(),
+                segment.point3d.len() + segment.point6d.len() + segment.hatch.len(),
+                2,
+            ),
+            SegmentType::Hatch => (
+                segment.hatch.len(),
+                segment.point.len() + segment.point3d.len() + segment.point6d.len(),
+                1,
+            ),
+            SegmentType::Polyline3d => (
+                segment.point3d.len(),
+                segment.point.len() + segment.point6d.len() + segment.hatch.len(),
+                2,
+            ),
+            SegmentType::Polyline6d => (
+                segment.point6d.len(),
+                segment.point.len() + segment.point3d.len() + segment.hatch.len(),
+                2,
+            ),
+        };
+        if others > 0 {
+            return Err(LayerError::WrongGeometry(segmenttype));
+        }
+        if count < min {
+            return Err(LayerError::TooFewEntries {
+                segment: segmenttype,
+                count,
+                min,
+            });
+        }
+        let zero = |value: Double| value.value() == 0.0;
+        if segment
+            .point6d
+            .iter()
+            .any(|p| zero(p.i) && zero(p.j) && zero(p.k) && zero(p.w))
+        {
+            return Err(LayerError::InvalidQuaternion);
+        }
+
+        self.segments.push(segment);
+        Ok(self)
+    }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyAttributeExtensions, "layer");
+
+    foreign_content_accessor!(content segments_any_extensions_mut => segments_any_extensions: AnyAttributeExtensions, "segments");
+
+    /// Direct access to the foreign content of `<data>`, the vendor data of the layer, which is
+    /// written once it has content.
+    ///
+    /// Content added here is checked when the layer is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn data_any_extensions_mut(&mut self) -> &mut AnyExtensions {
+        &mut self
+            .data
+            .get_or_insert_with(|| LayerData {
+                any_extensions: Default::default(),
+            })
+            .any_extensions
+    }
+
+    /// Builds the layer.
+    pub fn build(self) -> Layer {
+        let has_segments = !self.segments.is_empty();
+        #[cfg(feature = "any")]
+        let has_segments = has_segments || !self.segments_any_extensions.is_empty();
+        Layer {
+            parts: (!self.parts.is_empty()).then_some(LayerParts { part: self.parts }),
+            profiles: (!self.profiles.is_empty()).then_some(LayerProfiles {
+                profile: self.profiles,
+            }),
+            data: self.data,
+            segments: has_segments.then_some(Segments {
+                segment: self.segments,
+                any_extensions: self.segments_any_extensions,
+            }),
+            any_extensions: self.any_extensions,
+        }
+    }
+}
+
+/// Builder for the geometry and optional attributes of a layer segment, used by
+/// [`LayerBuilder::add_segment`]. Coordinates are integer device units.
+///
+/// Use only the geometry of the segment's type: points for loops and polylines, lines for
+/// hatches, 3D points for 3-axis and 6D points for 6-axis polylines.
+pub struct SegmentBuilder(Segment);
+
+impl SegmentBuilder {
+    /// Sets the laser that marks the segment, overriding the profile's laser.
+    pub fn laser_index(&mut self, index: u32) -> &mut Self {
+        self.0.laserindex = Some(index);
+        self
+    }
+
+    /// Sets the sync group whose lasers must finish before the segment starts.
+    pub fn laser_sync(&mut self, syncgroup: u32) -> &mut Self {
+        self.0.lasersync = Some(syncgroup);
+        self
+    }
+
+    /// Sets the estimated marking time of the segment, in microseconds.
+    pub fn time_prediction(&mut self, microseconds: u32) -> &mut Self {
+        self.0.timeprediction = Some(microseconds);
+        self
+    }
+
+    /// Sets the estimated jump time to the start of the segment, in microseconds.
+    pub fn jump_prediction(&mut self, microseconds: u32) -> &mut Self {
+        self.0.jumpprediction = Some(microseconds);
+        self
+    }
+
+    /// Sets the producer-defined grouping or ordering hint.
+    pub fn tag(&mut self, tag: u32) -> &mut Self {
+        self.0.tag = Some(tag);
+        self
+    }
+
+    /// Adds a planar point (loops and polylines).
+    pub fn point(&mut self, x: i32, y: i32) -> &mut Self {
+        self.add_point(Point {
+            x,
+            y,
+            ..Default::default()
+        })
+    }
+
+    /// Adds a planar point with its tag, modifier factors or `<sub>` points set.
+    pub fn add_point(&mut self, point: Point) -> &mut Self {
+        self.0.point.push(point);
+        self
+    }
+
+    /// Adds a hatch line from (`x1`, `y1`) to (`x2`, `y2`) (hatches).
+    pub fn hatch(&mut self, x1: i32, y1: i32, x2: i32, y2: i32) -> &mut Self {
+        self.add_hatch(Hatch {
+            x1,
+            y1,
+            x2,
+            y2,
+            ..Default::default()
+        })
+    }
+
+    /// Adds a hatch line with its tag, modifier factors or `<sub>` points set.
+    pub fn add_hatch(&mut self, hatch: Hatch) -> &mut Self {
+        self.0.hatch.push(hatch);
+        self
+    }
+
+    /// Adds a 3D point (3-axis polylines).
+    pub fn point3d(&mut self, x: i32, y: i32, z: i32) -> &mut Self {
+        self.add_point3d(Point3d {
+            x,
+            y,
+            z,
+            ..Default::default()
+        })
+    }
+
+    /// Adds a 3D point with its tag, modifier factors or `<sub>` points set.
+    pub fn add_point3d(&mut self, point: Point3d) -> &mut Self {
+        self.0.point3d.push(point);
+        self
+    }
+
+    /// Adds a 6D point: a position and the tool orientation as a unit quaternion
+    /// `[i, j, k, w]` (6-axis polylines).
+    pub fn point6d(&mut self, x: i32, y: i32, z: i32, quaternion: [f64; 4]) -> &mut Self {
+        let [i, j, k, w] = quaternion;
+        self.add_point6d(Point6d {
+            x,
+            y,
+            z,
+            i: i.into(),
+            j: j.into(),
+            k: k.into(),
+            w: w.into(),
+            ..Default::default()
+        })
+    }
+
+    /// Adds a 6D point with its tag, modifier factors or `<sub>` points set.
+    pub fn add_point6d(&mut self, point: Point6d) -> &mut Self {
+        self.0.point6d.push(point);
+        self
+    }
+
+    /// Adds planar points `[x, y]` (loops and polylines).
+    pub fn points(&mut self, points: &[[i32; 2]]) -> &mut Self {
+        self.0.point.reserve(points.len());
+        for &[x, y] in points {
+            self.point(x, y);
+        }
+        self
+    }
+
+    /// Adds planar points from a flat buffer `x0, y0, x1, y1, …`; a trailing incomplete point is
+    /// ignored.
+    pub fn points_flat(&mut self, coordinates: &[i32]) -> &mut Self {
+        self.points(coordinates.as_chunks::<2>().0)
+    }
+
+    /// Adds hatch lines `[x1, y1, x2, y2]` (hatches).
+    pub fn hatches(&mut self, lines: &[[i32; 4]]) -> &mut Self {
+        self.0.hatch.reserve(lines.len());
+        for &[x1, y1, x2, y2] in lines {
+            self.hatch(x1, y1, x2, y2);
+        }
+        self
+    }
+
+    /// Adds hatch lines from a flat buffer `x1, y1, x2, y2, …`; a trailing incomplete line is
+    /// ignored.
+    pub fn hatches_flat(&mut self, coordinates: &[i32]) -> &mut Self {
+        self.hatches(coordinates.as_chunks::<4>().0)
+    }
+
+    /// Adds 3D points `[x, y, z]` (3-axis polylines).
+    pub fn points3d(&mut self, points: &[[i32; 3]]) -> &mut Self {
+        self.0.point3d.reserve(points.len());
+        for &[x, y, z] in points {
+            self.point3d(x, y, z);
+        }
+        self
+    }
+
+    /// Adds 3D points from a flat buffer `x0, y0, z0, x1, …`; a trailing incomplete point is
+    /// ignored.
+    pub fn points3d_flat(&mut self, coordinates: &[i32]) -> &mut Self {
+        self.points3d(coordinates.as_chunks::<3>().0)
+    }
+
+    /// Adds 6D points as (`[x, y, z]`, `[i, j, k, w]`) pairs (6-axis polylines).
+    pub fn points6d(&mut self, points: &[([i32; 3], [f64; 4])]) -> &mut Self {
+        self.0.point6d.reserve(points.len());
+        for &([x, y, z], quaternion) in points {
+            self.point6d(x, y, z, quaternion);
+        }
+        self
+    }
+
+    /// Direct access to the foreign content of `<segment>`: attributes, and child elements such
+    /// as the geometry of a binary encoding extension.
+    ///
+    /// Content added here is checked when the layer is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn any_extensions_mut(&mut self) -> &mut AnyExtensions {
+        &mut self.0.any_extensions
+    }
+
+    /// Foreign attributes of the individual points or lines of the segment's geometry, by index
+    /// in the order they were added.
+    ///
+    /// Writing fails if an index is not smaller than the number of entries. Requires the `any`
+    /// feature.
+    #[cfg(feature = "any")]
+    pub fn entry_any_extensions_mut(&mut self) -> &mut ItemAttributeExtensions {
+        match self.0.segmenttype {
+            SegmentType::Loop | SegmentType::Polyline => &mut self.0.point_any_extensions,
+            SegmentType::Hatch => &mut self.0.hatch_any_extensions,
+            SegmentType::Polyline3d => &mut self.0.point3d_any_extensions,
+            SegmentType::Polyline6d => &mut self.0.point6d_any_extensions,
+        }
     }
 }
 

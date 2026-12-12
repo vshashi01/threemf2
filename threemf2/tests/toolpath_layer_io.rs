@@ -238,6 +238,324 @@ mod toolpath_layer {
         assert!(skipped.is_empty());
     }
 
+    #[test]
+    fn builder_builds_a_planar_layer() {
+        use threemf2::model::builder::LayerBuilder;
+        use threemf2::model::domain::toolpath::ToolpathType;
+
+        let mut builder = LayerBuilder::new(ToolpathType::Planar);
+        let part = builder.add_part(PART_UUID);
+        let profile = builder.add_profile(PROFILE_UUID);
+        builder
+            .add_segment(SegmentType::Loop, profile, part, |s| {
+                s.laser_index(2)
+                    .laser_sync(1)
+                    .time_prediction(1500)
+                    .jump_prediction(300)
+                    .tag(7)
+                    .add_point(Point {
+                        tag: Some(1),
+                        e: Some(0.5.into()),
+                        ..Default::default()
+                    })
+                    .add_point(Point {
+                        x: 10000,
+                        e1: Some(0.25.into()),
+                        e2: Some(0.75.into()),
+                        ..Default::default()
+                    })
+                    .add_point(Point {
+                        x: 5000,
+                        y: 8000,
+                        sub: vec![Sub {
+                            t: 0.5.into(),
+                            h: Some(0.1.into()),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    });
+            })
+            .unwrap()
+            .add_segment(SegmentType::Hatch, profile, part, |s| {
+                s.add_hatch(Hatch {
+                    x2: 10000,
+                    f: Some(1.0.into()),
+                    ..Default::default()
+                })
+                .hatch(0, -200, 10000, -200);
+            })
+            .unwrap();
+
+        let mut expected = expected_layer();
+        expected.data = None;
+        expected.segments.as_mut().unwrap().segment.truncate(2);
+        assert_eq!(builder.build(), expected);
+    }
+
+    #[test]
+    fn builder_builds_non_planar_layers() {
+        use threemf2::model::builder::LayerBuilder;
+        use threemf2::model::domain::toolpath::ToolpathType;
+
+        let mut builder = LayerBuilder::new(ToolpathType::ThreeAxis);
+        let (part, profile) = (
+            builder.add_part(PART_UUID),
+            builder.add_profile(PROFILE_UUID),
+        );
+        builder
+            .add_segment(SegmentType::Polyline3d, profile, part, |s| {
+                s.point3d(0, 0, 0).point3d(10000, 0, 500);
+            })
+            .unwrap();
+        let layer = builder.build();
+        assert_eq!(layer.segments.unwrap().segment[0].point3d.len(), 2);
+
+        let mut builder = LayerBuilder::new(ToolpathType::SixAxis);
+        let (part, profile) = (
+            builder.add_part(PART_UUID),
+            builder.add_profile(PROFILE_UUID),
+        );
+        builder
+            .add_segment(SegmentType::Polyline6d, profile, part, |s| {
+                s.point6d(0, 0, 0, [0.0, 0.0, 0.0, 1.0]).point6d(
+                    10000,
+                    0,
+                    500,
+                    [0.0, 0.6, 0.0, 0.8],
+                );
+            })
+            .unwrap();
+        let mut expected = expected_layer();
+        expected.data = None;
+        let segments = expected.segments.as_mut().unwrap();
+        segments.segment.drain(..3);
+        assert_eq!(builder.build(), expected);
+    }
+    #[test]
+    fn segment_builder_adds_geometry_in_bulk() {
+        use threemf2::model::builder::{LayerBuilder, SegmentBuilder};
+        use threemf2::model::domain::toolpath::ToolpathType;
+
+        /// The segment one `add` call builds.
+        fn segment(
+            toolpath: ToolpathType,
+            segment: SegmentType,
+            add: impl FnOnce(&mut SegmentBuilder),
+        ) -> Segment {
+            let mut builder = LayerBuilder::new(toolpath);
+            let (part, profile) = (
+                builder.add_part(PART_UUID),
+                builder.add_profile(PROFILE_UUID),
+            );
+            builder.add_segment(segment, profile, part, add).unwrap();
+            builder.build().segments.unwrap().segment.remove(0)
+        }
+        let planar = ToolpathType::Planar;
+
+        let one_by_one = segment(planar, SegmentType::Polyline, |s| {
+            s.point(0, 0).point(10, 0).point(10, 5);
+        });
+        let slice = segment(planar, SegmentType::Polyline, |s| {
+            s.points(&[[0, 0], [10, 0], [10, 5]]);
+        });
+        // The trailing 7 is not a whole point and is ignored.
+        let flat = segment(planar, SegmentType::Polyline, |s| {
+            s.points_flat(&[0, 0, 10, 0, 10, 5, 7]);
+        });
+        assert_eq!(slice, one_by_one);
+        assert_eq!(flat, one_by_one);
+
+        let one_by_one = segment(planar, SegmentType::Hatch, |s| {
+            s.hatch(0, 0, 10, 0).hatch(0, 2, 10, 2);
+        });
+        let slice = segment(planar, SegmentType::Hatch, |s| {
+            s.hatches(&[[0, 0, 10, 0], [0, 2, 10, 2]]);
+        });
+        let flat = segment(planar, SegmentType::Hatch, |s| {
+            s.hatches_flat(&[0, 0, 10, 0, 0, 2, 10, 2, 1, 2]);
+        });
+        assert_eq!(slice, one_by_one);
+        assert_eq!(flat, one_by_one);
+
+        let three = ToolpathType::ThreeAxis;
+        let one_by_one = segment(three, SegmentType::Polyline3d, |s| {
+            s.point3d(0, 0, 0).point3d(10, 0, 5);
+        });
+        let slice = segment(three, SegmentType::Polyline3d, |s| {
+            s.points3d(&[[0, 0, 0], [10, 0, 5]]);
+        });
+        let flat = segment(three, SegmentType::Polyline3d, |s| {
+            s.points3d_flat(&[0, 0, 0, 10, 0, 5, 1, 1]);
+        });
+        assert_eq!(slice, one_by_one);
+        assert_eq!(flat, one_by_one);
+
+        let six = ToolpathType::SixAxis;
+        let one_by_one = segment(six, SegmentType::Polyline6d, |s| {
+            s.point6d(0, 0, 0, [0.0, 0.0, 0.0, 1.0])
+                .point6d(10, 0, 5, [0.0, 0.6, 0.0, 0.8]);
+        });
+        let slice = segment(six, SegmentType::Polyline6d, |s| {
+            s.points6d(&[
+                ([0, 0, 0], [0.0, 0.0, 0.0, 1.0]),
+                ([10, 0, 5], [0.0, 0.6, 0.0, 0.8]),
+            ]);
+        });
+        assert_eq!(slice, one_by_one);
+    }
+
+    #[test]
+    fn builder_checks_the_segments() {
+        use threemf2::model::builder::{LayerBuilder, LayerError};
+        use threemf2::model::domain::toolpath::ToolpathType;
+
+        let add = |toolpath: ToolpathType,
+                   segment: SegmentType,
+                   ids: (u32, u32),
+                   f: fn(&mut threemf2::model::builder::SegmentBuilder)| {
+            let mut builder = LayerBuilder::new(toolpath);
+            builder.add_part(PART_UUID);
+            builder.add_profile(PROFILE_UUID);
+            builder.add_segment(segment, ids.0, ids.1, f).err()
+        };
+        let planar = ToolpathType::Planar;
+        let triangle: fn(&mut threemf2::model::builder::SegmentBuilder) = |s| {
+            s.point(0, 0).point(1, 0).point(0, 1);
+        };
+
+        assert_eq!(add(planar, SegmentType::Loop, (1, 1), triangle), None);
+        assert_eq!(
+            add(planar, SegmentType::Loop, (2, 1), triangle),
+            Some(LayerError::UnknownProfile(2))
+        );
+        assert_eq!(
+            add(planar, SegmentType::Loop, (1, 3), triangle),
+            Some(LayerError::UnknownPart(3))
+        );
+        assert_eq!(
+            add(planar, SegmentType::Polyline3d, (1, 1), |s| {
+                s.point3d(0, 0, 0).point3d(1, 0, 0);
+            }),
+            Some(LayerError::SegmentTypeNotAllowed {
+                segment: SegmentType::Polyline3d,
+                toolpath: ToolpathType::Planar,
+            })
+        );
+        assert_eq!(
+            add(ToolpathType::ThreeAxis, SegmentType::Loop, (1, 1), triangle),
+            Some(LayerError::SegmentTypeNotAllowed {
+                segment: SegmentType::Loop,
+                toolpath: ToolpathType::ThreeAxis,
+            })
+        );
+        assert_eq!(
+            add(planar, SegmentType::Loop, (1, 1), |s| {
+                s.point(0, 0).point(1, 0).point(0, 1).hatch(0, 0, 1, 1);
+            }),
+            Some(LayerError::WrongGeometry(SegmentType::Loop))
+        );
+        assert_eq!(
+            add(planar, SegmentType::Loop, (1, 1), |s| {
+                s.point(0, 0).point(1, 0);
+            }),
+            Some(LayerError::TooFewEntries {
+                segment: SegmentType::Loop,
+                count: 2,
+                min: 3,
+            })
+        );
+        assert_eq!(
+            add(planar, SegmentType::Hatch, (1, 1), |_| {}),
+            Some(LayerError::TooFewEntries {
+                segment: SegmentType::Hatch,
+                count: 0,
+                min: 1,
+            })
+        );
+        assert_eq!(
+            add(
+                ToolpathType::SixAxis,
+                SegmentType::Polyline6d,
+                (1, 1),
+                |s| {
+                    s.point6d(0, 0, 0, [0.0; 4])
+                        .point6d(1, 0, 0, [0.0, 0.0, 0.0, 1.0]);
+                }
+            ),
+            Some(LayerError::InvalidQuaternion)
+        );
+    }
+
+    #[cfg(feature = "any")]
+    #[test]
+    fn builder_carries_the_foreign_content() {
+        use threemf2::model::builder::LayerBuilder;
+        use threemf2::model::domain::any::AnyElement;
+        use threemf2::model::domain::toolpath::ToolpathType;
+
+        const SKY_NS: &str = "http://schemas.scanlab.com/skywriting/2023/01";
+
+        let mut builder = LayerBuilder::new(ToolpathType::Planar);
+        let (part, profile) = (
+            builder.add_part(PART_UUID),
+            builder.add_profile(PROFILE_UUID),
+        );
+        builder
+            .add_segment(SegmentType::Hatch, profile, part, |s| {
+                s.hatch(0, 0, 10, 0).hatch(0, 5, 10, 5);
+                s.any_extensions_mut()
+                    .attributes_mut()
+                    .set(SKY_NS, "mode", "2")
+                    .unwrap();
+                s.entry_any_extensions_mut()
+                    .entry(1)
+                    .set(SKY_NS, "delay", "5")
+                    .unwrap();
+            })
+            .unwrap();
+        builder
+            .any_extensions_mut()
+            .attributes_mut()
+            .set(SKY_NS, "machine", "m1")
+            .unwrap();
+        builder
+            .segments_any_extensions_mut()
+            .attributes_mut()
+            .set(SKY_NS, "count", "1")
+            .unwrap();
+        builder
+            .data_any_extensions_mut()
+            .push_element(AnyElement::new(SKY_NS, "snapshot").unwrap())
+            .unwrap();
+
+        let (layer, skipped) = Layer::from_xml(&builder.build().to_xml().unwrap()).unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(
+            layer.any_extensions.attributes().get(SKY_NS, "machine"),
+            Some("m1")
+        );
+        let segments = layer.segments.as_ref().unwrap();
+        assert_eq!(
+            segments.any_extensions.attributes().get(SKY_NS, "count"),
+            Some("1")
+        );
+        let segment = &segments.segment[0];
+        assert_eq!(
+            segment.any_extensions.attributes().get(SKY_NS, "mode"),
+            Some("2")
+        );
+        assert_eq!(
+            segment
+                .hatch_any_extensions
+                .get(1)
+                .and_then(|attributes| attributes.get(SKY_NS, "delay")),
+            Some("5")
+        );
+        assert!(segment.hatch_any_extensions.get(0).is_none());
+        let data = layer.data.as_ref().unwrap().any_extensions.elements();
+        assert_eq!(data[0].name(), "snapshot");
+    }
+
     #[cfg(feature = "any")]
     #[test]
     fn keeps_vendor_attributes_and_layer_data() {

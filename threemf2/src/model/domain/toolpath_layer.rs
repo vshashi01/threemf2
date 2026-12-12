@@ -10,7 +10,8 @@
 //! with [`Layer::from_xml`](crate::model::domain::toolpath_layer::Layer::from_xml) (or
 //! `package::query::get_toolpath_layer`) and write it with
 //! [`Layer::to_xml`](crate::model::domain::toolpath_layer::Layer::to_xml) (or
-//! `ThreemfPackageBuilder::add_toolpath_layer`).
+//! `ThreemfPackageBuilder::add_toolpath_layer`). Build one with
+//! [`LayerBuilder`](crate::model::builder::LayerBuilder), which checks the segments.
 //!
 //! All coordinates are integer device units; multiply them with the `unitfactor` of the
 //! toolpath resource to get document units.
