@@ -34,7 +34,7 @@ This crate is **100% safe Rust** — it explicitly forbids unsafe code (`#![forb
 
 **Note<sub>5</sub>: Displacement extension data are read and written always as optional fields however the query and builder APIs are not stabilized hence expect future API changes.**
 
-**Note<sub>6</sub>: Toolpath extension: the toolpath resource and the `tp:toolpathid` build attribute of the model document are read and written. Layer parts are kept as bytes in `ThreemfPackage::toolpath_layers`; `Layer::from_xml` / `package::query::get_toolpath_layer` parse them and `model::builder::LayerBuilder` builds them and `ThreemfPackageBuilder::add_toolpath_layer` writes them with their relationship. The deprecated 2019/05 draft namespace is not recognized. The query and builder APIs are not stabilized.**
+**Note<sub>6</sub>: Toolpath extension: the toolpath resource and the `tp:toolpathid` build attribute of the model document are read and written. Layer parts are kept as bytes in `ThreemfPackage::toolpath_layers`; `Layer::from_xml` / `package::query::get_toolpath_layer` parse them and `model::builder::LayerBuilder` builds them and `ThreemfPackageBuilder::add_toolpath_layer` writes them with their relationship. The deprecated draft namespace `http://schemas.microsoft.com/3dmanufacturing/toolpath/2019/05` and its layer relationship type are not supported and will not be: content in that namespace reads as foreign content. With the `any` feature it is kept (in the `any_extensions` of `<resources>` and `<build>`), and its layer parts are kept in `ThreemfPackage::unknown_parts`, so it is up to the user to migrate such files to the 1.0.0 namespace. The query and builder APIs are not stabilized.**
 
 ## Overview
 
@@ -220,6 +220,7 @@ The [examples/](examples/) directory contains runnable examples for different us
 - **`boolean_write.rs`** — Creating boolean shape objects
 - **`slice_write.rs`** — Creating slice stack data
 - **`extension_element.rs`** — Adding a typed foreign extension element to an object and reading it back (`any` feature)
+- **`toolpath.rs`** — Writing a Toolpath extension resource and its layer parts with `LayerBuilder`, then reading the layers back through `LayerView`
 
 Run examples with:
 
@@ -228,6 +229,7 @@ cargo run --example write --features package-write
 cargo run --example unpack --features package-lazy-read
 cargo run --example query_example --features package-read,uuid
 cargo run --example extension_element --features any
+cargo run --example toolpath
 ```
 
 ## Benchmarks
