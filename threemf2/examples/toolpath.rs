@@ -134,14 +134,14 @@ fn main() {
                 view.segment_count()
             );
             for segment in view.segments() {
-                let profile = segment.profile().map(|p| p.name()).unwrap_or("?");
                 let entries = match segment.segment_type() {
                     SegmentType::Hatch => segment.hatches().len(),
                     _ => segment.points().len(),
                 };
                 println!(
-                    "    {:?} with profile {profile} on laser {:?}: {entries} entries",
+                    "    {:?} with profile {} on laser {:?}: {entries} entries",
                     segment.segment_type(),
+                    segment.profile_id(),
                     segment.effective_laser_index()
                 );
             }
