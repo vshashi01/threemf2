@@ -21,7 +21,6 @@ use crate::{
             thumbnail_handle::{ImageFormat, ThumbnailHandle},
         },
     },
-    threemf_namespaces::TOOLPATH_LAYER_RELATIONSHIP_TYPE,
 };
 
 const DEFAULT_ROOT_MODEL_PATH: &str = "/3D/3Dmodel.model";
@@ -67,6 +66,7 @@ pub struct ThreemfPackageBuilder {
     relationships_overrides: HashMap<PathResource, Relationships>,
     thumbnails: HashMap<PathResource, ThumbnailHandle>,
     unknown_parts: HashMap<PathResource, (String, Vec<u8>)>,
+    toolpath_layers: HashMap<PathResource, Vec<u8>>,
     #[cfg(feature = "package-any")]
     unknown_unrelated_parts: HashMap<PathResource, Vec<u8>>,
 }
@@ -81,6 +81,7 @@ impl Default for ThreemfPackageBuilder {
             relationships_overrides: HashMap::new(),
             thumbnails: HashMap::new(),
             unknown_parts: HashMap::new(),
+            toolpath_layers: HashMap::new(),
             #[cfg(feature = "package-any")]
             unknown_unrelated_parts: HashMap::new(),
         }
@@ -236,13 +237,7 @@ impl ThreemfPackageBuilder {
         let xml = layer
             .to_xml()
             .map_err(|e| PackageBuildError::InvalidToolpathLayer(e.to_string()))?;
-        self.unknown_parts.insert(
-            normalized,
-            (
-                TOOLPATH_LAYER_RELATIONSHIP_TYPE.to_owned(),
-                xml.into_bytes(),
-            ),
-        );
+        self.toolpath_layers.insert(normalized, xml.into_bytes());
         self.add_extension_content_type(path, "application/xml")
     }
 
@@ -302,7 +297,7 @@ impl ThreemfPackageBuilder {
         for model in std::iter::once(&root).chain(self.sub_models.values()) {
             if let Some(missing) = toolpath_layer_paths(model)
                 .into_iter()
-                .find(|path| !self.unknown_parts.contains_key(*path))
+                .find(|path| !self.toolpath_layers.contains_key(*path))
             {
                 return Err(PackageBuildError::MissingToolpathLayer(missing.to_string()));
             }
@@ -328,7 +323,6 @@ impl ThreemfPackageBuilder {
             stripped_unknown_parts.insert(path, part);
         }
 
-        #[allow(unused_mut)]
         let mut package = ThreemfPackage::new(
             root,
             self.sub_models,
@@ -337,6 +331,7 @@ impl ThreemfPackageBuilder {
             relationships,
             self.content_types,
         );
+        package.toolpath_layers = self.toolpath_layers;
         #[cfg(feature = "package-any")]
         {
             package.unknown_unrelated_parts = self.unknown_unrelated_parts;
@@ -510,9 +505,7 @@ fn build_relationships(
                 rels.push(Relationship {
                     id: format_compact!("rel{}", index).into(),
                     target: target.clone(),
-                    relationship_type: RelationshipType::Unknown(
-                        TOOLPATH_LAYER_RELATIONSHIP_TYPE.into(),
-                    ),
+                    relationship_type: RelationshipType::ToolpathLayer,
                 });
             }
 

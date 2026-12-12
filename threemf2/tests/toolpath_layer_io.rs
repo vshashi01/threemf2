@@ -284,12 +284,14 @@ mod toolpath_layer {
         use pretty_assertions::assert_eq;
         use std::io::Cursor;
 
+        use std::io::Read;
         use threemf2::model::builder::ModelBuilder;
         use threemf2::model::domain::model::{Model, Unit};
         use threemf2::model::domain::toolpath::{ToolpathLayer, ToolpathLayers, ToolpathResource};
         use threemf2::model::domain::toolpath_layer::Layer;
         use threemf2::model::{PathResource, UuidResource};
         use threemf2::package::builder::PackageBuildError;
+        use threemf2::package::domain::relationship::RelationshipType;
         use threemf2::package::query::get_toolpath_layer;
         use threemf2::package::{
             CachePolicy, ThreemfPackage, ThreemfPackageBuilder, ThreemfPackageLazyReader,
@@ -360,22 +362,36 @@ mod toolpath_layer {
             let (read, skipped) = get_toolpath_layer(&package, LAYERS[1]).unwrap();
             assert_eq!(read, second);
             assert!(skipped.is_empty());
+            assert_eq!(package.toolpath_layers.len(), 2);
+            assert!(package.unknown_parts.is_empty());
             let layer_rels = package
                 .relationships
                 .values()
                 .flat_map(|rels| &rels.relationships)
-                .filter(|rel| {
-                    format!("{:?}", rel.relationship_type)
-                        .contains(TOOLPATH_LAYER_RELATIONSHIP_TYPE)
-                })
+                .filter(|rel| rel.relationship_type == RelationshipType::ToolpathLayer)
                 .count();
             assert_eq!(layer_rels, 2);
+
+            let mut archive = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
+            let mut rels = String::new();
+            archive
+                .by_name("3D/_rels/3Dmodel.model.rels")
+                .unwrap()
+                .read_to_string(&mut rels)
+                .unwrap();
+            assert_eq!(rels.matches(TOOLPATH_LAYER_RELATIONSHIP_TYPE).count(), 2);
 
             let lazy =
                 ThreemfPackageLazyReader::from_reader(Cursor::new(bytes), CachePolicy::NoCache)
                     .unwrap();
+            let mut paths = lazy.toolpath_layer_paths().collect::<Vec<_>>();
+            paths.sort();
+            assert_eq!(paths, LAYERS);
+            assert_eq!(lazy.unknown_part_paths().count(), 0);
             let path = PathResource::new(LAYERS[1], true).unwrap();
             assert_eq!(lazy.toolpath_layer(&path).unwrap().0, second);
+            let missing = PathResource::new("/Toolpath/Layers/other.xml", true).unwrap();
+            assert!(lazy.toolpath_layer(&missing).is_err());
         }
 
         #[test]

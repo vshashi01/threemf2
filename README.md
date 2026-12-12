@@ -34,7 +34,7 @@ This crate is **100% safe Rust** — it explicitly forbids unsafe code (`#![forb
 
 **Note<sub>5</sub>: Displacement extension data are read and written always as optional fields however the query and builder APIs are not stabilized hence expect future API changes.**
 
-**Note<sub>6</sub>: Toolpath extension: the toolpath resource and the `tp:toolpathid` build attribute of the model document are read and written. Layer parts are kept as unknown parts of the package; `Layer::from_xml` / `package::query::get_toolpath_layer` parse them and `ThreemfPackageBuilder::add_toolpath_layer` writes them with their relationship. The deprecated 2019/05 draft namespace is not recognized. The query and builder APIs are not stabilized.**
+**Note<sub>6</sub>: Toolpath extension: the toolpath resource and the `tp:toolpathid` build attribute of the model document are read and written. Layer parts are kept as bytes in `ThreemfPackage::toolpath_layers`; `Layer::from_xml` / `package::query::get_toolpath_layer` parse them and `ThreemfPackageBuilder::add_toolpath_layer` writes them with their relationship. The deprecated 2019/05 draft namespace is not recognized. The query and builder APIs are not stabilized.**
 
 ## Overview
 

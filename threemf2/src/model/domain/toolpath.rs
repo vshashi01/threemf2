@@ -9,7 +9,7 @@
 //! and the `tp:toolpathid` attribute on `<build>`
 //! ([`Build::toolpathid`](crate::model::domain::build::Build::toolpathid)). The layer parts
 //! that a [`ToolpathLayer`](crate::model::domain::toolpath::ToolpathLayer) points to are
-//! separate OPC parts, kept as unknown parts of the package; their types are in
+//! separate OPC parts, kept as bytes in `ThreemfPackage::toolpath_layers`; their types are in
 //! [`toolpath_layer`](crate::model::domain::toolpath_layer).
 //!
 //! # Example XML Structure

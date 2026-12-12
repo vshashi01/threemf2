@@ -5,8 +5,8 @@
 //! `/Toolpath/Layers/layer00001.xml`, and referenced by a
 //! [`ToolpathLayer`](crate::model::domain::toolpath::ToolpathLayer) of a toolpath resource.
 //!
-//! A layer part is not a model part, so the package keeps it as an unknown part
-//! ([`ThreemfPackage::unknown_parts`](crate::package::ThreemfPackage::unknown_parts)). Read it
+//! The package keeps layer parts as bytes and parses them only when asked
+//! ([`ThreemfPackage::toolpath_layers`](crate::package::ThreemfPackage::toolpath_layers)). Read one
 //! with [`Layer::from_xml`](crate::model::domain::toolpath_layer::Layer::from_xml) (or
 //! `package::query::get_toolpath_layer`) and write it with
 //! [`Layer::to_xml`](crate::model::domain::toolpath_layer::Layer::to_xml) (or
