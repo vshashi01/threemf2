@@ -286,7 +286,8 @@ mod toolpath {
 
         let mut builder = production_builder();
         let id = add_resource(&mut builder).unwrap();
-        assert_eq!(id, 1);
+        // Resource ids are shared across types: the object took 1.
+        assert_eq!(id, 2);
         builder.build_toolpath_id(id).unwrap();
         assert!(matches!(
             builder.build_toolpath_id(0),
@@ -297,7 +298,7 @@ mod toolpath {
         assert_eq!(
             model.resources.toolpathresource,
             vec![ToolpathResource {
-                id: 1,
+                id: 2,
                 toolpathdata: None,
                 ..expected_resource()
             }]

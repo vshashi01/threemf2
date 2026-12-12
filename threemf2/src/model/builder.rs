@@ -215,27 +215,8 @@ pub struct ModelBuilder {
     // else adding Build is not allowed
     is_root: bool,
 
-    // tracks next object id
-    next_object_id: ObjectId,
-
-    // tracks next slicestack id
-    next_slicestack_id: SliceStackId,
-
-    // tracks next material resource ids
-    next_colorgroup_id: ResourceId,
-    next_texture2dgroup_id: ResourceId,
-    next_texture2d_id: ResourceId,
-    next_composite_materials_id: ResourceId,
-    next_multi_properties_id: ResourceId,
-    next_basematerials_id: ResourceId,
-
-    // tracks next displacement resource ids
-    next_displacement2d_id: ResourceId,
-    next_normvectorgroup_id: ResourceId,
-    next_disp2dgroup_id: ResourceId,
-
-    // tracks next toolpath resource id
-    next_toolpath_id: ResourceId,
+    // the id the next resource gets: resource ids are unique across all resource types
+    next_resource_id: ResourceId,
 
     // tracks if the model requires production ext
     // ensures UUID is set at the minimum
@@ -249,6 +230,13 @@ any_extensions_builder_methods!(ModelBuilder);
 impl ModelBuilder {
     /// Language (`xml:lang`) of models built without calling [`ModelBuilder::lang`].
     pub const DEFAULT_LANG: &str = "en-US";
+
+    /// Marks `id` as used, so that later resources get higher ids. Resource ids are unique across
+    /// all resource types of a model; an id set on a builder passed to a `*_from_builder` method
+    /// moves the counter past it.
+    fn claim_resource_id(&mut self, id: ResourceId) {
+        self.next_resource_id = self.next_resource_id.max(id.saturating_add(1));
+    }
 
     /// Create a new `ModelBuilder` with default values.
     ///
@@ -270,18 +258,7 @@ impl ModelBuilder {
             resources: ResourcesBuilder::new(),
             build: None,
             is_root,
-            next_object_id: 1.into(),
-            next_slicestack_id: 1.into(),
-            next_colorgroup_id: 1,
-            next_texture2dgroup_id: 1,
-            next_texture2d_id: 1,
-            next_composite_materials_id: 1,
-            next_multi_properties_id: 1,
-            next_basematerials_id: 1,
-            next_displacement2d_id: 1,
-            next_normvectorgroup_id: 1,
-            next_disp2dgroup_id: 1,
-            next_toolpath_id: 1,
+            next_resource_id: 1,
             is_production_ext_required: false,
             any_extensions: AnyExtensions::default(),
         }
@@ -476,11 +453,11 @@ impl ModelBuilder {
         if !self.is_production_ext_required {
             return Err(ToolpathResourceError::ProductionNotRequired);
         }
-        let id = self.next_toolpath_id;
+        let id = self.next_resource_id;
         let mut builder = ToolpathResourceBuilder::new(id);
         f(&mut builder)?;
         self.resources.toolpathresource.push(builder.build()?);
-        self.next_toolpath_id += 1;
+        self.claim_resource_id(id);
         Ok(id)
     }
 
@@ -500,7 +477,7 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut MeshObjectBuilder) -> Result<(), MeshObjectError>,
     {
-        let id = self.next_object_id;
+        let id = ObjectId(self.next_resource_id);
 
         let mut obj_builder = MeshObjectBuilder::new(id, self.is_production_ext_required);
         f(&mut obj_builder)?;
@@ -524,7 +501,7 @@ impl ModelBuilder {
         }
 
         self.resources.objects.push(object);
-        self.next_object_id = ObjectId(id.0 + 1);
+        self.claim_resource_id(id.0);
 
         Ok(id)
     }
@@ -537,7 +514,7 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut DisplacementMeshObjectBuilder) -> Result<(), DisplacementMeshObjectError>,
     {
-        let id = self.next_object_id;
+        let id = ObjectId(self.next_resource_id);
 
         let mut obj_builder =
             DisplacementMeshObjectBuilder::new(id, self.is_production_ext_required);
@@ -559,7 +536,7 @@ impl ModelBuilder {
         }
 
         self.resources.objects.push(object);
-        self.next_object_id = ObjectId(id.0 + 1);
+        self.claim_resource_id(id.0);
 
         Ok(id)
     }
@@ -582,7 +559,7 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut ComponentsObjectBuilder) -> Result<(), ComponentsObjectError>,
     {
-        let id = self.next_object_id;
+        let id = ObjectId(self.next_resource_id);
 
         let all_object_ids = self
             .resources
@@ -610,7 +587,7 @@ impl ModelBuilder {
         let object = builder.build()?;
 
         self.resources.objects.push(object);
-        self.next_object_id = ObjectId(id.0 + 1);
+        self.claim_resource_id(id.0);
 
         Ok(id)
     }
@@ -642,7 +619,7 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut BooleanObjectBuilder) -> Result<(), BooleanShapeError>,
     {
-        let id = self.next_object_id;
+        let id = ObjectId(self.next_resource_id);
 
         let mut obj_builder = BooleanObjectBuilder::new(id, self.is_production_ext_required);
         f(&mut obj_builder)?;
@@ -662,7 +639,7 @@ impl ModelBuilder {
         let object = builder.build()?;
 
         self.resources.objects.push(object);
-        self.next_object_id = ObjectId(id.0 + 1);
+        self.claim_resource_id(id.0);
 
         Ok(id)
     }
@@ -688,7 +665,7 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut AnyShapeObjectBuilder) -> Result<(), AnyShapeObjectError>,
     {
-        let id = self.next_object_id;
+        let id = ObjectId(self.next_resource_id);
 
         let mut obj_builder = AnyShapeObjectBuilder::new(id, self.is_production_ext_required);
         f(&mut obj_builder)?;
@@ -710,7 +687,7 @@ impl ModelBuilder {
         let object = builder.build()?;
 
         self.resources.objects.push(object);
-        self.next_object_id = ObjectId(id.0 + 1);
+        self.claim_resource_id(id.0);
 
         Ok(id)
     }
@@ -813,14 +790,14 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut SliceStackBuilder) -> Result<(), SliceStackBuilderError>,
     {
-        let id = self.next_slicestack_id;
+        let id = SliceStackId(self.next_resource_id);
         let mut builder = SliceStackBuilder::new(id);
 
         f(&mut builder)?;
         let slice_stack = builder.build()?;
 
         self.resources.slicestack.push(slice_stack);
-        self.next_slicestack_id = SliceStackId(id.0 + 1);
+        self.claim_resource_id(id.0);
 
         Ok(id)
     }
@@ -837,7 +814,7 @@ impl ModelBuilder {
         let object = builder.build()?;
 
         self.resources.slicestack.push(object);
-        self.next_slicestack_id = SliceStackId(id.0 + 1);
+        self.claim_resource_id(id.0);
 
         Ok(SliceStackId(id.0))
     }
@@ -847,11 +824,11 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut ColorGroupBuilder),
     {
-        let id = self.next_colorgroup_id;
+        let id = self.next_resource_id;
         let mut builder = ColorGroupBuilder::new(id);
         f(&mut builder);
         self.resources.colorgroup.push(builder.build());
-        self.next_colorgroup_id += 1;
+        self.claim_resource_id(id);
         id
     }
 
@@ -860,12 +837,12 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut Texture2DBuilder) -> Result<(), Texture2DError>,
     {
-        let id = self.next_texture2d_id;
+        let id = self.next_resource_id;
         let mut builder = Texture2DBuilder::new(id);
         f(&mut builder)?;
         let texture = builder.build()?;
         self.resources.texture2d.push(texture);
-        self.next_texture2d_id += 1;
+        self.claim_resource_id(id);
         Ok(id)
     }
 
@@ -874,12 +851,12 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut Texture2DGroupBuilder),
     {
-        let id = self.next_texture2dgroup_id;
+        let id = self.next_resource_id;
         let mut builder = Texture2DGroupBuilder::new(id);
         f(&mut builder);
         let group = builder.build()?;
         self.resources.texture2dgroup.push(group);
-        self.next_texture2dgroup_id += 1;
+        self.claim_resource_id(id);
         Ok(id)
     }
 
@@ -891,12 +868,12 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut CompositeMaterialsBuilder),
     {
-        let id = self.next_composite_materials_id;
+        let id = self.next_resource_id;
         let mut builder = CompositeMaterialsBuilder::new(id);
         f(&mut builder);
         let materials = builder.build()?;
         self.resources.compositematerials.push(materials);
-        self.next_composite_materials_id += 1;
+        self.claim_resource_id(id);
         Ok(id)
     }
 
@@ -905,12 +882,12 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut MultiPropertiesBuilder),
     {
-        let id = self.next_multi_properties_id;
+        let id = self.next_resource_id;
         let mut builder = MultiPropertiesBuilder::new(id);
         f(&mut builder);
         let props = builder.build()?;
         self.resources.multiproperties.push(props);
-        self.next_multi_properties_id += 1;
+        self.claim_resource_id(id);
         Ok(id)
     }
 
@@ -919,11 +896,11 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut BaseMaterialsBuilder),
     {
-        let id = self.next_basematerials_id;
+        let id = self.next_resource_id;
         let mut builder = BaseMaterialsBuilder::new(id);
         f(&mut builder);
         self.resources.basematerials.push(builder.build());
-        self.next_basematerials_id += 1;
+        self.claim_resource_id(id);
         id
     }
 
@@ -932,12 +909,12 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut Displacement2DBuilder) -> Result<(), Displacement2DError>,
     {
-        let id = self.next_displacement2d_id;
+        let id = self.next_resource_id;
         let mut builder = Displacement2DBuilder::new(id);
         f(&mut builder)?;
         let displacement = builder.build()?;
         self.resources.displacement2d.push(displacement);
-        self.next_displacement2d_id += 1;
+        self.claim_resource_id(id);
         Ok(id)
     }
 
@@ -946,11 +923,11 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut NormVectorGroupBuilder),
     {
-        let id = self.next_normvectorgroup_id;
+        let id = self.next_resource_id;
         let mut builder = NormVectorGroupBuilder::new(id);
         f(&mut builder);
         self.resources.normvectorgroup.push(builder.build());
-        self.next_normvectorgroup_id += 1;
+        self.claim_resource_id(id);
         id
     }
 
@@ -959,12 +936,12 @@ impl ModelBuilder {
     where
         F: FnOnce(&mut Disp2DGroupBuilder),
     {
-        let id = self.next_disp2dgroup_id;
+        let id = self.next_resource_id;
         let mut builder = Disp2DGroupBuilder::new(id);
         f(&mut builder);
         let group = builder.build()?;
         self.resources.disp2dgroup.push(group);
-        self.next_disp2dgroup_id += 1;
+        self.claim_resource_id(id);
         Ok(id)
     }
 
@@ -5355,6 +5332,50 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn resource_ids_are_unique_across_resource_types() {
+        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+        // The Toolpath extension requires the Production extension.
+        builder.make_production_extension_required().unwrap();
+        let object = builder
+            .add_mesh_object(|obj| {
+                obj.uuid("11111111-1111-1111-1111-111111111111")
+                    .add_vertex(&[0.0, 0.0, 0.0]);
+                Ok(())
+            })
+            .unwrap();
+        let base = builder.add_base_materials(|materials| {
+            materials.add_base("red", "#FF0000");
+        });
+        let colors = builder.add_color_group(|_| {});
+        let stack = builder.add_slice_stack(|_| Ok(())).unwrap();
+        let toolpath = builder
+            .add_toolpath_resource(|tp| {
+                tp.uuid("22222222-2222-2222-2222-222222222222")
+                    .unit_factor(0.001);
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!([object.0, base, colors, stack.0, toolpath], [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn ids_set_on_a_builder_move_the_shared_counter_past_them() {
+        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+        let stack = builder
+            .add_slice_stack_from_builder(SliceStackBuilder::new(SliceStackId(10)))
+            .unwrap();
+        let colors = builder.add_color_group(|_| {});
+        // A lower id set on a builder does not move the counter back.
+        builder
+            .add_slice_stack_from_builder(SliceStackBuilder::new(SliceStackId(3)))
+            .unwrap();
+        let base = builder.add_base_materials(|_| {});
+
+        assert_eq!([stack.0, colors, base], [10, 11, 12]);
+    }
 
     #[test]
     fn test_model_builder_basic() {
