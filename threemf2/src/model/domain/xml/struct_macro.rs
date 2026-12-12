@@ -256,6 +256,15 @@ macro_rules! xml_struct {
                 collector.slot($crate::model::domain::xml::rt::xml_struct!(@slot self $anyty));
                 $($(self.$efield.collect_namespaces(collector);)*)?
                 $($(collector.table(&self.$itable);)*)?
+                // The entries' own child elements, such as the `<sub>` points of a toolpath hatch.
+                $($(
+                    #[cfg(any(feature = "read", feature = "write"))]
+                    for item in &self.$ifield {
+                        <$ity as $crate::model::domain::xml::rt::XmlItem>::collect_child_namespaces(
+                            item, collector,
+                        );
+                    }
+                )*)?
             }
         }
     };

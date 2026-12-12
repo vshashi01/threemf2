@@ -64,6 +64,16 @@ pub(crate) trait XmlItem: Sized {
     ) -> Result<(), Error> {
         Ok(())
     }
+
+    /// Records the foreign content of the entry's own child elements (see
+    /// [`has_children`](Self::has_children)) in the namespace walk. The entry's own foreign
+    /// content is in its list's table, which the walk records separately.
+    #[cfg(feature = "any")]
+    fn collect_child_namespaces<'a>(
+        &'a self,
+        _collector: &mut crate::model::domain::any::namespaces::NamespaceCollector<'a>,
+    ) {
+    }
 }
 
 /// Implements `FromXml` and [`XmlItem`] for a list entry whose fields are all attributes. Its
@@ -215,9 +225,9 @@ pub(crate) use xml_item;
 ///   invalid.
 /// - `bytes`: a type built with `From<&[u8]>` from the raw value, `none()` if missing.
 /// - `checked`: a plain integer, `0` if missing; an invalid value fails the entry.
-/// - `checked_number`: a [`Double`](crate::model::Double), `0` if missing; an invalid value fails
-///   the entry.
 /// - `opt` / `opt_number`: an `Option` of an integer / of a `Double`, `None` if missing; an
+///   invalid value fails the entry.
+/// - `required` / `required_number`: an integer / a `Double` that must be present; a missing or
 ///   invalid value fails the entry.
 ///
 /// `elements` (optional) lists child element fields of the entry as `field: Vec<Type>`, read with
@@ -263,12 +273,6 @@ macro_rules! fast_item {
         })?
     };
 
-    (@init checked_number $ty:ty) => { 0.0_f64 };
-    (@assign checked_number $ty:ty, $var:ident, $value:expr) => {
-        $var = ::lexical_core::parse($value).map_err(|_| {
-            ::instant_xml::Error::MissingValue(concat!("Invalid values as ", stringify!($var)))
-        })?
-    };
     (@init opt $ty:ty) => { ::std::option::Option::None };
     (@assign opt $ty:ty, $var:ident, $value:expr) => {
         $var = Some(::lexical_core::parse($value).map_err(|_| {
@@ -282,8 +286,28 @@ macro_rules! fast_item {
         })?))
     };
 
+    (@init required $ty:ty) => { ::std::option::Option::None::<$ty> };
+    (@assign required $ty:ty, $var:ident, $value:expr) => {
+        $var = Some(::lexical_core::parse($value).map_err(|_| {
+            ::instant_xml::Error::MissingValue(concat!("Invalid values as ", stringify!($var)))
+        })?)
+    };
+    (@init required_number $ty:ty) => { ::std::option::Option::None::<f64> };
+    (@assign required_number $ty:ty, $var:ident, $value:expr) => {
+        $var = Some(::lexical_core::parse($value).map_err(|_| {
+            ::instant_xml::Error::MissingValue(concat!("Invalid values as ", stringify!($var)))
+        })?)
+    };
+
     (@done number $var:ident) => { $crate::model::Double::new($var) };
-    (@done checked_number $var:ident) => { $crate::model::Double::new($var) };
+    (@done required $var:ident) => {
+        $var.ok_or(::instant_xml::Error::MissingValue(stringify!($var)))?
+    };
+    (@done required_number $var:ident) => {
+        $crate::model::Double::new(
+            $var.ok_or(::instant_xml::Error::MissingValue(stringify!($var)))?,
+        )
+    };
     (@done $kind:ident $var:ident) => { $var };
 
     (
@@ -431,6 +455,16 @@ macro_rules! fast_item {
                 ) -> ::std::result::Result<(), ::instant_xml::Error> {
                     $(::instant_xml::ToXml::serialize(&self.$efield, None, serializer)?;)*
                     Ok(())
+                }
+
+                #[cfg(feature = "any")]
+                fn collect_child_namespaces<'c>(
+                    &'c self,
+                    collector: &mut $crate::model::domain::xml::rt::NamespaceCollector<'c>,
+                ) {
+                    use $crate::model::domain::xml::rt::ForeignContent;
+
+                    $(self.$efield.collect_namespaces(collector);)*
                 }
             )?
         }

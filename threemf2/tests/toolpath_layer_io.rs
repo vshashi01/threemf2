@@ -205,6 +205,11 @@ mod toolpath_layer {
             r#"<layer xmlns="{TOOLPATH_NS}"><segments><segment type="hatch" profileid="1" partid="1"><hatch x1="1.5" y1="0" x2="0" y2="0"/></segment></segments></layer>"#
         );
         assert!(Layer::from_xml(&xml).is_err());
+        // A missing coordinate fails as well.
+        let xml = format!(
+            r#"<layer xmlns="{TOOLPATH_NS}"><segments><segment type="hatch" profileid="1" partid="1"><hatch x1="0" y1="0" x2="10"/></segment></segments></layer>"#
+        );
+        assert!(Layer::from_xml(&xml).is_err());
     }
 
     #[test]

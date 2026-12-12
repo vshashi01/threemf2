@@ -458,9 +458,9 @@ geometry_entry! {
     /// the line that ends at the point.
     Point, "point", {
         /// X coordinate, in device units.
-        x: i32 = checked,
+        x: i32 = required,
         /// Y coordinate, in device units.
-        y: i32 = checked,
+        y: i32 = required,
     }
 }
 
@@ -468,11 +468,11 @@ geometry_entry! {
     /// A point of a 3-axis polyline segment (`<point3d>`).
     Point3d, "point3d", {
         /// X coordinate, in device units.
-        x: i32 = checked,
+        x: i32 = required,
         /// Y coordinate, in device units.
-        y: i32 = checked,
+        y: i32 = required,
         /// Z coordinate, in device units.
-        z: i32 = checked,
+        z: i32 = required,
     }
 }
 
@@ -481,19 +481,19 @@ geometry_entry! {
     /// the tool as a unit quaternion (`i`, `j`, `k`, `w`).
     Point6d, "point6d", {
         /// X coordinate, in device units.
-        x: i32 = checked,
+        x: i32 = required,
         /// Y coordinate, in device units.
-        y: i32 = checked,
+        y: i32 = required,
         /// Z coordinate, in device units.
-        z: i32 = checked,
+        z: i32 = required,
         /// Quaternion `i` value.
-        i: Double = checked_number,
+        i: Double = required_number,
         /// Quaternion `j` value.
-        j: Double = checked_number,
+        j: Double = required_number,
         /// Quaternion `k` value.
-        k: Double = checked_number,
+        k: Double = required_number,
         /// Quaternion `w` value.
-        w: Double = checked_number,
+        w: Double = required_number,
     }
 }
 
@@ -501,13 +501,13 @@ geometry_entry! {
     /// A line of a hatch segment (`<hatch>`), from (`x1`, `y1`) to (`x2`, `y2`).
     Hatch, "hatch", {
         /// X coordinate of the start point, in device units.
-        x1: i32 = checked,
+        x1: i32 = required,
         /// Y coordinate of the start point, in device units.
-        y1: i32 = checked,
+        y1: i32 = required,
         /// X coordinate of the end point, in device units.
-        x2: i32 = checked,
+        x2: i32 = required,
         /// Y coordinate of the end point, in device units.
-        y2: i32 = checked,
+        y2: i32 = required,
     }
 }
 
@@ -545,5 +545,26 @@ xml_struct! {
             h: Option<Double>,
         },
         any: AnyAttributeExtensions,
+    }
+}
+
+#[cfg(all(test, feature = "any", feature = "read"))]
+mod tests {
+    use crate::model::domain::any::namespaces::{ForeignContent, NamespaceCollector};
+    use crate::threemf_namespaces::{PROD_NS, TOOLPATH_NS, ThreemfNamespace};
+
+    use super::Layer;
+
+    #[test]
+    fn namespace_walk_reaches_the_sub_points() {
+        let xml = format!(
+            r#"<layer xmlns="{TOOLPATH_NS}" xmlns:p="{PROD_NS}"><segments><segment type="hatch" profileid="1" partid="1"><hatch x1="0" y1="0" x2="10" y2="0"><sub t="0.5" e="1" p:UUID="u"/></hatch></segment></segments></layer>"#
+        );
+        let (layer, skipped) = Layer::from_xml(&xml).unwrap();
+        assert!(skipped.is_empty());
+
+        let mut collector = NamespaceCollector::default();
+        layer.collect_namespaces(&mut collector);
+        assert_eq!(collector.into_namespaces(), vec![ThreemfNamespace::Prod]);
     }
 }
