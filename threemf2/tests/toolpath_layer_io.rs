@@ -285,11 +285,9 @@ mod toolpath_layer {
         use std::io::Cursor;
 
         use std::io::Read;
-        use threemf2::model::builder::ModelBuilder;
-        use threemf2::model::domain::model::{Model, Unit};
-        use threemf2::model::domain::toolpath::{ToolpathLayer, ToolpathLayers, ToolpathResource};
+        use threemf2::model::PathResource;
+        use threemf2::model::domain::model::Model;
         use threemf2::model::domain::toolpath_layer::Layer;
-        use threemf2::model::{PathResource, UuidResource};
         use threemf2::package::builder::PackageBuildError;
         use threemf2::package::domain::relationship::RelationshipType;
         use threemf2::package::query::get_toolpath_layer;
@@ -299,38 +297,23 @@ mod toolpath_layer {
         use threemf2::threemf_namespaces::TOOLPATH_LAYER_RELATIONSHIP_TYPE;
 
         use super::expected_layer;
-        use crate::common::triangle_object;
+        use crate::common::production_builder;
 
         const LAYERS: [&str; 2] = ["/Toolpath/Layers/layer1.xml", "/Toolpath/Layers/layer2.xml"];
 
         /// A root model whose toolpath resource lists both layer parts.
         fn model() -> Model {
-            let mut builder = ModelBuilder::new(Unit::Millimeter, true);
-            let object = triangle_object(&mut builder, |_| Ok(()));
-            builder.add_build(None).unwrap();
-            builder.add_build_item(object).unwrap();
-            let toolpathlayer = (1..)
-                .zip(LAYERS)
-                .map(|(ztop, path)| ToolpathLayer {
-                    ztop: Some(ztop * 30),
-                    path: PathResource::new(path, true).unwrap(),
-                    any_extensions: Default::default(),
+            let mut builder = production_builder();
+            let id = builder
+                .add_toolpath_resource(|tp| {
+                    tp.uuid("22222222-2222-2222-2222-222222222222")
+                        .unit_factor(0.001);
+                    for (ztop, path) in (1..).zip(LAYERS) {
+                        tp.add_layer(path, Some(ztop * 30))?;
+                    }
+                    Ok(())
                 })
-                .collect();
-            let id = builder.add_toolpath_resource(ToolpathResource {
-                id: 10,
-                uuid: UuidResource::from("22222222-2222-2222-2222-222222222222"),
-                unitfactor: 0.001.into(),
-                toolpathtype: None,
-                lasersources: None,
-                toolpathprofiles: None,
-                toolpathlayers: Some(ToolpathLayers {
-                    zbottom: None,
-                    toolpathlayer,
-                }),
-                toolpathdata: None,
-                any_extensions: Default::default(),
-            });
+                .unwrap();
             builder.build_toolpath_id(id).unwrap();
             builder.build().unwrap()
         }

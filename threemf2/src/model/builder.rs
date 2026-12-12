@@ -65,7 +65,11 @@ use crate::{
         object::{self},
         resources::{Base, BaseMaterials, Resources},
         slice::{self},
-        toolpath::ToolpathResource,
+        toolpath::{
+            LaserSource, LaserSources, ModifierFactor, ModifierType, SyncGroup, ToolpathData,
+            ToolpathLayer, ToolpathLayers, ToolpathProfile, ToolpathProfileModifier,
+            ToolpathProfiles, ToolpathResource, ToolpathType,
+        },
         transform::Transform,
         triangle_set,
     },
@@ -230,6 +234,9 @@ pub struct ModelBuilder {
     next_normvectorgroup_id: ResourceId,
     next_disp2dgroup_id: ResourceId,
 
+    // tracks next toolpath resource id
+    next_toolpath_id: ResourceId,
+
     // tracks if the model requires production ext
     // ensures UUID is set at the minimum
     is_production_ext_required: bool,
@@ -274,6 +281,7 @@ impl ModelBuilder {
             next_displacement2d_id: 1,
             next_normvectorgroup_id: 1,
             next_disp2dgroup_id: 1,
+            next_toolpath_id: 1,
             is_production_ext_required: false,
             any_extensions: AnyExtensions::default(),
         }
@@ -449,16 +457,31 @@ impl ModelBuilder {
         Ok(self)
     }
 
-    /// Add a toolpath resource (Toolpath extension) and return its id.
+    /// Add a toolpath resource (Toolpath extension) using a builder closure and return its id.
     ///
-    /// The resource is built by the caller, including its id, which must be unique among the
-    /// resources of the model. The Toolpath extension is added to the required extensions. The
-    /// extension also requires the Production extension to be required, which is left to the
-    /// caller ([`make_production_extension_required()`](ModelBuilder::make_production_extension_required)).
-    pub fn add_toolpath_resource(&mut self, resource: ToolpathResource) -> ResourceId {
-        let id = resource.id;
-        self.resources.toolpathresource.push(resource);
-        id
+    /// The Toolpath extension is added to the required extensions. It also requires the Production
+    /// extension, so call
+    /// [`make_production_extension_required()`](ModelBuilder::make_production_extension_required)
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolpathResourceError::ProductionNotRequired`] if the Production extension is not
+    /// required yet, and otherwise the [`ToolpathResourceError`] of the closure or of the checks
+    /// of [`ToolpathResourceBuilder`] when the resource is built.
+    pub fn add_toolpath_resource<F>(&mut self, f: F) -> Result<ResourceId, ToolpathResourceError>
+    where
+        F: FnOnce(&mut ToolpathResourceBuilder) -> Result<(), ToolpathResourceError>,
+    {
+        if !self.is_production_ext_required {
+            return Err(ToolpathResourceError::ProductionNotRequired);
+        }
+        let id = self.next_toolpath_id;
+        let mut builder = ToolpathResourceBuilder::new(id);
+        f(&mut builder)?;
+        self.resources.toolpathresource.push(builder.build()?);
+        self.next_toolpath_id += 1;
+        Ok(id)
     }
 
     /// Add a mesh object to the model using a builder closure.
@@ -4889,6 +4912,442 @@ impl PolygonBuilder {
     }
 
     foreign_content_accessor!(entries segment_any_extensions_mut => segment_any_extensions: ItemAttributeExtensions, "s:segment");
+}
+
+/// Errors that can occur when building a toolpath resource.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum ToolpathResourceError {
+    /// The Production extension is not required: the Toolpath extension requires it, so
+    /// [`ModelBuilder::make_production_extension_required`] must be called before a toolpath
+    /// resource is added.
+    #[error("The Toolpath extension requires the Production extension to be required first")]
+    ProductionNotRequired,
+
+    /// The UUID of the toolpath resource is not set.
+    #[error("Toolpath resource UUID is not set")]
+    UuidNotSet,
+
+    /// The unit factor is not set, or not a positive number.
+    #[error("Toolpath resource unit factor must be set to a positive number")]
+    InvalidUnitFactor,
+
+    /// Two laser sources have the same index.
+    #[error("Duplicate laser source index: {0}")]
+    DuplicateLaserIndex(u32),
+
+    /// A laser index (the default laser, a sync group or a profile) names no declared laser
+    /// source.
+    #[error("Laser index {0} names no declared laser source")]
+    UnknownLaserIndex(u32),
+
+    /// Two sync groups have the same id.
+    #[error("Duplicate sync group id: {0}")]
+    DuplicateSyncGroup(u32),
+
+    /// Two profiles have the same UUID.
+    #[error("Duplicate toolpath profile UUID: {0}")]
+    DuplicateProfileUuid(String),
+
+    /// A path passed to a builder method is not a valid package path.
+    #[error("Invalid path: {0}")]
+    InvalidPath(#[from] PathResourceError),
+}
+
+/// Builder for a toolpath resource (`<tp:toolpathresource>`, Toolpath extension), created by
+/// [`ModelBuilder::add_toolpath_resource`].
+///
+/// A UUID and a positive unit factor are required. When the resource is built, the laser
+/// sources must have unique indices, and the default laser, the sync groups and the profiles
+/// may only name declared lasers (when laser sources are declared).
+pub struct ToolpathResourceBuilder {
+    id: ResourceId,
+    uuid: Option<UuidResource>,
+    unitfactor: Option<f64>,
+    toolpathtype: Option<ToolpathType>,
+    lasersources: Option<LaserSources>,
+    profiles: Vec<ToolpathProfile>,
+    zbottom: Option<u32>,
+    layers: Vec<ToolpathLayer>,
+    data: Option<ToolpathData>,
+    any_extensions: AnyAttributeExtensions,
+}
+
+impl ToolpathResourceBuilder {
+    fn new(id: ResourceId) -> Self {
+        Self {
+            id,
+            uuid: None,
+            unitfactor: None,
+            toolpathtype: None,
+            lasersources: None,
+            profiles: Vec::new(),
+            zbottom: None,
+            layers: Vec::new(),
+            data: None,
+            any_extensions: Default::default(),
+        }
+    }
+
+    /// The id the resource gets in the model.
+    pub fn id(&self) -> ResourceId {
+        self.id
+    }
+
+    /// Sets the globally unique identifier of the resource (required).
+    pub fn uuid(&mut self, uuid: &str) -> &mut Self {
+        self.uuid = Some(UuidResource::from(uuid));
+        self
+    }
+
+    /// Sets the factor that scales the integer toolpath coordinates to document units
+    /// (required, positive).
+    pub fn unit_factor(&mut self, unitfactor: f64) -> &mut Self {
+        self.unitfactor = Some(unitfactor);
+        self
+    }
+
+    /// Sets the kind of toolpath; [`ToolpathType::Planar`] if not set.
+    pub fn toolpath_type(&mut self, toolpathtype: ToolpathType) -> &mut Self {
+        self.toolpathtype = Some(toolpathtype);
+        self
+    }
+
+    fn lasersources(&mut self) -> &mut LaserSources {
+        self.lasersources.get_or_insert_with(|| LaserSources {
+            default_laser: None,
+            lasersource: Vec::new(),
+            syncgroup: Vec::new(),
+        })
+    }
+
+    /// Sets the laser used when neither a segment nor its profile selects one.
+    pub fn default_laser(&mut self, index: u32) -> &mut Self {
+        self.lasersources().default_laser = Some(index);
+        self
+    }
+
+    /// Adds a laser source with its `index` and `name`; `f` sets its optional field.
+    pub fn add_laser_source<F>(&mut self, index: u32, name: &str, f: F) -> &mut Self
+    where
+        F: FnOnce(&mut LaserSourceBuilder),
+    {
+        let mut builder = LaserSourceBuilder(LaserSource {
+            index,
+            name: StrResource::new(name),
+            minx: None,
+            maxx: None,
+            miny: None,
+            maxy: None,
+            centerx: None,
+            centery: None,
+            cornerradius: None,
+        });
+        f(&mut builder);
+        self.lasersources().lasersource.push(builder.0);
+        self
+    }
+
+    /// Adds a sync group `id` of the lasers with the given indices.
+    pub fn add_sync_group(&mut self, id: u32, lasers: &[u32]) -> &mut Self {
+        self.lasersources().syncgroup.push(SyncGroup {
+            id,
+            lasers: ResourceIndexCollection::from(lasers.to_vec()),
+        });
+        self
+    }
+
+    /// Adds a process profile with its `uuid` and `name`; `f` sets its process parameters and
+    /// modifiers.
+    pub fn add_profile<F>(&mut self, uuid: &str, name: &str, f: F) -> &mut Self
+    where
+        F: FnOnce(&mut ToolpathProfileBuilder),
+    {
+        let mut builder = ToolpathProfileBuilder(ToolpathProfile {
+            uuid: UuidResource::from(uuid),
+            name: StrResource::new(name),
+            laserpower: None,
+            laserspeed: None,
+            jumpspeed: None,
+            laserfocus: None,
+            spotradius: None,
+            laserindex: None,
+            depositionspeed: None,
+            beadwidth: None,
+            beadheight: None,
+            prewaittime: None,
+            postwaittime: None,
+            modifier: Vec::new(),
+            any_extensions: Default::default(),
+        });
+        f(&mut builder);
+        self.profiles.push(builder.0);
+        self
+    }
+
+    /// Sets the bottom z of the first layer, in device units.
+    pub fn z_bottom(&mut self, zbottom: u32) -> &mut Self {
+        self.zbottom = Some(zbottom);
+        self
+    }
+
+    /// Adds a reference to the layer part at `path`, whose top is at `ztop` (device units).
+    /// Layers are executed in the order they are added. Add the layer part itself with
+    /// `ThreemfPackageBuilder::add_toolpath_layer`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolpathResourceError::InvalidPath`] if `path` is not a valid package path.
+    pub fn add_layer(
+        &mut self,
+        path: &str,
+        ztop: Option<u32>,
+    ) -> Result<&mut Self, ToolpathResourceError> {
+        self.layers.push(ToolpathLayer {
+            ztop,
+            path: PathResource::try_from(path)?,
+            any_extensions: Default::default(),
+        });
+        Ok(self)
+    }
+
+    foreign_content_accessor!(content any_extensions_mut => any_extensions: AnyAttributeExtensions, "tp:toolpathresource");
+
+    foreign_content_accessor!(entry profile_any_extensions_mut => profiles[]: AnyAttributeExtensions, "tp:toolpathprofile");
+
+    foreign_content_accessor!(entry layer_any_extensions_mut => layers[]: AnyAttributeExtensions, "tp:toolpathlayer");
+
+    /// Direct access to the foreign content of `<tp:toolpathdata>`, the vendor data of the
+    /// resource, which is written once it has content.
+    ///
+    /// Content added here is checked when the model is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn data_any_extensions_mut(&mut self) -> &mut AnyExtensions {
+        &mut self
+            .data
+            .get_or_insert_with(|| ToolpathData {
+                any_extensions: Default::default(),
+            })
+            .any_extensions
+    }
+
+    fn build(self) -> Result<ToolpathResource, ToolpathResourceError> {
+        let uuid = self.uuid.ok_or(ToolpathResourceError::UuidNotSet)?;
+        let unitfactor = self
+            .unitfactor
+            .filter(|factor| factor.is_finite() && *factor > 0.0)
+            .ok_or(ToolpathResourceError::InvalidUnitFactor)?;
+
+        if let Some(lasers) = &self.lasersources {
+            let mut indices: Vec<u32> = Vec::with_capacity(lasers.lasersource.len());
+            for laser in &lasers.lasersource {
+                if indices.contains(&laser.index) {
+                    return Err(ToolpathResourceError::DuplicateLaserIndex(laser.index));
+                }
+                indices.push(laser.index);
+            }
+            let named = lasers
+                .default_laser
+                .into_iter()
+                .chain(
+                    lasers
+                        .syncgroup
+                        .iter()
+                        .flat_map(|group| group.lasers.iter().copied()),
+                )
+                .chain(
+                    self.profiles
+                        .iter()
+                        .filter_map(|profile| profile.laserindex),
+                );
+            for index in named {
+                if !indices.contains(&index) {
+                    return Err(ToolpathResourceError::UnknownLaserIndex(index));
+                }
+            }
+            let mut groups: Vec<u32> = Vec::with_capacity(lasers.syncgroup.len());
+            for group in &lasers.syncgroup {
+                if groups.contains(&group.id) {
+                    return Err(ToolpathResourceError::DuplicateSyncGroup(group.id));
+                }
+                groups.push(group.id);
+            }
+        }
+
+        let mut uuids: Vec<&UuidResource> = Vec::with_capacity(self.profiles.len());
+        for profile in &self.profiles {
+            if uuids.contains(&&profile.uuid) {
+                return Err(ToolpathResourceError::DuplicateProfileUuid(
+                    profile.uuid.to_string().unwrap_or_default(),
+                ));
+            }
+            uuids.push(&profile.uuid);
+        }
+
+        Ok(ToolpathResource {
+            id: self.id,
+            uuid,
+            unitfactor: unitfactor.into(),
+            toolpathtype: self.toolpathtype,
+            lasersources: self.lasersources,
+            toolpathprofiles: (!self.profiles.is_empty()).then_some(ToolpathProfiles {
+                toolpathprofile: self.profiles,
+            }),
+            toolpathlayers: (!self.layers.is_empty() || self.zbottom.is_some()).then_some(
+                ToolpathLayers {
+                    zbottom: self.zbottom,
+                    toolpathlayer: self.layers,
+                },
+            ),
+            toolpathdata: self.data,
+            any_extensions: self.any_extensions,
+        })
+    }
+}
+
+/// Builder for the optional fields of a laser source (`<tp:lasersource>`), used by
+/// [`ToolpathResourceBuilder::add_laser_source`]. Values are in device units.
+pub struct LaserSourceBuilder(LaserSource);
+
+impl LaserSourceBuilder {
+    /// Sets the field of the laser, from (`minx`, `miny`) to (`maxx`, `maxy`).
+    pub fn bounds(&mut self, minx: i32, miny: i32, maxx: i32, maxy: i32) -> &mut Self {
+        self.0.minx = Some(minx);
+        self.0.miny = Some(miny);
+        self.0.maxx = Some(maxx);
+        self.0.maxy = Some(maxy);
+        self
+    }
+
+    /// Sets the center of the laser field.
+    pub fn center(&mut self, x: i32, y: i32) -> &mut Self {
+        self.0.centerx = Some(x);
+        self.0.centery = Some(y);
+        self
+    }
+
+    /// Sets the corner radius of the laser field.
+    pub fn corner_radius(&mut self, radius: u32) -> &mut Self {
+        self.0.cornerradius = Some(radius);
+        self
+    }
+}
+
+/// Builder for the process parameters and modifiers of a toolpath profile
+/// (`<tp:toolpathprofile>`), used by [`ToolpathResourceBuilder::add_profile`]. Speeds are in
+/// mm/s, lengths in mm, power in W and wait times in microseconds.
+pub struct ToolpathProfileBuilder(ToolpathProfile);
+
+impl ToolpathProfileBuilder {
+    /// Sets the laser power, in W.
+    pub fn laser_power(&mut self, value: f64) -> &mut Self {
+        self.0.laserpower = Some(value.into());
+        self
+    }
+
+    /// Sets the marking speed, in mm/s.
+    pub fn laser_speed(&mut self, value: f64) -> &mut Self {
+        self.0.laserspeed = Some(value.into());
+        self
+    }
+
+    /// Sets the jump speed, in mm/s.
+    pub fn jump_speed(&mut self, value: f64) -> &mut Self {
+        self.0.jumpspeed = Some(value.into());
+        self
+    }
+
+    /// Sets the focus offset, in mm.
+    pub fn laser_focus(&mut self, value: f64) -> &mut Self {
+        self.0.laserfocus = Some(value.into());
+        self
+    }
+
+    /// Sets the spot radius, in mm.
+    pub fn spot_radius(&mut self, value: f64) -> &mut Self {
+        self.0.spotradius = Some(value.into());
+        self
+    }
+
+    /// Sets the laser that marks with this profile.
+    pub fn laser_index(&mut self, index: u32) -> &mut Self {
+        self.0.laserindex = Some(index);
+        self
+    }
+
+    /// Sets the deposition speed, in mm/s.
+    pub fn deposition_speed(&mut self, value: f64) -> &mut Self {
+        self.0.depositionspeed = Some(value.into());
+        self
+    }
+
+    /// Sets the bead width, in mm.
+    pub fn bead_width(&mut self, value: f64) -> &mut Self {
+        self.0.beadwidth = Some(value.into());
+        self
+    }
+
+    /// Sets the bead height, in mm.
+    pub fn bead_height(&mut self, value: f64) -> &mut Self {
+        self.0.beadheight = Some(value.into());
+        self
+    }
+
+    /// Sets the wait time before marking, in microseconds.
+    pub fn pre_wait_time(&mut self, value: f64) -> &mut Self {
+        self.0.prewaittime = Some(value.into());
+        self
+    }
+
+    /// Sets the wait time after marking, in microseconds.
+    pub fn post_wait_time(&mut self, value: f64) -> &mut Self {
+        self.0.postwaittime = Some(value.into());
+        self
+    }
+
+    /// Adds a modifier that scales the profile `attribute` between `minvalue` and `maxvalue`
+    /// by the per-point `factor`.
+    pub fn add_modifier(
+        &mut self,
+        attribute: &str,
+        modifiertype: ModifierType,
+        minvalue: f64,
+        maxvalue: f64,
+        factor: ModifierFactor,
+    ) -> &mut Self {
+        self.0.modifier.push(ToolpathProfileModifier {
+            attribute: StrResource::new(attribute),
+            modifiertype,
+            minvalue: minvalue.into(),
+            maxvalue: maxvalue.into(),
+            factor,
+            any_extensions: Default::default(),
+        });
+        self
+    }
+
+    /// Direct access to the foreign attributes of `<tp:toolpathprofile>`, such as
+    /// machine-specific process parameters.
+    ///
+    /// Content added here is checked when the model is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn any_extensions_mut(&mut self) -> &mut AnyAttributeExtensions {
+        &mut self.0.any_extensions
+    }
+
+    /// Foreign attributes of the `<tp:modifier>` at `index`, in the order the modifiers were
+    /// added, or `None` if there is no such modifier.
+    ///
+    /// Content added here is checked when the model is written. Requires the `any` feature.
+    #[cfg(feature = "any")]
+    pub fn modifier_any_extensions_mut(
+        &mut self,
+        index: usize,
+    ) -> Option<&mut AnyAttributeExtensions> {
+        self.0
+            .modifier
+            .get_mut(index)
+            .map(|modifier| &mut modifier.any_extensions)
+    }
 }
 
 #[cfg(test)]

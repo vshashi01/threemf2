@@ -211,27 +211,82 @@ mod toolpath {
         assert!(!xml.contains("xmlns:tp="), "{xml}");
     }
 
+    /// Adds the resource of [`model_xml`] through the builder.
+    fn add_resource(
+        builder: &mut threemf2::model::builder::ModelBuilder,
+    ) -> Result<u32, threemf2::model::builder::ToolpathResourceError> {
+        builder.add_toolpath_resource(|tp| {
+            tp.uuid("22222222-2222-2222-2222-222222222222")
+                .unit_factor(0.001)
+                .toolpath_type(ToolpathType::ThreeAxis)
+                .default_laser(1)
+                .add_laser_source(0, "left", |laser| {
+                    laser.bounds(-100, -50, 100, 50).corner_radius(5);
+                })
+                .add_laser_source(1, "right", |laser| {
+                    laser.center(200, 0);
+                })
+                .add_sync_group(1, &[0, 1])
+                .add_profile("33333333-3333-3333-3333-333333333333", "contour", |p| {
+                    p.laser_power(200.0)
+                        .laser_speed(800.0)
+                        .jump_speed(2000.0)
+                        .laser_focus(-0.5)
+                        .spot_radius(0.05)
+                        .laser_index(0)
+                        .pre_wait_time(10.0)
+                        .post_wait_time(20.0)
+                        .add_modifier(
+                            "laserpower",
+                            ModifierType::Linear,
+                            0.0,
+                            300.0,
+                            ModifierFactor::E,
+                        )
+                        .add_modifier(
+                            "laserspeed",
+                            ModifierType::Nonlinear,
+                            100.0,
+                            900.0,
+                            ModifierFactor::H,
+                        );
+                })
+                .add_profile("44444444-4444-4444-4444-444444444444", "bead", |p| {
+                    p.deposition_speed(25.0).bead_width(0.4).bead_height(0.2);
+                })
+                .z_bottom(0)
+                .add_layer("/Toolpath/Layers/layer00001.xml", Some(30))?
+                .add_layer("/Toolpath/Layers/layer00002.xml", Some(60))?;
+            Ok(())
+        })
+    }
+
     #[cfg(all(feature = "package-read", feature = "package-write"))]
     #[test]
     fn builder_adds_a_toolpath_resource_and_selects_it() {
         use threemf2::model::builder::{ModelBuilder, ModelError};
         use threemf2::model::domain::model::Unit;
-
         use threemf2::model::domain::toolpath_layer::Layer;
         use threemf2::package::{ThreemfPackage, ThreemfPackageBuilder};
 
-        use super::common::triangle_object;
+        use threemf2::model::builder::ToolpathResourceError;
 
-        let mut builder = ModelBuilder::new(Unit::Millimeter, true);
+        use super::common::production_builder;
+
+        let mut bare = ModelBuilder::new(Unit::Millimeter, true);
         assert!(matches!(
-            builder.build_toolpath_id(10),
+            bare.build_toolpath_id(10),
             Err(ModelError::BuildItemNotSet)
         ));
+        // The Toolpath extension requires the Production extension.
+        assert_eq!(
+            add_resource(&mut bare).err(),
+            Some(ToolpathResourceError::ProductionNotRequired)
+        );
 
-        let object = triangle_object(&mut builder, |_| Ok(()));
-        builder.add_build(None).unwrap();
-        builder.add_build_item(object).unwrap();
-        let id = builder.add_toolpath_resource(expected_resource());
+        let mut builder = production_builder();
+        let id = add_resource(&mut builder).unwrap();
+        assert_eq!(id, 1);
         builder.build_toolpath_id(id).unwrap();
         assert!(matches!(
             builder.build_toolpath_id(0),
@@ -239,12 +294,21 @@ mod toolpath {
         ));
         let model = builder.build().unwrap();
 
+        assert_eq!(
+            model.resources.toolpathresource,
+            vec![ToolpathResource {
+                id: 1,
+                toolpathdata: None,
+                ..expected_resource()
+            }]
+        );
         assert!(
             model
                 .requiredextensions
                 .get()
                 .contains(&ThreemfNamespace::Toolpath)
         );
+
         let mut package = ThreemfPackageBuilder::new();
         package.set_root_model(model.clone());
         for path in [
@@ -258,6 +322,231 @@ mod toolpath {
         bytes.set_position(0);
         let package = ThreemfPackage::from_reader(bytes, true).unwrap();
         assert_eq!(package.root, model);
+    }
+
+    #[test]
+    fn builder_checks_the_toolpath_resource() {
+        use threemf2::model::builder::ToolpathResourceError;
+
+        use super::common::production_builder;
+
+        let check = |f: fn(&mut threemf2::model::builder::ToolpathResourceBuilder)| {
+            let mut builder = production_builder();
+            builder
+                .add_toolpath_resource(|tp| {
+                    tp.uuid("22222222-2222-2222-2222-222222222222")
+                        .unit_factor(0.001);
+                    f(tp);
+                    Ok(())
+                })
+                .err()
+        };
+
+        assert_eq!(check(|_| {}), None);
+        let mut builder = production_builder();
+        assert_eq!(
+            builder.add_toolpath_resource(|_| Ok(())).err(),
+            Some(ToolpathResourceError::UuidNotSet)
+        );
+        assert_eq!(
+            check(|tp| {
+                tp.unit_factor(0.0);
+            }),
+            Some(ToolpathResourceError::InvalidUnitFactor)
+        );
+        assert_eq!(
+            check(|tp| {
+                tp.add_laser_source(0, "a", |_| {})
+                    .add_laser_source(0, "b", |_| {});
+            }),
+            Some(ToolpathResourceError::DuplicateLaserIndex(0))
+        );
+        assert_eq!(
+            check(|tp| {
+                tp.add_laser_source(0, "a", |_| {}).default_laser(3);
+            }),
+            Some(ToolpathResourceError::UnknownLaserIndex(3))
+        );
+        assert_eq!(
+            check(|tp| {
+                tp.add_laser_source(0, "a", |_| {})
+                    .add_sync_group(1, &[0, 2]);
+            }),
+            Some(ToolpathResourceError::UnknownLaserIndex(2))
+        );
+        assert_eq!(
+            check(|tp| {
+                tp.add_laser_source(0, "a", |_| {}).add_profile(
+                    "33333333-3333-3333-3333-333333333333",
+                    "p",
+                    |p| {
+                        p.laser_index(1);
+                    },
+                );
+            }),
+            Some(ToolpathResourceError::UnknownLaserIndex(1))
+        );
+        assert_eq!(
+            check(|tp| {
+                tp.add_laser_source(0, "a", |_| {})
+                    .add_sync_group(1, &[0])
+                    .add_sync_group(1, &[0]);
+            }),
+            Some(ToolpathResourceError::DuplicateSyncGroup(1))
+        );
+        assert_eq!(
+            check(|tp| {
+                tp.add_profile("33333333-3333-3333-3333-333333333333", "a", |_| {})
+                    .add_profile("33333333-3333-3333-3333-333333333333", "b", |_| {});
+            }),
+            Some(ToolpathResourceError::DuplicateProfileUuid(
+                "33333333-3333-3333-3333-333333333333".to_owned()
+            ))
+        );
+        let mut builder = production_builder();
+        assert!(matches!(
+            builder.add_toolpath_resource(|tp| {
+                tp.uuid("u").unit_factor(1.0).add_layer("", None)?;
+                Ok(())
+            }),
+            Err(ToolpathResourceError::InvalidPath(_))
+        ));
+    }
+
+    #[test]
+    fn view_reads_the_toolpath_resource() {
+        use threemf2::model::query::{
+            get_toolpath_resource_from_model, get_toolpath_resources_from_model,
+        };
+
+        let model: Model = xml_roundtrip(&model_xml());
+        assert_eq!(get_toolpath_resources_from_model(&model).count(), 1);
+        assert!(get_toolpath_resource_from_model(1, &model).is_none());
+        let view = get_toolpath_resource_from_model(10, &model).unwrap();
+
+        assert_eq!(view.id(), 10);
+        assert_eq!(
+            view.uuid().as_deref(),
+            Some("22222222-2222-2222-2222-222222222222")
+        );
+        assert_eq!(view.unit_factor(), 0.001);
+        assert_eq!(view.toolpath_type(), ToolpathType::ThreeAxis);
+        assert_eq!(view.default_laser(), Some(1));
+        assert_eq!(view.laser_sources().count(), 2);
+        assert_eq!(
+            view.laser_source(1).map(|laser| laser.centerx),
+            Some(Some(200))
+        );
+        assert_eq!(
+            view.sync_groups().next().map(|group| &group.lasers[..]),
+            Some(&[0, 1][..])
+        );
+
+        assert_eq!(view.profile_count(), 2);
+        let bead = view
+            .profile_by_uuid("44444444-4444-4444-4444-444444444444")
+            .unwrap();
+        assert_eq!(bead.name(), "bead");
+        assert_eq!(bead.bead_width(), Some(0.4));
+        assert_eq!(bead.laser_power(), None);
+        let contour = view.profiles().next().unwrap();
+        assert_eq!(contour.laser_power(), Some(200.0));
+        assert_eq!(contour.laser_index(), Some(0));
+        assert_eq!(contour.modifiers().len(), 2);
+        assert!(view.profile_by_uuid("unknown").is_none());
+
+        assert_eq!(view.z_bottom(), Some(0));
+        assert_eq!(view.layer_count(), 2);
+        let layers = view
+            .layers()
+            .map(|layer| (layer.path().to_owned(), layer.z_top()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            layers,
+            vec![
+                ("/Toolpath/Layers/layer00001.xml".to_owned(), Some(30)),
+                ("/Toolpath/Layers/layer00002.xml".to_owned(), Some(60)),
+            ]
+        );
+    }
+
+    #[cfg(feature = "any")]
+    #[test]
+    fn builder_and_view_carry_the_foreign_content() {
+        use threemf2::model::domain::any::AnyElement;
+        use threemf2::model::query::get_toolpath_resource_from_model;
+
+        const SKY_NS: &str = "http://schemas.scanlab.com/skywriting/2023/01";
+
+        let mut builder = super::common::production_builder();
+        let id = builder
+            .add_toolpath_resource(|tp| {
+                tp.uuid("22222222-2222-2222-2222-222222222222")
+                    .unit_factor(0.001)
+                    .add_profile("33333333-3333-3333-3333-333333333333", "p", |p| {
+                        p.add_modifier(
+                            "laserpower",
+                            ModifierType::Constant,
+                            0.0,
+                            1.0,
+                            ModifierFactor::E,
+                        );
+                        p.any_extensions_mut()
+                            .attributes_mut()
+                            .set(SKY_NS, "mode", "3")
+                            .unwrap();
+                        p.modifier_any_extensions_mut(0)
+                            .unwrap()
+                            .attributes_mut()
+                            .set(SKY_NS, "curve", "s")
+                            .unwrap();
+                    })
+                    .add_layer("/Toolpath/Layers/layer00001.xml", None)?;
+                tp.any_extensions_mut()
+                    .attributes_mut()
+                    .set(SKY_NS, "machine", "m1")
+                    .unwrap();
+                tp.layer_any_extensions_mut(0)
+                    .unwrap()
+                    .attributes_mut()
+                    .set(SKY_NS, "power", "9")
+                    .unwrap();
+                tp.data_any_extensions_mut()
+                    .push_element(AnyElement::new(SKY_NS, "settings").unwrap())
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let model = builder.build().unwrap();
+        let written = instant_xml::to_string(&model).unwrap();
+        let model: Model = instant_xml::from_str(&written).unwrap();
+
+        let view = get_toolpath_resource_from_model(id, &model).unwrap();
+        assert_eq!(
+            view.any_extensions().attributes().get(SKY_NS, "machine"),
+            Some("m1")
+        );
+        let profile = view.profiles().next().unwrap();
+        assert_eq!(
+            profile.any_extensions().attributes().get(SKY_NS, "mode"),
+            Some("3")
+        );
+        assert_eq!(
+            profile.modifiers()[0]
+                .any_extensions
+                .attributes()
+                .get(SKY_NS, "curve"),
+            Some("s")
+        );
+        let layer = view.layers().next().unwrap();
+        assert_eq!(
+            layer.any_extensions().attributes().get(SKY_NS, "power"),
+            Some("9")
+        );
+        assert_eq!(
+            view.data_any_extensions().unwrap().elements()[0].name(),
+            "settings"
+        );
     }
 
     #[cfg(feature = "any")]
