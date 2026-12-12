@@ -597,6 +597,175 @@ mod toolpath_layer {
         assert_eq!(data[0].attribute("", "id"), Some("4"));
     }
 
+    const OTHER_PROFILE_UUID: &str = "77777777-7777-7777-7777-777777777777";
+
+    /// A root model whose toolpath resource (id 2, unit factor 0.001, default laser 1) has the
+    /// layer's profile on laser 0 and another profile without a laser.
+    fn model_with_resource() -> threemf2::model::domain::model::Model {
+        let mut builder = super::common::production_builder();
+        builder
+            .add_toolpath_resource(|tp| {
+                tp.uuid("22222222-2222-2222-2222-222222222222")
+                    .unit_factor(0.001)
+                    .add_laser_source(0, "left", |_| {})
+                    .add_laser_source(1, "right", |_| {})
+                    .default_laser(1)
+                    .add_profile(PROFILE_UUID, "contour", |p| {
+                        p.laser_index(0);
+                    })
+                    .add_profile(OTHER_PROFILE_UUID, "plain", |_| {});
+                Ok(())
+            })
+            .unwrap();
+        builder.build().unwrap()
+    }
+
+    fn close(left: &[f64], right: &[f64]) -> bool {
+        left.len() == right.len() && left.iter().zip(right).all(|(a, b)| (a - b).abs() < 1e-9)
+    }
+
+    #[test]
+    fn layer_view_reads_the_layer() {
+        use threemf2::model::query::LayerView;
+
+        let layer = expected_layer();
+        let view = LayerView::new(&layer);
+        assert!(view.resource().is_none());
+        assert_eq!(view.part_count(), 1);
+        assert_eq!(
+            view.parts().collect::<Vec<_>>(),
+            vec![(1, Some(PART_UUID.to_owned()))]
+        );
+        assert_eq!(view.part_uuid(1).as_deref(), Some(PART_UUID));
+        assert_eq!(view.part_uuid(2), None);
+        assert_eq!(view.profile_count(), 1);
+        assert_eq!(
+            view.profiles().collect::<Vec<_>>(),
+            vec![(1, Some(PROFILE_UUID.to_owned()))]
+        );
+        assert_eq!(view.profile_uuid(1).as_deref(), Some(PROFILE_UUID));
+        assert!(view.profile(1).is_none());
+        assert_eq!(view.segment_count(), 4);
+
+        let segments = view.segments().collect::<Vec<_>>();
+        let contour = segments[0];
+        assert_eq!(contour.segment_type(), SegmentType::Loop);
+        assert_eq!((contour.profile_id(), contour.part_id()), (1, 1));
+        assert_eq!(contour.laser_index(), Some(2));
+        assert_eq!(contour.laser_sync(), Some(1));
+        assert_eq!(contour.time_prediction(), Some(1500));
+        assert_eq!(contour.jump_prediction(), Some(300));
+        assert_eq!(contour.tag(), Some(7));
+        assert_eq!(contour.part_uuid().as_deref(), Some(PART_UUID));
+        assert_eq!(contour.profile_uuid().as_deref(), Some(PROFILE_UUID));
+        assert_eq!(contour.points().len(), 3);
+        assert_eq!(contour.effective_laser_index(), Some(2));
+        assert!(contour.profile().is_none());
+        assert!(contour.points_scaled().is_none());
+
+        assert_eq!(segments[1].hatches().len(), 2);
+        assert_eq!(segments[1].effective_laser_index(), None);
+        assert_eq!(segments[2].points3d().len(), 2);
+        assert_eq!(segments[3].points6d().len(), 2);
+    }
+
+    #[test]
+    fn layer_view_resolves_with_the_resource() {
+        use threemf2::model::query::get_toolpath_resource_from_model;
+
+        let model = model_with_resource();
+        let resource = get_toolpath_resource_from_model(2, &model).unwrap();
+        let mut layer = expected_layer();
+        // A quaternion of length 2, normalized by the view.
+        layer.segments.as_mut().unwrap().segment[3].point6d[0].w = 2.0.into();
+        let view = resource.layer_view(&layer);
+        assert_eq!(view.resource().map(|r| r.id()), Some(2));
+        assert_eq!(view.profile(1).map(|p| p.name()), Some("contour"));
+        assert!(view.profile(9).is_none());
+
+        let segments = view.segments().collect::<Vec<_>>();
+        // Its own laser, then the profile's.
+        assert_eq!(segments[0].effective_laser_index(), Some(2));
+        assert_eq!(segments[1].effective_laser_index(), Some(0));
+        assert_eq!(segments[1].profile().map(|p| p.name()), Some("contour"));
+
+        let points = segments[0]
+            .points_scaled()
+            .unwrap()
+            .flatten()
+            .collect::<Vec<_>>();
+        assert!(close(&points, &[0.0, 0.0, 10.0, 0.0, 5.0, 8.0]));
+        let hatches = segments[1]
+            .hatches_scaled()
+            .unwrap()
+            .flatten()
+            .collect::<Vec<_>>();
+        assert!(close(
+            &hatches,
+            &[0.0, 0.0, 10.0, 0.0, 0.0, -0.2, 10.0, -0.2]
+        ));
+        let points3d = segments[2]
+            .points3d_scaled()
+            .unwrap()
+            .flatten()
+            .collect::<Vec<_>>();
+        assert!(close(&points3d, &[0.0, 0.0, 0.0, 10.0, 0.0, 0.5]));
+        let points6d = segments[3].points6d_scaled().unwrap().collect::<Vec<_>>();
+        assert!(close(&points6d[0].1, &[0.0, 0.0, 0.0, 1.0]));
+        assert!(close(&points6d[1].0, &[10.0, 0.0, 0.5]));
+        assert!(close(&points6d[1].1, &[0.0, 0.6, 0.0, 0.8]));
+
+        // A profile without a laser falls back to the default laser of the resource.
+        layer.profiles.as_mut().unwrap().profile[0].uuid = OTHER_PROFILE_UUID.into();
+        let view = resource.layer_view(&layer);
+        let hatch = view.segments().nth(1).unwrap();
+        assert_eq!(hatch.profile().map(|p| p.name()), Some("plain"));
+        assert_eq!(hatch.effective_laser_index(), Some(1));
+    }
+
+    #[cfg(feature = "any")]
+    #[test]
+    fn layer_view_reads_the_foreign_content() {
+        use threemf2::model::query::LayerView;
+
+        const SKY_NS: &str = "http://schemas.scanlab.com/skywriting/2023/01";
+
+        let xml = layer_xml()
+            .replace(
+                &format!(r#"<layer xmlns="{TOOLPATH_NS}">"#),
+                &format!(r#"<layer xmlns="{TOOLPATH_NS}" xmlns:sky="{SKY_NS}" sky:machine="m1">"#),
+            )
+            .replace("<segments>", r#"<segments sky:count="4">"#)
+            .replace(r#"type="hatch""#, r#"type="hatch" sky:mode="2""#)
+            .replace(r#"f="1""#, r#"f="1" sky:delay="5""#)
+            .replace("<data/>", r#"<data><sky:snapshot id="4"/></data>"#);
+        let (layer, _) = Layer::from_xml(&xml).unwrap();
+        let view = LayerView::new(&layer);
+
+        assert_eq!(
+            view.any_extensions().attributes().get(SKY_NS, "machine"),
+            Some("m1")
+        );
+        assert_eq!(
+            view.segments_any_extensions()
+                .and_then(|slot| slot.attributes().get(SKY_NS, "count")),
+            Some("4")
+        );
+        assert_eq!(
+            view.data_any_extensions().unwrap().elements()[0].name(),
+            "snapshot"
+        );
+        let hatch = view.segments().nth(1).unwrap();
+        assert_eq!(hatch.any_attribute(SKY_NS, "mode"), Some("2"));
+        assert_eq!(
+            hatch
+                .entry_any_extensions()
+                .get(0)
+                .and_then(|attributes| attributes.get(SKY_NS, "delay")),
+            Some("5")
+        );
+    }
+
     #[cfg(all(feature = "package-read", feature = "package-write"))]
     mod package {
         use pretty_assertions::assert_eq;

@@ -55,7 +55,10 @@ pub struct ThreemfPackage {
     ///
     /// The parts are kept as they are; read one with
     /// [Layer::from_xml_bytes](crate::model::domain::toolpath_layer::Layer::from_xml_bytes) or
-    /// [query::get_toolpath_layer](crate::package::query::get_toolpath_layer).
+    /// [query::get_toolpath_layer](crate::package::query::get_toolpath_layer). All layers are read
+    /// with the package; for large toolpath packages,
+    /// [ThreemfPackageLazyReader::toolpath_layer](crate::package::ThreemfPackageLazyReader::toolpath_layer)
+    /// reads one layer at a time, only when asked, and does not cache it.
     pub toolpath_layers: HashMap<PathResource, Vec<u8>>,
 
     /// Bytes of the files in the archive that are not package parts: neither
