@@ -314,11 +314,12 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
 
     /// Reads the toolpath layer part at `path` (an unknown part, loaded and cached like
     /// [with_unknown_part](Self::with_unknown_part)). `path` is the
-    /// [`path`](crate::model::domain::toolpath::ToolpathLayer::path) of a toolpath layer.
+    /// [`path`](crate::model::domain::toolpath::ToolpathLayer::path) of a toolpath layer. Returns
+    /// the layer with the foreign content dropped while reading it.
     pub fn toolpath_layer(
         &self,
         path: &PathResource,
-    ) -> Result<crate::model::domain::toolpath_layer::Layer, Error> {
+    ) -> Result<(crate::model::domain::toolpath_layer::Layer, SkippedContent), Error> {
         use crate::model::domain::toolpath_layer::Layer;
 
         Ok(self.with_unknown_part(path, Layer::from_xml_bytes)??)

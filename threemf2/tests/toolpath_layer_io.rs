@@ -163,7 +163,7 @@ mod toolpath_layer {
     fn reads_every_layer_element() {
         let layer: Layer = xml_roundtrip(&layer_xml());
         assert_eq!(layer, expected_layer());
-        assert_eq!(Layer::from_xml(&layer_xml()).unwrap(), expected_layer());
+        assert_eq!(Layer::from_xml(&layer_xml()).unwrap().0, expected_layer());
     }
 
     #[test]
@@ -185,7 +185,7 @@ mod toolpath_layer {
         }
         assert_eq!(xml.matches("xmlns").count(), 1, "{xml}");
         assert_eq!(
-            Layer::from_xml_bytes(xml.as_bytes()).unwrap(),
+            Layer::from_xml_bytes(xml.as_bytes()).unwrap().0,
             expected_layer()
         );
     }
@@ -197,6 +197,37 @@ mod toolpath_layer {
         );
         assert!(Layer::from_xml(&xml).is_err());
         assert!(Layer::from_xml_bytes(&[0xff, 0xfe]).is_err());
+    }
+
+    #[test]
+    fn reports_the_dropped_foreign_content() {
+        const SKY_NS: &str = "http://schemas.scanlab.com/skywriting/2023/01";
+        const OTHER_NS: &str = "http://example.com/other";
+
+        // `<part>` has no slot, so `o:` is always dropped; `sky:` on a segment, a hatch and in
+        // `<data>` is kept with `any`.
+        let xml = layer_xml()
+            .replace(
+                &format!(r#"<layer xmlns="{TOOLPATH_NS}">"#),
+                &format!(
+                    r#"<layer xmlns="{TOOLPATH_NS}" xmlns:sky="{SKY_NS}" xmlns:o="{OTHER_NS}">"#
+                ),
+            )
+            .replace(r#"<part id="1""#, r#"<part o:source="cad" id="1""#)
+            .replace(r#"type="hatch""#, r#"type="hatch" sky:mode="2""#)
+            .replace(r#"f="1""#, r#"f="1" sky:delay="5""#)
+            .replace("<data/>", r#"<data><sky:snapshot id="4"/></data>"#);
+
+        let (_, skipped) = Layer::from_xml(&xml).unwrap();
+        let expected = if cfg!(feature = "any") {
+            vec![OTHER_NS]
+        } else {
+            vec![OTHER_NS, SKY_NS]
+        };
+        assert_eq!(skipped.namespaces().collect::<Vec<_>>(), expected);
+
+        let (_, skipped) = Layer::from_xml(&layer_xml()).unwrap();
+        assert!(skipped.is_empty());
     }
 
     #[cfg(feature = "any")]
@@ -306,10 +337,12 @@ mod toolpath_layer {
 
             let package = ThreemfPackage::from_reader(Cursor::new(bytes.clone()), true).unwrap();
             assert_eq!(
-                get_toolpath_layer(&package, LAYERS[0]).unwrap(),
+                get_toolpath_layer(&package, LAYERS[0]).unwrap().0,
                 expected_layer()
             );
-            assert_eq!(get_toolpath_layer(&package, LAYERS[1]).unwrap(), second);
+            let (read, skipped) = get_toolpath_layer(&package, LAYERS[1]).unwrap();
+            assert_eq!(read, second);
+            assert!(skipped.is_empty());
             let layer_rels = package
                 .relationships
                 .values()
@@ -325,7 +358,7 @@ mod toolpath_layer {
                 ThreemfPackageLazyReader::from_reader(Cursor::new(bytes), CachePolicy::NoCache)
                     .unwrap();
             let path = PathResource::new(LAYERS[1], true).unwrap();
-            assert_eq!(lazy.toolpath_layer(&path).unwrap(), second);
+            assert_eq!(lazy.toolpath_layer(&path).unwrap().0, second);
         }
 
         #[test]
@@ -354,7 +387,7 @@ mod toolpath_layer {
             let package = ThreemfPackage::from_reader(Cursor::new(bytes), true).unwrap();
 
             assert_eq!(
-                get_toolpath_layer(&package, LAYERS[0]).unwrap(),
+                get_toolpath_layer(&package, LAYERS[0]).unwrap().0,
                 Layer::default()
             );
             assert!(get_toolpath_layer(&package, "/Toolpath/Layers/other.xml").is_err());

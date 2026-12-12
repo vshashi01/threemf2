@@ -45,6 +45,8 @@ use crate::threemf_namespaces::TOOLPATH_NS;
 use instant_xml::ToXml;
 
 #[cfg(feature = "read")]
+use crate::model::domain::skipped::{SkippedContent, record_skipped};
+#[cfg(feature = "read")]
 use instant_xml::FromXml;
 
 /// A toolpath layer part (`<layer>`): the marking geometry of one layer of the build.
@@ -88,13 +90,16 @@ xml_struct! {
 
 #[cfg(feature = "read")]
 impl Layer {
-    /// Reads a layer part from its XML.
-    pub fn from_xml(xml: &str) -> Result<Self, instant_xml::Error> {
-        instant_xml::from_str(xml)
+    /// Reads a layer part from its XML, with the foreign content dropped while reading it (all
+    /// of it without the `any` feature; see
+    /// [`SkippedContent`](crate::model::domain::skipped::SkippedContent)).
+    pub fn from_xml(xml: &str) -> Result<(Self, SkippedContent), instant_xml::Error> {
+        let (layer, skipped) = record_skipped(|| instant_xml::from_str(xml));
+        Ok((layer?, skipped))
     }
 
-    /// Reads a layer part from its bytes, which must be UTF-8.
-    pub fn from_xml_bytes(bytes: &[u8]) -> Result<Self, instant_xml::Error> {
+    /// Reads a layer part from its bytes, which must be UTF-8, like [`from_xml`](Self::from_xml).
+    pub fn from_xml_bytes(bytes: &[u8]) -> Result<(Self, SkippedContent), instant_xml::Error> {
         let xml = std::str::from_utf8(bytes)
             .map_err(|e| instant_xml::Error::Other(format!("layer part is not UTF-8: {e}")))?;
         Self::from_xml(xml)

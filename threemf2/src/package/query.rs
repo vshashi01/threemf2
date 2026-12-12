@@ -319,12 +319,13 @@ pub fn get_unknown_unrelated_parts<'a>(
 
 /// Reads the toolpath layer part at `path`, which the package keeps as an unknown part (see
 /// [ThreemfPackage::unknown_parts]). `path` is the
-/// [`path`](crate::model::domain::toolpath::ToolpathLayer::path) of a toolpath layer.
+/// [`path`](crate::model::domain::toolpath::ToolpathLayer::path) of a toolpath layer. Returns the layer with
+/// the foreign content dropped while reading it.
 #[cfg(feature = "package-read")]
 pub fn get_toolpath_layer(
     package: &ThreemfPackage,
     path: &str,
-) -> Result<crate::model::domain::toolpath_layer::Layer, crate::package::Error> {
+) -> Result<(crate::model::domain::toolpath_layer::Layer, SkippedContent), crate::package::Error> {
     use crate::model::{PathResource, domain::toolpath_layer::Layer};
 
     let path = PathResource::new(path, true)?;
