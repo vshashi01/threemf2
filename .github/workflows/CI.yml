@@ -31,6 +31,22 @@ jobs:
       - run: cargo check --all-features --all-targets
       - run: cd threemf2 && cargo test --all-features
 
+  # The test job only builds with every feature on. These are the other builds users pick.
+  feature-sets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test the default features
+        run: cargo test -p threemf2
+      - name: Test any without any-unbounded-read
+        run: cargo test -p threemf2 --features any
+      - name: Check any alone
+        run: cargo check -p threemf2 --no-default-features --features any
+
   msrv:
     runs-on: ubuntu-latest
     steps:
