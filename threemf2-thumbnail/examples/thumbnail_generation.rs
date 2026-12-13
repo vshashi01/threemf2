@@ -219,6 +219,7 @@ fn create_cube_model() -> Model {
         multiproperties: vec![],
         texture2d: vec![],
         disp2dgroup: vec![],
+        toolpathresource: Default::default(),
         normvectorgroup: vec![],
         displacement2d: vec![],
         any_extensions: Default::default(),
@@ -226,6 +227,7 @@ fn create_cube_model() -> Model {
 
     let build = Build {
         uuid: None,
+        toolpathid: Default::default(),
         item: vec![Item {
             objectid: 1,
             transform: None,

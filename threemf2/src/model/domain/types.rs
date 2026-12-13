@@ -1001,7 +1001,7 @@ impl IntoIndex for u32 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 /// A new type wrapping the f64 so that a custom (de)serializer can be implemented using
 /// the lexical_core::f64 for better performance. This maybe renamed in the future to Number
 /// to align with the 3MF Naming conventions.

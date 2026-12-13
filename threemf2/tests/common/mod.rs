@@ -29,6 +29,29 @@ pub fn triangle_object(
         .expect("mesh object")
 }
 
+/// A root model builder with the Production extension required and a triangle object (id 1) in
+/// its build, all with UUIDs, as the Toolpath extension needs.
+pub fn production_builder() -> ModelBuilder {
+    let mut builder = ModelBuilder::new(threemf2::model::builder::Unit::Millimeter, true);
+    builder
+        .make_production_extension_required()
+        .expect("production");
+    let object = triangle_object(&mut builder, |obj| {
+        obj.uuid("11111111-1111-1111-1111-111111111111");
+        Ok(())
+    });
+    builder
+        .add_build(Some("55555555-5555-5555-5555-555555555555".into()))
+        .expect("build");
+    builder
+        .add_build_item_advanced(object, |item| {
+            item.uuid("66666666-6666-6666-6666-666666666666");
+            Ok(())
+        })
+        .expect("build item");
+    builder
+}
+
 /// Reads `xml`, writes it back and reads it again; returns the first read value after
 /// checking the round trip.
 #[cfg(all(feature = "read", feature = "write"))]

@@ -312,6 +312,39 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
         }
     }
 
+    /// Returns the paths of the toolpath layer parts: the targets of the toolpath layer
+    /// relationships (see
+    /// [ThreemfPackage::toolpath_layers](crate::package::ThreemfPackage::toolpath_layers)).
+    pub fn toolpath_layer_paths(&self) -> impl Iterator<Item = &str> {
+        self.relationships
+            .values()
+            .flat_map(|r| &r.relationships)
+            .filter(|rel| rel.relationship_type == RelationshipType::ToolpathLayer)
+            .map(|rel| rel.target.as_str())
+    }
+
+    /// Reads the toolpath layer part at `path` from the archive. `path` is the
+    /// [`path`](crate::model::domain::toolpath::ToolpathLayer::path) of a toolpath layer. Returns
+    /// the layer with the foreign content dropped while reading it.
+    ///
+    /// Layers are parsed into owned values, so neither the bytes nor the layer are cached: read
+    /// each layer once, when it is needed.
+    pub fn toolpath_layer(
+        &self,
+        path: &PathResource,
+    ) -> Result<(crate::model::domain::toolpath_layer::Layer, SkippedContent), Error> {
+        use crate::model::domain::toolpath_layer::Layer;
+
+        if !self
+            .toolpath_layer_paths()
+            .any(|target| target == path.as_str())
+        {
+            return Err(Error::ResourceNotFound(path.to_string()));
+        }
+        let bytes = self.load_unknown_part_from_archive(path)?;
+        Ok(Layer::from_xml_bytes(&bytes)?)
+    }
+
     /// Get an unknown part by path (lazy loaded, cached based on policy)
     ///
     /// Returns `None` if no unknown part exists at the given path.

@@ -65,7 +65,7 @@ The `domain/` directory contains the Rust types that map directly to the 3MF XML
 | `model.rs`                                                                                | `Model`, the root element.                                                                     |
 | `namespaces.rs`                                                                           | The namespaces declared on `<model>` (`used_namespaces`) and the document scopes (see [Section 6.2](#62-namespace-tracking)). |
 | `resources.rs`, `object.rs`, `mesh.rs`, `component.rs`, `build.rs`, `metadata.rs`         | Core specification: resources, objects and their shapes (`ObjectKind`), meshes, components, build items.    |
-| `triangle_set.rs`, `beamlattice.rs`, `boolean.rs`, `displacement.rs`, `material.rs`, `slice.rs` | Extensions: triangle sets, beam lattice, boolean operations, displacement, materials, slices.           |
+| `triangle_set.rs`, `beamlattice.rs`, `boolean.rs`, `displacement.rs`, `material.rs`, `slice.rs`, `toolpath.rs`, `toolpath_layer.rs` | Extensions: triangle sets, beam lattice, boolean operations, displacement, materials, slices, toolpaths (the model document part and the layer parts). |
 | `types.rs`, `transform.rs`, `constants.rs`                                                | Compact value types (see [Section 8](#8-compact-type-system)), transforms and shared constants.              |
 | `foreign/` (`any.rs`, `any_extensions.rs`, `skipped.rs`)                                                 | Foreign content and the report of what reading dropped, public as `domain::any`, `domain::any_extensions` and `domain::skipped` (see [Section 7](#7-foreign-content-any-feature)). |
 | `xml/` (`struct_macro.rs`, `list.rs`, `item.rs`, `rt.rs`, `helpers.rs`)                            | The XML macros and the functions their generated code calls (`rt.rs`), crate-private (see [Section 3.2](#32-xml-serialization)).                    |
@@ -195,7 +195,7 @@ The `Error` enum is a unified error type for all package I/O operations, using `
 
 ### 6.1. Always compiled
 
-3MF extensions (Beam Lattice, Production, Materials, Slice, Boolean Operations, Displacement, Triangle Set) are **never** behind Cargo feature flags. They are always compiled into the crate. This is a deliberate design choice: 3MF is a specification-driven format, and the library must be able to read and write any valid 3MF file by default.
+3MF extensions (Beam Lattice, Production, Materials, Slice, Boolean Operations, Displacement, Toolpath, Triangle Set) are **never** behind Cargo feature flags. They are always compiled into the crate. This is a deliberate design choice: 3MF is a specification-driven format, and the library must be able to read and write any valid 3MF file by default.
 
 The extensions the library models are listed once, in `KNOWN_EXTENSIONS` ([threemf_namespaces.rs](src/threemf_namespaces.rs)). The `ThreemfNamespace` lookups, the prefixes declared on `<model>` and the prefixes reserved from foreign content are all derived from that list.
 
@@ -356,7 +356,7 @@ Tests are embedded in the source files using `#[cfg(test)]` modules. This keeps 
 
 ### 11.2. Integration tests
 
-- `threemf2/tests/` holds end-to-end tests per area (core, production, beam lattice, slice, material, displacement, boolean), round-trip tests, and the foreign content tests (`any_io`, `any_items_io`).
+- `threemf2/tests/` holds end-to-end tests per area (core, production, beam lattice, slice, material, displacement, boolean, toolpath), round-trip tests, and the foreign content tests (`any_io`, `any_items_io`).
 - The separate `threemf2-tests` crate uses real-world 3MF files (some stored in Git LFS) for third-party compatibility.
 - `threemf2-xsd-validation` validates written models against the 3MF XSD schemas.
 

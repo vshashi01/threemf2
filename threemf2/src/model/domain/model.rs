@@ -342,10 +342,12 @@ mod write_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
+                toolpathid: Default::default(),
                 item: vec![Item {
                     objectid: 346,
                     transform: None,
@@ -451,10 +453,12 @@ mod write_tests {
                 displacement2d: Vec::new(),
                 normvectorgroup: Vec::new(),
                 disp2dgroup: Vec::new(),
+                toolpathresource: Default::default(),
                 any_extensions: Default::default(),
             },
             build: Build {
                 uuid: None,
+                toolpathid: Default::default(),
                 item: vec![],
                 any_extensions: Default::default(),
             },
@@ -539,10 +543,12 @@ mod memory_optimized_read_tests {
                     displacement2d: Vec::new(),
                     normvectorgroup: Vec::new(),
                     disp2dgroup: Vec::new(),
+                    toolpathresource: Default::default(),
                     any_extensions: Default::default(),
                 },
                 build: Build {
                     uuid: None,
+                    toolpathid: Default::default(),
                     item: vec![Item {
                         objectid: 346,
                         transform: None,
@@ -628,10 +634,12 @@ mod memory_optimized_read_tests {
                     displacement2d: Vec::new(),
                     normvectorgroup: Vec::new(),
                     disp2dgroup: Vec::new(),
+                    toolpathresource: Default::default(),
                     any_extensions: Default::default(),
                 },
                 build: Build {
                     uuid: Some(UuidResource::from("someBuildUUID")),
+                    toolpathid: Default::default(),
                     item: vec![Item {
                         objectid: 346,
                         transform: None,
@@ -723,10 +731,12 @@ mod memory_optimized_read_tests {
                     displacement2d: Vec::new(),
                     normvectorgroup: Vec::new(),
                     disp2dgroup: Vec::new(),
+                    toolpathresource: Default::default(),
                     any_extensions: Default::default(),
                 },
                 build: Build {
                     uuid: None,
+                    toolpathid: Default::default(),
                     item: vec![],
                     any_extensions: Default::default(),
                 },

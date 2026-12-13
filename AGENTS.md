@@ -25,7 +25,7 @@
   - Give each new type a foreign content slot wherever the schema allows `xs:any` / `xs:anyAttribute` (see Foreign content below)
 - **Derive macros**: Feature-gate serialization derives (`#[cfg_attr(feature = "write", derive(ToXml))]`, etc.)
 - **XML macros**: Types with foreign content slots implement their XML with the crate's macros instead of derives:
-  - `xml_struct!` ([xml/struct_macro.rs](threemf2/src/model/domain/xml/struct_macro.rs)) for elements with attributes and child elements
+  - `xml_struct!` ([xml/struct_macro.rs](threemf2/src/model/domain/xml/struct_macro.rs)) for elements with attributes and child elements; with `any: ()` for an element whose schema allows no foreign content, so that it has no `any_extensions` field but still reports what it drops
   - `xml_list!` ([xml/list.rs](threemf2/src/model/domain/xml/list.rs)) for numerous list elements such as `<vertices>`
   - `fast_item!` / `xml_item!` ([xml/item.rs](threemf2/src/model/domain/xml/item.rs)) for their entries
   - The generated code only lists the fields and calls the functions in [xml/rt.rs](threemf2/src/model/domain/xml/rt.rs); put new reading or writing logic there, not in the macros
@@ -42,7 +42,9 @@
 - **Lazy Loading**: Use `with_model()` pattern for accessing models; prefer `CachePolicy::NoCache` for memory-constrained environments
 - **Error handling**: Use `thiserror` for error types; see [error.rs](threemf2/src/package/error.rs) for the Error enum pattern
 - **Naming**: Snake_case for files/functions, PascalCase for types/enums, SCREAMING_SNAKE_CASE for constants
-- **Tests**: Integration tests in `tests/` with feature gates; use `pretty_assertions` for test assertions; no doc tests are added
+- **Tests**: Use `pretty_assertions` for test assertions; no doc tests are added
+  - **Unit tests in the domain module**: each module in `model/domain/` tests the XML of its own types in `#[cfg(test)]` modules gated on `write` (`toxml_*_test`) and `read` (`fromxml_*_test`). Cover every struct, every enum value, optional attributes left out, and the inputs that must fail (unknown enum values, missing required attributes, invalid numbers)
+  - **Integration tests in `tests/`** with feature gates: whole documents and packages, the builder, the views and foreign content
 - **Documentation**: Add doc comments (`///`) for public APIs; reference file paths as `[Type](src/path/file.rs)`
 - **Changelog**: Maintain Changelog.md following [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format; update for each release with categorized changes (Added, Changed, Fixed, etc.)
 - **Clippy**: Code must pass `clippy --all-targets --all-features -- -D warnings` (warnings are errors in CI)
@@ -54,7 +56,7 @@ The workspace has the `threemf2` crate plus `threemf2-tests` (integration tests 
 - `threemf2/src/model/domain/`: Core 3MF data structures (model, object, mesh, resources, build, beamlattice, slice, material, etc.) and, in submodules, foreign content (`foreign/`, public as `any`, `any_extensions` and `skipped`) and the XML macros (`xml/`)
 - `threemf2/src/model/builder.rs`, `threemf2/src/model/query.rs`: Model builder and query views
 - `threemf2/src/package/`: Package I/O (ThreemfPackage, ThreemfPackageLazyReader, package builder, query helpers)
-- `threemf2/tests/`: Integration tests (core_io, production_io, beamlattice_io, slice_io, material_io, displacement_io, boolean_io, any_io, any_items_io, any_unbounded_io, package_any_io, roundtrip)
+- `threemf2/tests/`: Integration tests (core_io, production_io, beamlattice_io, slice_io, material_io, displacement_io, boolean_io, toolpath_io, toolpath_layer_io, any_io, any_items_io, any_unbounded_io, package_any_io, roundtrip)
 - `threemf2/examples/`: Feature-specific examples (write, unpack, package_read, builder, query, extension_element, etc.)
 - `threemf2-benches/benches/`: Performance benchmarks
 
@@ -103,6 +105,7 @@ package.with_model("path/to/model.model", |model| {
 
 ## Testing Strategy
 
+- **Unit tests**: The XML of each domain type, in its module in `model/domain/`
 - **Integration tests**: End-to-end functionality in `tests/`
 - **Third-party compatibility**: Real-world 3MF file testing
 - **Roundtrip testing**: Write → read verification

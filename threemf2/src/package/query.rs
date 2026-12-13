@@ -316,3 +316,21 @@ pub fn get_unknown_unrelated_parts<'a>(
         .iter()
         .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
 }
+
+/// Reads the toolpath layer part at `path` (see [ThreemfPackage::toolpath_layers]). `path` is the
+/// [`path`](crate::model::domain::toolpath::ToolpathLayer::path) of a toolpath layer. Returns the
+/// layer with the foreign content dropped while reading it.
+#[cfg(feature = "package-read")]
+pub fn get_toolpath_layer(
+    package: &ThreemfPackage,
+    path: &str,
+) -> Result<(crate::model::domain::toolpath_layer::Layer, SkippedContent), crate::package::Error> {
+    use crate::model::{PathResource, domain::toolpath_layer::Layer};
+
+    let path = PathResource::new(path, true)?;
+    let bytes = package
+        .toolpath_layers
+        .get(&path)
+        .ok_or_else(|| crate::package::Error::ResourceNotFound(path.to_string()))?;
+    Ok(Layer::from_xml_bytes(bytes)?)
+}

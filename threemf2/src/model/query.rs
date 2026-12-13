@@ -15,6 +15,11 @@ use crate::model::domain::{
     object::{self, Object},
     resources::BaseMaterials,
     slice::{self},
+    toolpath::{
+        LaserSource, SyncGroup, ToolpathLayer, ToolpathProfile, ToolpathProfileModifier,
+        ToolpathResource, ToolpathType,
+    },
+    toolpath_layer::{Hatch, Layer, Point, Point3d, Point6d, Segment, SegmentType},
     transform::Transform,
     triangle_set::TriangleSet,
 };
@@ -83,6 +88,16 @@ impl<'a> ModelView<'a> {
             #[cfg(not(feature = "uuid"))]
             UuidResource::MaybeUuid(res) => Cow::Borrowed(res.as_ref()),
         })
+    }
+
+    /// Returns the id of the toolpath resource selected for the build (`tp:toolpathid`), if any.
+    pub fn build_toolpath_id(&self) -> Option<u32> {
+        self.model.build.toolpathid.get()
+    }
+
+    /// Returns the number of toolpath resources in the model.
+    pub fn toolpath_resource_count(&self) -> usize {
+        self.model.resources.toolpathresource.len()
     }
 
     /// Returns the number of slice stacks in the model.
@@ -1547,6 +1562,500 @@ pub fn get_slice_stack_from_model<'a>(
         .map(SliceStackView::new)
 }
 
+/// Returns an iterator over all toolpath resources in the model.
+pub fn get_toolpath_resources_from_model<'a>(
+    model: &'a Model,
+) -> impl Iterator<Item = ToolpathResourceView<'a>> {
+    model
+        .resources
+        .toolpathresource
+        .iter()
+        .map(ToolpathResourceView::new)
+}
+
+/// Returns the toolpath resource with the given id from the model, if found.
+pub fn get_toolpath_resource_from_model<'a>(
+    toolpath_id: u32,
+    model: &'a Model,
+) -> Option<ToolpathResourceView<'a>> {
+    model
+        .resources
+        .toolpathresource
+        .iter()
+        .find(|t| t.id == toolpath_id)
+        .map(ToolpathResourceView::new)
+}
+
+/// Stable view over a toolpath resource (Toolpath extension).
+#[derive(Clone, Copy)]
+pub struct ToolpathResourceView<'a> {
+    resource: &'a ToolpathResource,
+}
+
+impl<'a> ToolpathResourceView<'a> {
+    pub(crate) fn new(resource: &'a ToolpathResource) -> Self {
+        Self { resource }
+    }
+
+    /// Returns the identifier of the toolpath resource.
+    pub fn id(&self) -> u32 {
+        self.resource.id
+    }
+
+    /// Returns the UUID of the toolpath resource.
+    pub fn uuid(&self) -> Option<Cow<'a, str>> {
+        self.resource.uuid.to_string().map(Cow::Owned)
+    }
+
+    /// Returns the factor that scales the integer toolpath coordinates to document units.
+    pub fn unit_factor(&self) -> f64 {
+        self.resource.unitfactor.value()
+    }
+
+    /// Returns the kind of toolpath ([`ToolpathType::Planar`] if not given).
+    pub fn toolpath_type(&self) -> ToolpathType {
+        self.resource.toolpathtype.unwrap_or_default()
+    }
+
+    /// Returns the laser used when neither a segment nor its profile selects one, if declared.
+    pub fn default_laser(&self) -> Option<u32> {
+        self.resource
+            .lasersources
+            .as_ref()
+            .and_then(|lasers| lasers.default_laser)
+    }
+
+    /// Returns an iterator over the laser sources of the machine.
+    pub fn laser_sources(&self) -> impl Iterator<Item = &'a LaserSource> + use<'a> {
+        self.resource
+            .lasersources
+            .iter()
+            .flat_map(|lasers| &lasers.lasersource)
+    }
+
+    /// Returns the laser source with the given index, if declared.
+    pub fn laser_source(&self, index: u32) -> Option<&'a LaserSource> {
+        self.laser_sources().find(|laser| laser.index == index)
+    }
+
+    /// Returns an iterator over the laser sync groups.
+    pub fn sync_groups(&self) -> impl Iterator<Item = &'a SyncGroup> + use<'a> {
+        self.resource
+            .lasersources
+            .iter()
+            .flat_map(|lasers| &lasers.syncgroup)
+    }
+
+    /// Returns the number of process profiles.
+    pub fn profile_count(&self) -> usize {
+        self.resource
+            .toolpathprofiles
+            .as_ref()
+            .map_or(0, |profiles| profiles.toolpathprofile.len())
+    }
+
+    /// Returns an iterator over the process profiles.
+    pub fn profiles(&self) -> impl Iterator<Item = ToolpathProfileView<'a>> + use<'a> {
+        self.resource
+            .toolpathprofiles
+            .iter()
+            .flat_map(|profiles| &profiles.toolpathprofile)
+            .map(|profile| ToolpathProfileView { profile })
+    }
+
+    /// Returns the process profile with the given UUID, as a layer's `<profile>` references it.
+    pub fn profile_by_uuid(&self, uuid: &str) -> Option<ToolpathProfileView<'a>> {
+        self.profiles()
+            .find(|profile| profile.uuid().as_deref() == Some(uuid))
+    }
+
+    /// Returns the bottom z of the first layer, in device units, if given.
+    pub fn z_bottom(&self) -> Option<u32> {
+        self.resource
+            .toolpathlayers
+            .as_ref()
+            .and_then(|layers| layers.zbottom)
+    }
+
+    /// Returns the number of layers.
+    pub fn layer_count(&self) -> usize {
+        self.resource
+            .toolpathlayers
+            .as_ref()
+            .map_or(0, |layers| layers.toolpathlayer.len())
+    }
+
+    /// Returns an iterator over the layer references, in execution order.
+    pub fn layers(&self) -> impl Iterator<Item = ToolpathLayerView<'a>> + use<'a> {
+        self.resource
+            .toolpathlayers
+            .iter()
+            .flat_map(|layers| &layers.toolpathlayer)
+            .map(|layer| ToolpathLayerView { layer })
+    }
+}
+
+/// Stable view over a process profile of a toolpath resource.
+pub struct ToolpathProfileView<'a> {
+    profile: &'a ToolpathProfile,
+}
+
+impl<'a> ToolpathProfileView<'a> {
+    /// Returns the UUID of the profile.
+    pub fn uuid(&self) -> Option<Cow<'a, str>> {
+        self.profile.uuid.to_string().map(Cow::Owned)
+    }
+
+    /// Returns the name of the profile.
+    pub fn name(&self) -> &'a str {
+        &self.profile.name
+    }
+
+    /// Returns the laser power, in W.
+    pub fn laser_power(&self) -> Option<f64> {
+        self.profile.laserpower.map(|v| v.value())
+    }
+
+    /// Returns the marking speed, in mm/s.
+    pub fn laser_speed(&self) -> Option<f64> {
+        self.profile.laserspeed.map(|v| v.value())
+    }
+
+    /// Returns the jump speed, in mm/s.
+    pub fn jump_speed(&self) -> Option<f64> {
+        self.profile.jumpspeed.map(|v| v.value())
+    }
+
+    /// Returns the focus offset, in mm.
+    pub fn laser_focus(&self) -> Option<f64> {
+        self.profile.laserfocus.map(|v| v.value())
+    }
+
+    /// Returns the spot radius, in mm.
+    pub fn spot_radius(&self) -> Option<f64> {
+        self.profile.spotradius.map(|v| v.value())
+    }
+
+    /// Returns the laser that marks with this profile, if set.
+    pub fn laser_index(&self) -> Option<u32> {
+        self.profile.laserindex
+    }
+
+    /// Returns the deposition speed, in mm/s.
+    pub fn deposition_speed(&self) -> Option<f64> {
+        self.profile.depositionspeed.map(|v| v.value())
+    }
+
+    /// Returns the bead width, in mm.
+    pub fn bead_width(&self) -> Option<f64> {
+        self.profile.beadwidth.map(|v| v.value())
+    }
+
+    /// Returns the bead height, in mm.
+    pub fn bead_height(&self) -> Option<f64> {
+        self.profile.beadheight.map(|v| v.value())
+    }
+
+    /// Returns the wait time before marking, in microseconds.
+    pub fn pre_wait_time(&self) -> Option<f64> {
+        self.profile.prewaittime.map(|v| v.value())
+    }
+
+    /// Returns the wait time after marking, in microseconds.
+    pub fn post_wait_time(&self) -> Option<f64> {
+        self.profile.postwaittime.map(|v| v.value())
+    }
+
+    /// Returns the modifiers of the profile.
+    pub fn modifiers(&self) -> &'a [ToolpathProfileModifier] {
+        &self.profile.modifier
+    }
+}
+
+/// Stable view over a layer reference of a toolpath resource.
+pub struct ToolpathLayerView<'a> {
+    layer: &'a ToolpathLayer,
+}
+
+impl<'a> ToolpathLayerView<'a> {
+    /// Returns the path of the layer part in the package.
+    pub fn path(&self) -> &'a str {
+        self.layer.path.as_str()
+    }
+
+    /// Returns the top z of the layer, in device units, if given.
+    pub fn z_top(&self) -> Option<u32> {
+        self.layer.ztop
+    }
+}
+
+/// Stable view over a toolpath layer part ([`Layer`]).
+///
+/// Created on its own with [`LayerView::new`], or tied to the toolpath resource that lists the
+/// layer with [`ToolpathResourceView::layer_view`]. The resource resolves what the layer only
+/// references: the profiles, the laser that marks a segment and the unit factor of the
+/// coordinates; without it, those methods return `None`.
+#[derive(Clone, Copy)]
+pub struct LayerView<'a> {
+    layer: &'a Layer,
+    resource: Option<ToolpathResourceView<'a>>,
+}
+
+impl<'a> LayerView<'a> {
+    /// Creates a view over `layer` without its toolpath resource.
+    pub fn new(layer: &'a Layer) -> Self {
+        Self {
+            layer,
+            resource: None,
+        }
+    }
+
+    /// Returns the toolpath resource the view is tied to, if any.
+    pub fn resource(&self) -> Option<ToolpathResourceView<'a>> {
+        self.resource
+    }
+
+    /// Returns the number of part references.
+    pub fn part_count(&self) -> usize {
+        self.layer
+            .parts
+            .as_ref()
+            .map_or(0, |parts| parts.part.len())
+    }
+
+    /// Returns the part references as `(layer-local id, build item UUID)`.
+    pub fn parts(&self) -> impl Iterator<Item = (u32, Option<String>)> + use<'a> {
+        self.layer
+            .parts
+            .iter()
+            .flat_map(|parts| &parts.part)
+            .map(|part| (part.id, part.uuid.to_string()))
+    }
+
+    /// Returns the UUID of the build item with the layer-local part id `id`, if declared.
+    pub fn part_uuid(&self, id: u32) -> Option<String> {
+        self.layer
+            .parts
+            .iter()
+            .flat_map(|parts| &parts.part)
+            .find(|part| part.id == id)
+            .and_then(|part| part.uuid.to_string())
+    }
+
+    /// Returns the number of profile references.
+    pub fn profile_count(&self) -> usize {
+        self.layer
+            .profiles
+            .as_ref()
+            .map_or(0, |profiles| profiles.profile.len())
+    }
+
+    /// Returns the profile references as `(layer-local id, profile UUID)`.
+    pub fn profiles(&self) -> impl Iterator<Item = (u32, Option<String>)> + use<'a> {
+        self.layer
+            .profiles
+            .iter()
+            .flat_map(|profiles| &profiles.profile)
+            .map(|profile| (profile.id, profile.uuid.to_string()))
+    }
+
+    /// Returns the UUID of the profile with the layer-local profile id `id`, if declared.
+    pub fn profile_uuid(&self, id: u32) -> Option<String> {
+        self.layer
+            .profiles
+            .iter()
+            .flat_map(|profiles| &profiles.profile)
+            .find(|profile| profile.id == id)
+            .and_then(|profile| profile.uuid.to_string())
+    }
+
+    /// Returns the profile of the toolpath resource that the layer-local profile id `id` refers
+    /// to. Needs the resource.
+    pub fn profile(&self, id: u32) -> Option<ToolpathProfileView<'a>> {
+        let uuid = self.profile_uuid(id)?;
+        self.resource?.profile_by_uuid(&uuid)
+    }
+
+    /// Returns the number of segments.
+    pub fn segment_count(&self) -> usize {
+        self.layer
+            .segments
+            .as_ref()
+            .map_or(0, |segments| segments.segment.len())
+    }
+
+    /// Returns the segments, in execution order.
+    pub fn segments(&self) -> impl Iterator<Item = SegmentView<'a>> + use<'a> {
+        let layer = *self;
+        self.layer
+            .segments
+            .iter()
+            .flat_map(|segments| &segments.segment)
+            .map(move |segment| SegmentView { segment, layer })
+    }
+}
+
+impl<'a> ToolpathResourceView<'a> {
+    /// Returns a view over `layer`, one of the layer parts of this resource, that resolves its
+    /// profiles, lasers and unit factor with this resource.
+    pub fn layer_view(&self, layer: &'a Layer) -> LayerView<'a> {
+        LayerView {
+            layer,
+            resource: Some(*self),
+        }
+    }
+}
+
+/// Stable view over a segment of a toolpath layer.
+#[derive(Clone, Copy)]
+pub struct SegmentView<'a> {
+    segment: &'a Segment,
+    layer: LayerView<'a>,
+}
+
+impl<'a> SegmentView<'a> {
+    /// Returns the geometry form of the segment.
+    pub fn segment_type(&self) -> SegmentType {
+        self.segment.segmenttype
+    }
+
+    /// Returns the layer-local profile id of the segment.
+    pub fn profile_id(&self) -> u32 {
+        self.segment.profileid
+    }
+
+    /// Returns the layer-local part id of the segment.
+    pub fn part_id(&self) -> u32 {
+        self.segment.partid
+    }
+
+    /// Returns the laser the segment selects itself, if any; see
+    /// [`effective_laser_index`](Self::effective_laser_index).
+    pub fn laser_index(&self) -> Option<u32> {
+        self.segment.laserindex
+    }
+
+    /// Returns the id of the sync group the segment waits for, if any.
+    pub fn laser_sync(&self) -> Option<u32> {
+        self.segment.lasersync
+    }
+
+    /// Returns the estimated marking time, in microseconds.
+    pub fn time_prediction(&self) -> Option<u32> {
+        self.segment.timeprediction
+    }
+
+    /// Returns the estimated jump time to the start of the segment, in microseconds.
+    pub fn jump_prediction(&self) -> Option<u32> {
+        self.segment.jumpprediction
+    }
+
+    /// Returns the producer-defined grouping or ordering hint.
+    pub fn tag(&self) -> Option<u32> {
+        self.segment.tag
+    }
+
+    /// Returns the UUID of the build item the segment belongs to.
+    pub fn part_uuid(&self) -> Option<String> {
+        self.layer.part_uuid(self.segment.partid)
+    }
+
+    /// Returns the UUID of the segment's profile.
+    pub fn profile_uuid(&self) -> Option<String> {
+        self.layer.profile_uuid(self.segment.profileid)
+    }
+
+    /// Returns the segment's profile in the toolpath resource. Needs the resource.
+    pub fn profile(&self) -> Option<ToolpathProfileView<'a>> {
+        self.layer.profile(self.segment.profileid)
+    }
+
+    /// Returns the laser that marks the segment: its own `laserindex`, else its profile's, else
+    /// the default laser of the resource. Without the resource, only the segment's own.
+    pub fn effective_laser_index(&self) -> Option<u32> {
+        self.segment
+            .laserindex
+            .or_else(|| self.profile().and_then(|profile| profile.laser_index()))
+            .or_else(|| {
+                self.layer
+                    .resource
+                    .and_then(|resource| resource.default_laser())
+            })
+    }
+
+    /// Returns the planar points (loops and polylines), in device units.
+    pub fn points(&self) -> &'a [Point] {
+        &self.segment.point
+    }
+
+    /// Returns the hatch lines, in device units.
+    pub fn hatches(&self) -> &'a [Hatch] {
+        &self.segment.hatch
+    }
+
+    /// Returns the 3D points (3-axis polylines), in device units.
+    pub fn points3d(&self) -> &'a [Point3d] {
+        &self.segment.point3d
+    }
+
+    /// Returns the 6D points (6-axis polylines), in device units.
+    pub fn points6d(&self) -> &'a [Point6d] {
+        &self.segment.point6d
+    }
+
+    fn unit_factor(&self) -> Option<f64> {
+        self.layer.resource.map(|resource| resource.unit_factor())
+    }
+
+    /// Returns the planar points as `[x, y]` in document units. Needs the resource.
+    pub fn points_scaled(&self) -> Option<impl Iterator<Item = [f64; 2]> + use<'a>> {
+        let f = self.unit_factor()?;
+        Some(
+            self.segment
+                .point
+                .iter()
+                .map(move |p| [p.x as f64 * f, p.y as f64 * f]),
+        )
+    }
+
+    /// Returns the hatch lines as `[x1, y1, x2, y2]` in document units. Needs the resource.
+    pub fn hatches_scaled(&self) -> Option<impl Iterator<Item = [f64; 4]> + use<'a>> {
+        let f = self.unit_factor()?;
+        Some(self.segment.hatch.iter().map(move |h| {
+            [
+                h.x1 as f64 * f,
+                h.y1 as f64 * f,
+                h.x2 as f64 * f,
+                h.y2 as f64 * f,
+            ]
+        }))
+    }
+
+    /// Returns the 3D points as `[x, y, z]` in document units. Needs the resource.
+    pub fn points3d_scaled(&self) -> Option<impl Iterator<Item = [f64; 3]> + use<'a>> {
+        let f = self.unit_factor()?;
+        Some(
+            self.segment
+                .point3d
+                .iter()
+                .map(move |p| [p.x as f64 * f, p.y as f64 * f, p.z as f64 * f]),
+        )
+    }
+
+    /// Returns the 6D points as (`[x, y, z]` in document units, normalized quaternion
+    /// `[i, j, k, w]`). An all-zero quaternion, which cannot be normalized, is returned as is.
+    /// Needs the resource.
+    pub fn points6d_scaled(&self) -> Option<impl Iterator<Item = ([f64; 3], [f64; 4])> + use<'a>> {
+        let f = self.unit_factor()?;
+        Some(self.segment.point6d.iter().map(move |p| {
+            let q = [p.i.value(), p.j.value(), p.k.value(), p.w.value()];
+            let norm = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let q = if norm > 0.0 { q.map(|v| v / norm) } else { q };
+            ([p.x as f64 * f, p.y as f64 * f, p.z as f64 * f], q)
+        }))
+    }
+}
+
 /// Returns an iterator over all color groups in the model.
 pub fn get_color_groups_from_model<'a>(
     model: &'a Model,
@@ -1821,9 +2330,10 @@ mod any_views {
     use super::{
         AnyShapeObjectView, BaseMaterialsView, BeamSetView, BooleanShapeView, ColorGroupView,
         ComponentView, ComponentsObjectView, CompositeMaterialsView, Disp2DGroupView,
-        Displacement2DView, DisplacementMeshObjectView, LatticeView, MeshObjectView, MetadataView,
-        ModelView, MultiPropertiesView, NormVectorGroupView, ObjectView, PolygonView, SliceRefView,
-        SliceStackView, SliceView, Texture2DGroupView, Texture2DView, TriangleSetView,
+        Displacement2DView, DisplacementMeshObjectView, LatticeView, LayerView, MeshObjectView,
+        MetadataView, ModelView, MultiPropertiesView, NormVectorGroupView, ObjectView, PolygonView,
+        SegmentView, SliceRefView, SliceStackView, SliceView, Texture2DGroupView, Texture2DView,
+        ToolpathLayerView, ToolpathProfileView, ToolpathResourceView, TriangleSetView,
     };
     use crate::model::domain::{
         any::AnyElement,
@@ -1952,6 +2462,77 @@ mod any_views {
         /// Foreign attributes and child elements of the individual `<t:refrange>` entries, by entry index.
         /// Requires the `any` feature.
         refrange_any_extensions: ItemAnyExtensions = set.triangle_refrange_any_extensions,
+    });
+
+    foreign_content_getters!(SegmentView {
+        /// Foreign attributes and child elements of the `<segment>` element. Requires the `any`
+        /// feature.
+        any_extensions: AnyExtensions = segment.any_extensions,
+    });
+
+    any_extensions_view_methods!(SegmentView);
+
+    impl<'a> SegmentView<'a> {
+        /// Foreign attributes of the individual points or lines of the segment's geometry, by
+        /// entry index. Requires the `any` feature.
+        pub fn entry_any_extensions(&self) -> &'a ItemAttributeExtensions {
+            use crate::model::domain::toolpath_layer::SegmentType;
+
+            match self.segment.segmenttype {
+                SegmentType::Loop | SegmentType::Polyline => &self.segment.point_any_extensions,
+                SegmentType::Hatch => &self.segment.hatch_any_extensions,
+                SegmentType::Polyline3d => &self.segment.point3d_any_extensions,
+                SegmentType::Polyline6d => &self.segment.point6d_any_extensions,
+            }
+        }
+    }
+
+    impl<'a> LayerView<'a> {
+        /// Foreign attributes of the `<layer>` element. Requires the `any` feature.
+        pub fn any_extensions(&self) -> &'a AnyAttributeExtensions {
+            &self.layer.any_extensions
+        }
+
+        /// Foreign attributes of the `<segments>` element, if present. Requires the `any` feature.
+        pub fn segments_any_extensions(&self) -> Option<&'a AnyAttributeExtensions> {
+            self.layer
+                .segments
+                .as_ref()
+                .map(|segments| &segments.any_extensions)
+        }
+
+        /// Foreign content of `<data>`, the vendor data of the layer, if present. Requires the
+        /// `any` feature.
+        pub fn data_any_extensions(&self) -> Option<&'a AnyExtensions> {
+            self.layer.data.as_ref().map(|data| &data.any_extensions)
+        }
+    }
+
+    foreign_content_getters!(ToolpathResourceView {
+        /// Foreign attributes of the `<tp:toolpathresource>` element. Requires the `any` feature.
+        any_extensions: AnyAttributeExtensions = resource.any_extensions,
+    });
+
+    impl<'a> ToolpathResourceView<'a> {
+        /// Foreign content of `<tp:toolpathdata>`, the vendor data of the resource, if present.
+        /// Requires the `any` feature.
+        pub fn data_any_extensions(&self) -> Option<&'a AnyExtensions> {
+            self.resource
+                .toolpathdata
+                .as_ref()
+                .map(|data| &data.any_extensions)
+        }
+    }
+
+    foreign_content_getters!(ToolpathProfileView {
+        /// Foreign attributes of the `<tp:toolpathprofile>` element, such as machine-specific
+        /// process parameters. Requires the `any` feature.
+        any_extensions: AnyAttributeExtensions = profile.any_extensions,
+    });
+
+    foreign_content_getters!(ToolpathLayerView {
+        /// Foreign attributes of the `<tp:toolpathlayer>` element. Requires the `any` feature.
+        any_extensions: AnyAttributeExtensions = layer.any_extensions,
     });
 
     foreign_content_getters!(Texture2DGroupView {

@@ -44,3 +44,7 @@ harness = false
 [[bench]]
 name = "threemf_writer"
 harness = false
+
+[[bench]]
+name = "toolpath_layer"
+harness = false

@@ -139,10 +139,12 @@ fn validate_simple_production_model_with_uuids() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         },
         build: Build {
             uuid: Some(UuidResource::from("96681a5d-5b0f-e592-8c51-da7ed587cb5f")),
+            toolpathid: Default::default(),
             item: vec![Item {
                 objectid: 1,
                 transform: None,
@@ -326,10 +328,12 @@ fn validate_production_model_with_components() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         },
         build: Build {
             uuid: Some(UuidResource::from("build-uuid-1234-5678-90ab-cdef12345678")),
+            toolpathid: Default::default(),
             item: vec![Item {
                 objectid: 3,
                 transform: None,

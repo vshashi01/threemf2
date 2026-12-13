@@ -1,9 +1,9 @@
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
 use crate::model::domain::xml::xml_struct;
-#[cfg(feature = "write")]
-use crate::threemf_namespaces::PROD_PREFIX;
 #[cfg(any(feature = "read", feature = "write"))]
-use crate::threemf_namespaces::{CORE_NS, PROD_NS};
+use crate::threemf_namespaces::{CORE_NS, PROD_NS, TOOLPATH_NS};
+#[cfg(feature = "write")]
+use crate::threemf_namespaces::{PROD_PREFIX, TOOLPATH_PREFIX};
 use crate::{
     model::domain::{
         any_extensions::{AnyAttributeExtensions, AnyExtensions},
@@ -11,7 +11,7 @@ use crate::{
         transform::Transform,
     },
     model::{
-        PathResource, StrResource, {ResourceId, UuidResource},
+        OptionalResourceId, PathResource, StrResource, {ResourceId, UuidResource},
     },
 };
 
@@ -29,6 +29,10 @@ pub struct Build {
     /// Uuid specified to this Build
     pub uuid: Option<UuidResource>,
 
+    /// Id of the toolpath resource used to fabricate this build (`tp:toolpathid`, Toolpath
+    /// extension).
+    pub toolpathid: OptionalResourceId,
+
     /// Field of items
     pub item: Vec<Item>,
 
@@ -43,8 +47,11 @@ xml_struct! {
     Build {
         tag: "build",
         ns: CORE_NS,
-        prefixes: [(PROD_PREFIX, PROD_NS)],
-        attributes: { uuid: Option<UuidResource> => (PROD_NS, "UUID") },
+        prefixes: [(PROD_PREFIX, PROD_NS), (TOOLPATH_PREFIX, TOOLPATH_NS)],
+        attributes: {
+            uuid: Option<UuidResource> => (PROD_NS, "UUID"),
+            toolpathid: OptionalResourceId => (TOOLPATH_NS),
+        },
         elements: { item: Vec<Item> },
         any: AnyAttributeExtensions,
     }
@@ -104,7 +111,7 @@ mod write_tests {
 
     use crate::{
         model::{PathResource, UuidResource},
-        threemf_namespaces::{CORE_NS, PROD_NS, PROD_PREFIX},
+        threemf_namespaces::{CORE_NS, PROD_NS, PROD_PREFIX, TOOLPATH_NS, TOOLPATH_PREFIX},
     };
 
     use super::{Build, Item};
@@ -150,10 +157,11 @@ mod write_tests {
     #[test]
     pub fn toxml_build_test() {
         let xml_string = format!(
-            r#"<build xmlns="{}" xmlns:{}="{}"><item objectid="6" partnumber="part_1" /><item objectid="6" partnumber="part_2" /></build>"#,
+            r#"<build xmlns="{}" xmlns:{}="{}" xmlns:{TOOLPATH_PREFIX}="{TOOLPATH_NS}"><item objectid="6" partnumber="part_1" /><item objectid="6" partnumber="part_2" /></build>"#,
             CORE_NS, PROD_PREFIX, PROD_NS
         );
         let build = Build {
+            toolpathid: Default::default(),
             uuid: None,
             item: vec![
                 Item {
@@ -183,10 +191,11 @@ mod write_tests {
     #[test]
     pub fn toxml_production_build_test() {
         let xml_string = format!(
-            r#"<build xmlns="{}" xmlns:{}="{}" {}:UUID="someUUID"><item objectid="6" partnumber="part_1" {}:UUID="someItemUUID1" /><item objectid="6" partnumber="part_2" {}:UUID="someItemUUID2" /></build>"#,
+            r#"<build xmlns="{}" xmlns:{}="{}" xmlns:{TOOLPATH_PREFIX}="{TOOLPATH_NS}" {}:UUID="someUUID"><item objectid="6" partnumber="part_1" {}:UUID="someItemUUID1" /><item objectid="6" partnumber="part_2" {}:UUID="someItemUUID2" /></build>"#,
             CORE_NS, PROD_PREFIX, PROD_NS, PROD_PREFIX, PROD_PREFIX, PROD_PREFIX
         );
         let build = Build {
+            toolpathid: Default::default(),
             uuid: Some(UuidResource::from("someUUID")),
             item: vec![
                 Item {
@@ -286,6 +295,7 @@ mod memory_optimized_read_tests {
         assert_eq!(
             build_string,
             Build {
+                toolpathid: Default::default(),
                 uuid: None,
                 item: vec![
                     Item {
@@ -327,6 +337,7 @@ mod memory_optimized_read_tests {
         assert_eq!(
             build_string,
             Build {
+                toolpathid: Default::default(),
                 uuid: Some(UuidResource::from("someBuildUUID")),
                 item: vec![
                     Item {

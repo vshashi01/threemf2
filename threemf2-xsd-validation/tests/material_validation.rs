@@ -163,10 +163,12 @@ fn validate_simple_colorgroup() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         },
         build: Build {
             uuid: None,
+            toolpathid: Default::default(),
             item: vec![Item {
                 objectid: 1,
                 transform: None,
@@ -327,10 +329,12 @@ fn validate_texture2d_with_uv_mapping() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         },
         build: Build {
             uuid: None,
+            toolpathid: Default::default(),
             item: vec![Item {
                 objectid: 1,
                 transform: None,
@@ -527,10 +531,12 @@ fn validate_multi_properties() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         },
         build: Build {
             uuid: None,
+            toolpathid: Default::default(),
             item: vec![Item {
                 objectid: 1,
                 transform: None,
@@ -687,10 +693,12 @@ fn validate_vertex_color_application() {
             displacement2d: Vec::new(),
             normvectorgroup: Vec::new(),
             disp2dgroup: Vec::new(),
+            toolpathresource: Default::default(),
             any_extensions: Default::default(),
         },
         build: Build {
             uuid: None,
+            toolpathid: Default::default(),
             item: vec![Item {
                 objectid: 1,
                 transform: None,

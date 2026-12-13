@@ -63,9 +63,19 @@ pub const DISPLACEMENT_NS: &str = "http://schemas.3mf.io/3dmanufacturing/displac
 /// Displacement extension XML prefix.
 pub const DISPLACEMENT_PREFIX: &str = "d";
 
+////////////////////////////////////////////////////////////////////////////////////
+/// Namespaces & Prefixes related to the Toolpath extension
+/// Toolpath extension namespace URI.
+pub const TOOLPATH_NS: &str = "http://schemas.3mf.io/3dmanufacturing/toolpath/2026/03";
+/// Toolpath extension XML prefix.
+pub const TOOLPATH_PREFIX: &str = "tp";
+/// OPC relationship type from a model part to the layer parts of its toolpath resources.
+pub const TOOLPATH_LAYER_RELATIONSHIP_TYPE: &str =
+    "http://schemas.3mf.io/3dmanufacturing/toolpath/2026/03/layer";
+
 /// The extensions modeled by this library. Their prefixes are declared on `<model>` and are
 /// never assigned to foreign namespaces.
-pub(crate) static KNOWN_EXTENSIONS: [ThreemfNamespace; 8] = [
+pub(crate) static KNOWN_EXTENSIONS: [ThreemfNamespace; 9] = [
     ThreemfNamespace::BeamLattice,
     ThreemfNamespace::BeamLatticeBalls,
     ThreemfNamespace::Boolean,
@@ -74,11 +84,12 @@ pub(crate) static KNOWN_EXTENSIONS: [ThreemfNamespace; 8] = [
     ThreemfNamespace::Prod,
     ThreemfNamespace::Slice,
     ThreemfNamespace::CoreTriangleSet,
+    ThreemfNamespace::Toolpath,
 ];
 
 /// `(prefix, namespace)` pairs of [`KNOWN_EXTENSIONS`].
 #[cfg(feature = "write")]
-pub(crate) fn known_extension_prefixes() -> [(&'static str, &'static str); 8] {
+pub(crate) fn known_extension_prefixes() -> [(&'static str, &'static str); 9] {
     KNOWN_EXTENSIONS
         .each_ref()
         .map(|n| (n.prefix().unwrap_or_default(), n.uri()))
@@ -114,6 +125,9 @@ pub enum ThreemfNamespace {
     /// Displacement extension
     Displacement,
 
+    /// Toolpath extension
+    Toolpath,
+
     /// Unknown namespace
     Unknown {
         /// XML prefix for the unknown namespace.
@@ -136,6 +150,7 @@ impl ThreemfNamespace {
             Self::CoreTriangleSet => CORE_TRIANGLESET_NS,
             Self::Material => MATERIAL_NS,
             Self::Displacement => DISPLACEMENT_NS,
+            Self::Toolpath => TOOLPATH_NS,
             Self::Unknown { prefix: _, uri } => uri,
         }
     }
@@ -154,6 +169,7 @@ impl ThreemfNamespace {
             Self::CoreTriangleSet => Some(CORE_TRIANGLESET_PREFIX),
             Self::Material => Some(MATERIAL_PREFIX),
             Self::Displacement => Some(DISPLACEMENT_PREFIX),
+            Self::Toolpath => Some(TOOLPATH_PREFIX),
             Self::Unknown { prefix, uri: _ } => Some(prefix),
         }
     }

@@ -65,6 +65,9 @@ pub enum RelationshipType {
     /// Represents a model part in the package.
     Model,
 
+    /// Represents a toolpath layer part (Toolpath extension), referenced by a model part.
+    ToolpathLayer,
+
     /// Represents an unknown part currently by this library
     /// The namespaces of the relationship type is stored in the tuple.
     Unknown(StrResource),
@@ -73,6 +76,7 @@ pub enum RelationshipType {
 const THUMBNAIL_TYPE_NS: &str =
     "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail";
 const MODEL_TYPE_NS: &str = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel";
+const TOOLPATH_LAYER_TYPE_NS: &str = crate::threemf_namespaces::TOOLPATH_LAYER_RELATIONSHIP_TYPE;
 
 #[cfg(feature = "write")]
 impl ToXml for RelationshipType {
@@ -84,6 +88,7 @@ impl ToXml for RelationshipType {
         let ns_str = match self {
             Self::Thumbnail => THUMBNAIL_TYPE_NS,
             Self::Model => MODEL_TYPE_NS,
+            Self::ToolpathLayer => TOOLPATH_LAYER_TYPE_NS,
             Self::Unknown(value) => value,
         };
 
@@ -118,6 +123,7 @@ impl<'xml> FromXml<'xml> for RelationshipType {
         match value.into_owned().as_ref() {
             THUMBNAIL_TYPE_NS => *into = Some(Self::Thumbnail),
             MODEL_TYPE_NS => *into = Some(Self::Model),
+            TOOLPATH_LAYER_TYPE_NS => *into = Some(Self::ToolpathLayer),
             value => *into = Some(Self::Unknown(value.into())),
         }
 
@@ -134,6 +140,7 @@ impl From<String> for RelationshipType {
         match value.as_ref() {
             THUMBNAIL_TYPE_NS => Self::Thumbnail,
             MODEL_TYPE_NS => Self::Model,
+            TOOLPATH_LAYER_TYPE_NS => Self::ToolpathLayer,
             value => Self::Unknown(value.into()),
         }
     }
