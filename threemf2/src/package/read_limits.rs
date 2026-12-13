@@ -43,6 +43,10 @@ impl Default for ReadLimits {
     }
 }
 
+/// The most bytes reserved before reading a file. The size the archive claims for a file is not
+/// checked against its data, so a larger claim only grows the buffer as the bytes arrive.
+const MAX_INITIAL_CAPACITY: u64 = 1 << 20;
+
 /// The bytes still allowed while reading a package.
 pub(crate) struct ReadBudget {
     max_part_size: u64,
@@ -68,8 +72,8 @@ impl ReadBudget {
 
     /// Reads the whole file `name`, failing once a limit is passed.
     ///
-    /// `size_hint` is the size the archive claims; it only sets the first allocation, capped by
-    /// the limit.
+    /// `size_hint` is the size the archive claims; it only sets the first allocation, capped at
+    /// the limit and at [MAX_INITIAL_CAPACITY].
     pub(crate) fn read_bytes(
         &mut self,
         file: impl Read,
@@ -77,7 +81,7 @@ impl ReadBudget {
         size_hint: u64,
     ) -> Result<Vec<u8>, Error> {
         let limit = self.max_part_size.min(self.package_left);
-        let mut bytes = Vec::with_capacity(size_hint.min(limit) as usize);
+        let mut bytes = Vec::with_capacity(size_hint.min(limit).min(MAX_INITIAL_CAPACITY) as usize);
         file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
         let read = bytes.len() as u64;
         if read > limit {
@@ -162,6 +166,15 @@ mod tests {
             budget.read_bytes(bomb, "bomb", 10),
             Err(Error::ReadLimitExceeded(_))
         ));
+    }
+
+    #[test]
+    fn a_false_size_claim_reserves_little() {
+        // Reserving the claimed size would abort the process.
+        let mut budget = ReadBudget::new(ReadLimits::UNLIMITED);
+        let bytes = budget.read_bytes(&b"abcd"[..], "a", u64::MAX).unwrap();
+        assert_eq!(bytes, b"abcd");
+        assert!(bytes.capacity() <= MAX_INITIAL_CAPACITY as usize);
     }
 
     #[test]
