@@ -29,6 +29,7 @@
   - `xml_list!` ([xml/list.rs](threemf2/src/model/domain/xml/list.rs)) for numerous list elements such as `<vertices>`
   - `fast_item!` / `xml_item!` ([xml/item.rs](threemf2/src/model/domain/xml/item.rs)) for their entries
   - The generated code only lists the fields and calls the functions in [xml/rt.rs](threemf2/src/model/domain/xml/rt.rs); put new reading or writing logic there, not in the macros
+- **Fast list reading**: the package readers read the numerous lists (mesh, slice, displacement and beam lattice entries) with a byte scanner before instant-xml ([xml/fast_lists.rs](threemf2/src/model/domain/xml/fast_lists.rs)), and fall back to the generic reader for anything else. For a new numerous list, add a `Spec` with an entry reader that builds the entry exactly as its `fast_item!` (lenient) or `xml_item!` (strict) reader would, and cover it in [fast_lists_io.rs](threemf2/tests/fast_lists_io.rs)
 - **Foreign content (`any` feature)**: Wherever the 3MF schemas allow `xs:any` / `xs:anyAttribute`, the type has an `any_extensions` field (`AnyExtensions`, `AnyAttributeExtensions` or `AnyElementExtensions`) and list types keep per-entry content in an `ItemAttributeExtensions` or `ItemAnyExtensions` table. These fields always exist and stay empty without the `any` feature. When adding a slot:
   - Expose it in the builder ([builder.rs](threemf2/src/model/builder.rs)) and the query views ([query.rs](threemf2/src/model/query.rs)) with the macros in [foreign/any_extensions.rs](threemf2/src/model/domain/foreign/any_extensions.rs):
     - A builder or view of the element that owns an `AnyExtensions` slot gets `any_extensions_builder_methods!` (`any_attribute` / `any_element`) or `any_extensions_view_methods!` (the view needs an inherent `fn any_extensions(&self) -> &'a AnyExtensions`)
@@ -60,7 +61,7 @@ The workspace has the `threemf2` crate plus `threemf2-tests` (integration tests 
 - `threemf2/src/model/domain/`: Core 3MF data structures (model, object, mesh, resources, build, beamlattice, slice, material, etc.) and, in submodules, foreign content (`foreign/`, public as `any`, `any_extensions` and `skipped`) and the XML macros (`xml/`)
 - `threemf2/src/model/builder.rs`, `threemf2/src/model/query.rs`: Model builder and query views
 - `threemf2/src/package/`: Package I/O (ThreemfPackage, ThreemfPackageLazyReader, package builder, query helpers)
-- `threemf2/tests/`: Integration tests (core_io, production_io, beamlattice_io, slice_io, material_io, displacement_io, boolean_io, toolpath_io, toolpath_layer_io, any_io, any_items_io, any_unbounded_io, package_any_io, duplicate_relationships_io, read_limits_io, roundtrip)
+- `threemf2/tests/`: Integration tests (core_io, production_io, beamlattice_io, slice_io, material_io, displacement_io, boolean_io, toolpath_io, toolpath_layer_io, any_io, any_items_io, any_unbounded_io, package_any_io, duplicate_relationships_io, fast_lists_io, read_limits_io, roundtrip)
 - `threemf2/examples/`: Feature-specific examples (write, unpack, package_read, builder, query, extension_element, etc.)
 - `threemf2-benches/benches/`: Performance benchmarks
 
