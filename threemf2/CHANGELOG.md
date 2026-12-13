@@ -5,10 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.5.0 (2026-12-13)
 
 <csr-id-4871421d0b30a596adca57800c6cefc9d2d98f5f/>
 <csr-id-47f8d04d913a6057e55dd47c2f54ee89a3d56381/>
+
+
+<csr-id-47f8d04d913a6057e55dd47c2f54ee89a3d56381/>
+
+### Chore
+
+ - <csr-id-053f1eac2d9652bd6eab707740846b5d4b8ac528/> Prepare threemf2 0.5.0 and document the release process
 
 ### New Features
 
@@ -58,9 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <csr-read-only-do-not-edit/>
 
- - 8 commits contributed to the release.
- - 8 commits were understood as [conventional](https://www.conventionalcommits.org).
- - 8 unique issues were worked on: [#52](https://github.com/vshashi01/threemf2/issues/52), [#53](https://github.com/vshashi01/threemf2/issues/53), [#54](https://github.com/vshashi01/threemf2/issues/54), [#55](https://github.com/vshashi01/threemf2/issues/55), [#56](https://github.com/vshashi01/threemf2/issues/56), [#57](https://github.com/vshashi01/threemf2/issues/57), [#59](https://github.com/vshashi01/threemf2/issues/59), [#68](https://github.com/vshashi01/threemf2/issues/68)
+ - 9 commits contributed to the release.
+ - 9 commits were understood as [conventional](https://www.conventionalcommits.org).
+ - 9 unique issues were worked on: [#52](https://github.com/vshashi01/threemf2/issues/52), [#53](https://github.com/vshashi01/threemf2/issues/53), [#54](https://github.com/vshashi01/threemf2/issues/54), [#55](https://github.com/vshashi01/threemf2/issues/55), [#56](https://github.com/vshashi01/threemf2/issues/56), [#57](https://github.com/vshashi01/threemf2/issues/57), [#59](https://github.com/vshashi01/threemf2/issues/59), [#68](https://github.com/vshashi01/threemf2/issues/68), [#70](https://github.com/vshashi01/threemf2/issues/70)
 
 ### Commit Details
 
@@ -84,6 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - Add the Toolpath extension ([`4871421`](https://github.com/vshashi01/threemf2/commit/4871421d0b30a596adca57800c6cefc9d2d98f5f))
  * **[#68](https://github.com/vshashi01/threemf2/issues/68)**
     - Read each relationship target once and check the last segment of package paths ([`3051a74`](https://github.com/vshashi01/threemf2/commit/3051a74c8adf1b1781fc7c78d8c9474ca96c6799))
+ * **[#70](https://github.com/vshashi01/threemf2/issues/70)**
+    - Prepare threemf2 0.5.0 and document the release process ([`053f1ea`](https://github.com/vshashi01/threemf2/commit/053f1eac2d9652bd6eab707740846b5d4b8ac528))
 </details>
 
 ## 0.4.1 (2026-08-17)
