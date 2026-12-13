@@ -18,6 +18,13 @@ pub mod domain;
 mod error;
 pub use error::Error;
 
+#[cfg(feature = "package-read")]
+mod read_limits;
+#[cfg(feature = "package-read")]
+pub(crate) use read_limits::ReadBudget;
+#[cfg(feature = "package-read")]
+pub use read_limits::ReadLimits;
+
 #[cfg(feature = "package-write")]
 pub mod builder;
 #[cfg(feature = "package-write")]

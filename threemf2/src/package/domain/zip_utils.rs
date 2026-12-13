@@ -11,6 +11,7 @@ use crate::{
             content_types::{ContentTypes, DefaultContentTypeEnum},
             relationship::Relationships,
         },
+        read_limits::ReadBudget,
     },
 };
 
@@ -71,22 +72,35 @@ impl XmlDeserializer {
     }
 }
 
+/// Reads the whole file as UTF-8 text within the limits of `budget`.
 pub(crate) fn read_zipfile_to_string<R: Read>(
     file: &mut zip::read::ZipFile<'_, R>,
+    budget: &mut ReadBudget,
 ) -> Result<String, Error> {
-    let size_hint = file.size() as usize;
-    let mut xml_string = String::with_capacity(size_hint);
-    file.read_to_string(&mut xml_string)?;
-    Ok(xml_string)
+    let name = String::from_utf8_lossy(file.name_raw()).into_owned();
+    let size_hint = file.size();
+    budget.read_string(file, &name, size_hint)
+}
+
+/// Reads the whole file as bytes within the limits of `budget`.
+pub(crate) fn read_zipfile_to_bytes<R: Read>(
+    file: &mut zip::read::ZipFile<'_, R>,
+    budget: &mut ReadBudget,
+) -> Result<Vec<u8>, Error> {
+    let name = String::from_utf8_lossy(file.name_raw()).into_owned();
+    let size_hint = file.size();
+    budget.read_bytes(file, &name, size_hint)
 }
 
 pub(crate) fn setup_archive_and_content_types<R: Read + Seek>(
     reader: R,
     deserializer: XmlDeserializer,
+    budget: &mut ReadBudget,
 ) -> Result<(ZipArchive<R>, ContentTypes, String, PathResource), Error> {
     let mut zip = ZipArchive::new(reader)?;
 
-    let (content_types, content_types_string) = parse_content_types(&mut zip, deserializer)?;
+    let (content_types, content_types_string) =
+        parse_content_types(&mut zip, deserializer, budget)?;
     let rels_ext = determine_relationships_extension(&content_types);
 
     //let root_rels_filename = "_rels/.{extension}".replace("{extension}", &rels_ext);
@@ -103,11 +117,12 @@ pub(crate) fn setup_archive_and_content_types<R: Read + Seek>(
 fn parse_content_types<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     deserializer: XmlDeserializer,
+    budget: &mut ReadBudget,
 ) -> Result<(ContentTypes, String), Error> {
     let content_types_file = zip.by_name("[Content_Types].xml");
     match content_types_file {
         Ok(mut file) => {
-            let xml_string = read_zipfile_to_string(&mut file)?;
+            let xml_string = read_zipfile_to_string(&mut file, budget)?;
             let content_types = deserializer.deserialize_content_types(&xml_string)?;
             Ok((content_types, xml_string))
         }
@@ -137,6 +152,7 @@ pub(crate) fn unrelated_part_paths<R: Read + Seek>(
     root_rels_filename: &PathResource,
     relationships: &std::collections::HashMap<PathResource, Relationships>,
     deserializer: &XmlDeserializer,
+    budget: &mut ReadBudget,
 ) -> Result<Vec<PathResource>, Error> {
     use std::collections::HashSet;
 
@@ -158,7 +174,7 @@ pub(crate) fn unrelated_part_paths<R: Read + Seek>(
             Some(rels) => add_targets(&mut related, rels),
             None => add_targets(
                 &mut related,
-                &relationships_from_zip_by_name(zip, &rels_path, deserializer)?,
+                &relationships_from_zip_by_name(zip, &rels_path, deserializer, budget)?,
             ),
         }
     }
@@ -193,11 +209,10 @@ pub(crate) fn unrelated_part_paths<R: Read + Seek>(
 pub(crate) fn read_bytes<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     path: &PathResource,
+    budget: &mut ReadBudget,
 ) -> Result<Vec<u8>, Error> {
     let mut file = zip.by_name(path.as_str_without_leading_slash())?;
-    let mut bytes = Vec::with_capacity(file.size() as usize);
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
+    read_zipfile_to_bytes(&mut file, budget)
 }
 
 /// Find all relationship files in the archive (excluding the root relationships file)
@@ -236,8 +251,9 @@ pub(crate) fn discover_relationship_files<R: Read + Seek>(
 pub(crate) fn relationships_from_zipfile<R: Read>(
     mut file: zip::read::ZipFile<'_, R>,
     deserializer: &XmlDeserializer,
+    budget: &mut ReadBudget,
 ) -> Result<Relationships, Error> {
-    let xml_string = read_zipfile_to_string(&mut file)?;
+    let xml_string = read_zipfile_to_string(&mut file, budget)?;
     deserializer.deserialize_relationships(&xml_string)
 }
 
@@ -245,10 +261,11 @@ pub(crate) fn relationships_from_zip_by_name<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     zip_filename: &PathResource,
     deserializer: &XmlDeserializer,
+    budget: &mut ReadBudget,
 ) -> Result<Relationships, Error> {
     let rels_file = zip.by_name(zip_filename.as_str_without_leading_slash());
     match rels_file {
-        Ok(file) => relationships_from_zipfile(file, deserializer),
+        Ok(file) => relationships_from_zipfile(file, deserializer, budget),
         Err(err) => Err(Error::Zip(err)),
     }
 }

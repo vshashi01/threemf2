@@ -1,0 +1,188 @@
+//! Limits on how much a package reader unpacks from the archive.
+
+use std::io::Read;
+
+use crate::package::Error;
+
+/// The most bytes a package reader unpacks from the archive.
+///
+/// A ZIP entry can unpack to far more than its compressed size (a "zip bomb"), so the readers
+/// count the bytes they actually unpack, not the sizes the archive claims, and return
+/// [`Error::ReadLimitExceeded`] once a limit is passed.
+///
+/// - [`ThreemfPackage`](crate::package::ThreemfPackage) applies both limits: `max_part_size` to
+///   each file it reads and `max_package_size` to all of them together.
+/// - [`ThreemfPackageLazyReader`](crate::package::ThreemfPackageLazyReader) applies
+///   `max_package_size` to what it reads when opening the package (`[Content_Types].xml` and the
+///   relationships files) and `max_part_size` to each file it reads afterwards.
+///
+/// The defaults allow 1 GiB per file and 4 GiB per package. Lower them when reading files you do
+/// not trust, for example uploads on a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadLimits {
+    /// The most bytes unpacked from one file of the archive.
+    pub max_part_size: u64,
+    /// The most bytes unpacked from all files of the archive together.
+    pub max_package_size: u64,
+}
+
+impl ReadLimits {
+    /// No limits: every file is read whole, whatever its size.
+    pub const UNLIMITED: Self = Self {
+        max_part_size: u64::MAX,
+        max_package_size: u64::MAX,
+    };
+}
+
+impl Default for ReadLimits {
+    fn default() -> Self {
+        Self {
+            max_part_size: 1 << 30,
+            max_package_size: 4 << 30,
+        }
+    }
+}
+
+/// The bytes still allowed while reading a package.
+pub(crate) struct ReadBudget {
+    max_part_size: u64,
+    package_left: u64,
+}
+
+impl ReadBudget {
+    /// A budget for both limits, for reading a whole package.
+    pub(crate) fn new(limits: ReadLimits) -> Self {
+        Self {
+            max_part_size: limits.max_part_size,
+            package_left: limits.max_package_size,
+        }
+    }
+
+    /// A budget for the part limit only, for reading one file.
+    pub(crate) fn per_part(limits: ReadLimits) -> Self {
+        Self {
+            max_part_size: limits.max_part_size,
+            package_left: u64::MAX,
+        }
+    }
+
+    /// Reads the whole file `name`, failing once a limit is passed.
+    ///
+    /// `size_hint` is the size the archive claims; it only sets the first allocation, capped by
+    /// the limit.
+    pub(crate) fn read_bytes(
+        &mut self,
+        file: impl Read,
+        name: &str,
+        size_hint: u64,
+    ) -> Result<Vec<u8>, Error> {
+        let limit = self.max_part_size.min(self.package_left);
+        let mut bytes = Vec::with_capacity(size_hint.min(limit) as usize);
+        file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+        let read = bytes.len() as u64;
+        if read > limit {
+            let (what, limit) = if self.max_part_size <= self.package_left {
+                ("file", self.max_part_size)
+            } else {
+                ("package", self.package_left)
+            };
+            return Err(Error::ReadLimitExceeded(format!(
+                "reading {name} passes the {what} limit of {limit} bytes"
+            )));
+        }
+        self.package_left -= read;
+        Ok(bytes)
+    }
+
+    /// Reads the whole file `name` as UTF-8 text, failing once a limit is passed.
+    pub(crate) fn read_string(
+        &mut self,
+        file: impl Read,
+        name: &str,
+        size_hint: u64,
+    ) -> Result<String, Error> {
+        let bytes = self.read_bytes(file, name, size_hint)?;
+        String::from_utf8(bytes).map_err(|_| {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{name} is not valid UTF-8"),
+            ))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn limits(part: u64, package: u64) -> ReadLimits {
+        ReadLimits {
+            max_part_size: part,
+            max_package_size: package,
+        }
+    }
+
+    #[test]
+    fn reads_up_to_the_part_limit() {
+        let mut budget = ReadBudget::new(limits(4, 100));
+        assert_eq!(budget.read_bytes(&b"abcd"[..], "a", 4).unwrap(), b"abcd");
+        assert_eq!(budget.package_left, 96);
+    }
+
+    #[test]
+    fn fails_past_the_part_limit() {
+        let mut budget = ReadBudget::new(limits(4, 100));
+        let err = budget
+            .read_bytes(&b"abcde"[..], "/3D/a.model", 4)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Read limit exceeded: reading /3D/a.model passes the file limit of 4 bytes"
+        );
+    }
+
+    #[test]
+    fn fails_past_the_package_limit() {
+        let mut budget = ReadBudget::new(limits(10, 12));
+        budget.read_bytes(&b"abcdefgh"[..], "a", 0).unwrap();
+        let err = budget.read_bytes(&b"abcde"[..], "b", 0).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Read limit exceeded: reading b passes the package limit of 4 bytes"
+        );
+    }
+
+    #[test]
+    fn counts_unpacked_bytes_not_the_claimed_size() {
+        let mut budget = ReadBudget::new(limits(1 << 20, u64::MAX));
+        let bomb = std::io::repeat(b'a').take(10 << 20);
+        assert!(matches!(
+            budget.read_bytes(bomb, "bomb", 10),
+            Err(Error::ReadLimitExceeded(_))
+        ));
+    }
+
+    #[test]
+    fn per_part_budget_ignores_the_package_limit() {
+        let mut budget = ReadBudget::per_part(limits(8, 4));
+        budget.read_bytes(&b"abcdefgh"[..], "a", 8).unwrap();
+        budget.read_bytes(&b"abcdefgh"[..], "b", 8).unwrap();
+    }
+
+    #[test]
+    fn unlimited_reads_everything() {
+        let mut budget = ReadBudget::new(ReadLimits::UNLIMITED);
+        assert_eq!(budget.read_string(&b"<a/>"[..], "a", 4).unwrap(), "<a/>");
+    }
+
+    #[test]
+    fn rejects_text_that_is_not_utf8() {
+        let mut budget = ReadBudget::new(ReadLimits::default());
+        assert!(matches!(
+            budget.read_string(&[0xff, 0xfe][..], "a", 2),
+            Err(Error::Io(_))
+        ));
+    }
+}
