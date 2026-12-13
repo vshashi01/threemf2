@@ -42,7 +42,9 @@
 - **Lazy Loading**: Use `with_model()` pattern for accessing models; prefer `CachePolicy::NoCache` for memory-constrained environments
 - **Error handling**: Use `thiserror` for error types; see [error.rs](threemf2/src/package/error.rs) for the Error enum pattern
 - **Naming**: Snake_case for files/functions, PascalCase for types/enums, SCREAMING_SNAKE_CASE for constants
-- **Tests**: Integration tests in `tests/` with feature gates; use `pretty_assertions` for test assertions; no doc tests are added
+- **Tests**: Use `pretty_assertions` for test assertions; no doc tests are added
+  - **Unit tests in the domain module**: each module in `model/domain/` tests the XML of its own types in `#[cfg(test)]` modules gated on `write` (`toxml_*_test`) and `read` (`fromxml_*_test`). Cover every struct, every enum value, optional attributes left out, and the inputs that must fail (unknown enum values, missing required attributes, invalid numbers)
+  - **Integration tests in `tests/`** with feature gates: whole documents and packages, the builder, the views and foreign content
 - **Documentation**: Add doc comments (`///`) for public APIs; reference file paths as `[Type](src/path/file.rs)`
 - **Changelog**: Maintain Changelog.md following [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format; update for each release with categorized changes (Added, Changed, Fixed, etc.)
 - **Clippy**: Code must pass `clippy --all-targets --all-features -- -D warnings` (warnings are errors in CI)
@@ -103,6 +105,7 @@ package.with_model("path/to/model.model", |model| {
 
 ## Testing Strategy
 
+- **Unit tests**: The XML of each domain type, in its module in `model/domain/`
 - **Integration tests**: End-to-end functionality in `tests/`
 - **Third-party compatibility**: Real-world 3MF file testing
 - **Roundtrip testing**: Write → read verification

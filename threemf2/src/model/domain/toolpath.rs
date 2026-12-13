@@ -479,3 +479,405 @@ xml_struct! {
         any: (),
     }
 }
+
+/// Values and their XML shared by the read and write tests.
+#[cfg(all(test, any(feature = "read", feature = "write")))]
+mod fixtures {
+    use crate::model::ResourceIndexCollection;
+    use crate::threemf_namespaces::TOOLPATH_NS;
+
+    use super::{
+        LaserSource, LaserSources, ModifierFactor, ModifierType, SyncGroup, ToolpathData,
+        ToolpathLayer, ToolpathLayers, ToolpathProfile, ToolpathProfileModifier, ToolpathProfiles,
+        ToolpathResource, ToolpathType,
+    };
+
+    /// Every `ToolpathType` with its XML value.
+    pub const TOOLPATH_TYPES: [(ToolpathType, &str); 3] = [
+        (ToolpathType::Planar, "planar"),
+        (ToolpathType::ThreeAxis, "3axis"),
+        (ToolpathType::SixAxis, "6axis"),
+    ];
+
+    /// A resource with only its required attributes.
+    pub fn minimal_resource() -> (ToolpathResource, String) {
+        (
+            ToolpathResource {
+                id: 10,
+                uuid: "22222222-2222-2222-2222-222222222222".into(),
+                unitfactor: 0.001.into(),
+                toolpathtype: None,
+                lasersources: None,
+                toolpathprofiles: None,
+                toolpathlayers: None,
+                toolpathdata: None,
+                any_extensions: Default::default(),
+            },
+            format!(
+                r#"<toolpathresource xmlns="{TOOLPATH_NS}" id="10" uuid="22222222-2222-2222-2222-222222222222" unitfactor="0.001" />"#
+            ),
+        )
+    }
+
+    /// A resource with every child element.
+    pub fn full_resource() -> (ToolpathResource, String) {
+        let (profiles, _) = profiles();
+        let (lasers, _) = laser_sources();
+        let (layers, _) = layers();
+        (
+            ToolpathResource {
+                toolpathtype: Some(ToolpathType::ThreeAxis),
+                lasersources: Some(lasers),
+                toolpathprofiles: Some(profiles),
+                toolpathlayers: Some(layers),
+                toolpathdata: Some(ToolpathData::default()),
+                ..minimal_resource().0
+            },
+            format!(
+                r#"<toolpathresource xmlns="{TOOLPATH_NS}" id="10" uuid="22222222-2222-2222-2222-222222222222" unitfactor="0.001" toolpathtype="3axis">{}{}{}<toolpathdata /></toolpathresource>"#,
+                LASER_SOURCES_XML, PROFILES_XML, LAYERS_XML
+            ),
+        )
+    }
+
+    const LASER_SOURCES_XML: &str = r#"<lasersources default="1"><lasersource index="0" name="left" minx="-100" maxx="100" miny="-50" maxy="50" cornerradius="5" /><lasersource index="1" name="right" centerx="200" centery="0" /><syncgroup id="1" lasers="0 1" /></lasersources>"#;
+
+    /// Two lasers, one with a scan field and one with a center, and a sync group.
+    pub fn laser_sources() -> (LaserSources, String) {
+        (
+            LaserSources {
+                default_laser: Some(1),
+                lasersource: vec![
+                    LaserSource {
+                        index: 0,
+                        name: "left".into(),
+                        minx: Some(-100),
+                        maxx: Some(100),
+                        miny: Some(-50),
+                        maxy: Some(50),
+                        centerx: None,
+                        centery: None,
+                        cornerradius: Some(5),
+                    },
+                    LaserSource {
+                        index: 1,
+                        name: "right".into(),
+                        minx: None,
+                        maxx: None,
+                        miny: None,
+                        maxy: None,
+                        centerx: Some(200),
+                        centery: Some(0),
+                        cornerradius: None,
+                    },
+                ],
+                syncgroup: vec![SyncGroup {
+                    id: 1,
+                    lasers: ResourceIndexCollection::from_vec(vec![0, 1]),
+                }],
+            },
+            with_ns(LASER_SOURCES_XML, "lasersources"),
+        )
+    }
+
+    const PROFILES_XML: &str = r#"<toolpathprofiles><toolpathprofile uuid="33333333-3333-3333-3333-333333333333" name="laser" laserpower="200" laserspeed="800" jumpspeed="2000" laserfocus="-0.5" spotradius="0.05" laserindex="0" prewaittime="10" postwaittime="20"><modifier attribute="laserpower" type="constant" minvalue="0" maxvalue="300" factor="e" /><modifier attribute="laserspeed" type="linear" minvalue="100" maxvalue="900" factor="f" /><modifier attribute="laserfocus" type="nonlinear" minvalue="-1" maxvalue="1" factor="g" /><modifier attribute="spotradius" type="constant" minvalue="0.01" maxvalue="0.1" factor="h" /></toolpathprofile><toolpathprofile uuid="44444444-4444-4444-4444-444444444444" name="bead" depositionspeed="25" beadwidth="0.4" beadheight="0.2" /></toolpathprofiles>"#;
+
+    fn modifier(
+        attribute: &str,
+        modifiertype: ModifierType,
+        minvalue: f64,
+        maxvalue: f64,
+        factor: ModifierFactor,
+    ) -> ToolpathProfileModifier {
+        ToolpathProfileModifier {
+            attribute: attribute.into(),
+            modifiertype,
+            minvalue: minvalue.into(),
+            maxvalue: maxvalue.into(),
+            factor,
+            any_extensions: Default::default(),
+        }
+    }
+
+    /// A laser profile with every laser attribute and modifiers using every modifier type and
+    /// factor, and a deposition profile.
+    pub fn profiles() -> (ToolpathProfiles, String) {
+        (
+            ToolpathProfiles {
+                toolpathprofile: vec![
+                    ToolpathProfile {
+                        uuid: "33333333-3333-3333-3333-333333333333".into(),
+                        name: "laser".into(),
+                        laserpower: Some(200.0.into()),
+                        laserspeed: Some(800.0.into()),
+                        jumpspeed: Some(2000.0.into()),
+                        laserfocus: Some((-0.5).into()),
+                        spotradius: Some(0.05.into()),
+                        laserindex: Some(0),
+                        depositionspeed: None,
+                        beadwidth: None,
+                        beadheight: None,
+                        prewaittime: Some(10.0.into()),
+                        postwaittime: Some(20.0.into()),
+                        modifier: vec![
+                            modifier(
+                                "laserpower",
+                                ModifierType::Constant,
+                                0.0,
+                                300.0,
+                                ModifierFactor::E,
+                            ),
+                            modifier(
+                                "laserspeed",
+                                ModifierType::Linear,
+                                100.0,
+                                900.0,
+                                ModifierFactor::F,
+                            ),
+                            modifier(
+                                "laserfocus",
+                                ModifierType::Nonlinear,
+                                -1.0,
+                                1.0,
+                                ModifierFactor::G,
+                            ),
+                            modifier(
+                                "spotradius",
+                                ModifierType::Constant,
+                                0.01,
+                                0.1,
+                                ModifierFactor::H,
+                            ),
+                        ],
+                        any_extensions: Default::default(),
+                    },
+                    ToolpathProfile {
+                        uuid: "44444444-4444-4444-4444-444444444444".into(),
+                        name: "bead".into(),
+                        laserpower: None,
+                        laserspeed: None,
+                        jumpspeed: None,
+                        laserfocus: None,
+                        spotradius: None,
+                        laserindex: None,
+                        depositionspeed: Some(25.0.into()),
+                        beadwidth: Some(0.4.into()),
+                        beadheight: Some(0.2.into()),
+                        prewaittime: None,
+                        postwaittime: None,
+                        modifier: vec![],
+                        any_extensions: Default::default(),
+                    },
+                ],
+            },
+            with_ns(PROFILES_XML, "toolpathprofiles"),
+        )
+    }
+
+    const LAYERS_XML: &str = r#"<toolpathlayers zbottom="0"><toolpathlayer ztop="30" path="/Toolpath/Layers/layer00001.xml" /><toolpathlayer path="/Toolpath/Layers/layer00002.xml" /></toolpathlayers>"#;
+
+    /// Two layer references, the second without `ztop`.
+    pub fn layers() -> (ToolpathLayers, String) {
+        (
+            ToolpathLayers {
+                zbottom: Some(0),
+                toolpathlayer: vec![
+                    ToolpathLayer {
+                        ztop: Some(30),
+                        path: "/Toolpath/Layers/layer00001.xml".try_into().unwrap(),
+                        any_extensions: Default::default(),
+                    },
+                    ToolpathLayer {
+                        ztop: None,
+                        path: "/Toolpath/Layers/layer00002.xml".try_into().unwrap(),
+                        any_extensions: Default::default(),
+                    },
+                ],
+            },
+            with_ns(LAYERS_XML, "toolpathlayers"),
+        )
+    }
+
+    /// Adds the default namespace declaration to the root element of `xml`.
+    pub fn with_ns(xml: &str, tag: &str) -> String {
+        xml.replacen(
+            &format!("<{tag}"),
+            &format!(r#"<{tag} xmlns="{TOOLPATH_NS}""#),
+            1,
+        )
+    }
+}
+
+#[cfg(all(test, feature = "write"))]
+mod write_tests {
+    use instant_xml::to_string;
+    use pretty_assertions::assert_eq;
+
+    use crate::threemf_namespaces::TOOLPATH_NS;
+
+    use super::fixtures::{
+        TOOLPATH_TYPES, full_resource, laser_sources, layers, minimal_resource, profiles,
+    };
+    use super::{ToolpathData, ToolpathResource};
+
+    #[test]
+    fn toxml_minimal_toolpathresource_test() {
+        let (resource, xml) = minimal_resource();
+        assert_eq!(to_string(&resource).unwrap(), xml);
+    }
+
+    #[test]
+    fn toxml_full_toolpathresource_test() {
+        let (resource, xml) = full_resource();
+        assert_eq!(to_string(&resource).unwrap(), xml);
+    }
+
+    #[test]
+    fn toxml_toolpathtype_values_test() {
+        for (toolpathtype, value) in TOOLPATH_TYPES {
+            let resource = ToolpathResource {
+                toolpathtype: Some(toolpathtype),
+                ..minimal_resource().0
+            };
+            let xml = to_string(&resource).unwrap();
+            assert!(
+                xml.contains(&format!(r#" toolpathtype="{value}""#)),
+                "{toolpathtype:?}: {xml}"
+            );
+        }
+    }
+
+    #[test]
+    fn toxml_lasersources_test() {
+        let (lasers, xml) = laser_sources();
+        assert_eq!(to_string(&lasers).unwrap(), xml);
+    }
+
+    #[test]
+    fn toxml_toolpathprofiles_test() {
+        let (profiles, xml) = profiles();
+        assert_eq!(to_string(&profiles).unwrap(), xml);
+    }
+
+    #[test]
+    fn toxml_toolpathlayers_test() {
+        let (layers, xml) = layers();
+        assert_eq!(to_string(&layers).unwrap(), xml);
+    }
+
+    #[test]
+    fn toxml_empty_toolpathdata_test() {
+        assert_eq!(
+            to_string(&ToolpathData::default()).unwrap(),
+            format!(r#"<toolpathdata xmlns="{TOOLPATH_NS}" />"#)
+        );
+    }
+}
+
+#[cfg(all(test, feature = "read"))]
+mod read_tests {
+    use instant_xml::from_str;
+    use pretty_assertions::assert_eq;
+
+    use crate::threemf_namespaces::TOOLPATH_NS;
+
+    use super::fixtures::{
+        TOOLPATH_TYPES, full_resource, laser_sources, layers, minimal_resource, profiles, with_ns,
+    };
+    use super::{
+        LaserSources, ToolpathData, ToolpathLayers, ToolpathProfiles, ToolpathResource,
+        ToolpathType,
+    };
+
+    #[test]
+    fn fromxml_minimal_toolpathresource_test() {
+        let (resource, xml) = minimal_resource();
+        assert_eq!(from_str::<ToolpathResource>(&xml).unwrap(), resource);
+    }
+
+    #[test]
+    fn fromxml_full_toolpathresource_test() {
+        let (resource, xml) = full_resource();
+        assert_eq!(from_str::<ToolpathResource>(&xml).unwrap(), resource);
+    }
+
+    #[test]
+    fn fromxml_toolpathtype_values_test() {
+        for (toolpathtype, value) in TOOLPATH_TYPES {
+            let xml = format!(
+                r#"<toolpathresource xmlns="{TOOLPATH_NS}" id="1" uuid="u" unitfactor="1" toolpathtype="{value}" />"#
+            );
+            let resource = from_str::<ToolpathResource>(&xml).unwrap();
+            assert_eq!(resource.toolpathtype, Some(toolpathtype), "{value}");
+        }
+        assert_eq!(ToolpathType::default(), ToolpathType::Planar);
+    }
+
+    #[test]
+    fn fromxml_unknown_toolpathtype_fails_test() {
+        let xml = format!(
+            r#"<toolpathresource xmlns="{TOOLPATH_NS}" id="1" uuid="u" unitfactor="1" toolpathtype="4axis" />"#
+        );
+        assert!(from_str::<ToolpathResource>(&xml).is_err());
+    }
+
+    #[test]
+    fn fromxml_lasersources_test() {
+        let (lasers, xml) = laser_sources();
+        assert_eq!(from_str::<LaserSources>(&xml).unwrap(), lasers);
+    }
+
+    #[test]
+    fn fromxml_toolpathprofiles_test() {
+        let (profiles, xml) = profiles();
+        assert_eq!(from_str::<ToolpathProfiles>(&xml).unwrap(), profiles);
+    }
+
+    #[test]
+    fn fromxml_unknown_modifier_values_fail_test() {
+        for modifier in [
+            r#"<modifier attribute="laserpower" type="cubic" minvalue="0" maxvalue="1" factor="e" />"#,
+            r#"<modifier attribute="laserpower" type="linear" minvalue="0" maxvalue="1" factor="x" />"#,
+            r#"<modifier attribute="laserpower" type="linear" minvalue="0" maxvalue="1" />"#,
+        ] {
+            let xml = with_ns(
+                &format!(
+                    r#"<toolpathprofiles><toolpathprofile uuid="u" name="n">{modifier}</toolpathprofile></toolpathprofiles>"#
+                ),
+                "toolpathprofiles",
+            );
+            assert!(from_str::<ToolpathProfiles>(&xml).is_err(), "{modifier}");
+        }
+    }
+
+    #[test]
+    fn fromxml_toolpathlayers_test() {
+        let (layers, xml) = layers();
+        assert_eq!(from_str::<ToolpathLayers>(&xml).unwrap(), layers);
+    }
+
+    #[test]
+    fn fromxml_required_attributes_test() {
+        // A layer reference without a path and a laser source without a name.
+        let layer = with_ns(
+            r#"<toolpathlayers><toolpathlayer ztop="30" /></toolpathlayers>"#,
+            "toolpathlayers",
+        );
+        assert!(from_str::<ToolpathLayers>(&layer).is_err());
+
+        let laser = with_ns(
+            r#"<lasersources><lasersource index="0" /></lasersources>"#,
+            "lasersources",
+        );
+        assert!(from_str::<LaserSources>(&laser).is_err());
+    }
+
+    #[test]
+    fn fromxml_empty_toolpathdata_test() {
+        let xml = format!(r#"<toolpathdata xmlns="{TOOLPATH_NS}"></toolpathdata>"#);
+        assert_eq!(
+            from_str::<ToolpathData>(&xml).unwrap(),
+            ToolpathData::default()
+        );
+    }
+}

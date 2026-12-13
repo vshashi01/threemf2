@@ -568,3 +568,362 @@ mod tests {
         assert_eq!(collector.into_namespaces(), vec![ThreemfNamespace::Prod]);
     }
 }
+
+/// Values and their XML shared by the read and write tests.
+#[cfg(all(test, any(feature = "read", feature = "write")))]
+mod fixtures {
+    use crate::threemf_namespaces::TOOLPATH_NS;
+
+    use super::{
+        Hatch, Layer, LayerData, LayerPart, LayerParts, LayerProfile, LayerProfiles, Point,
+        Point3d, Point6d, Segment, SegmentType, Segments, Sub,
+    };
+
+    /// Every `SegmentType` with its XML value.
+    pub const SEGMENT_TYPES: [(SegmentType, &str); 5] = [
+        (SegmentType::Loop, "loop"),
+        (SegmentType::Polyline, "polyline"),
+        (SegmentType::Hatch, "hatch"),
+        (SegmentType::Polyline3d, "polyline3d"),
+        (SegmentType::Polyline6d, "polyline6d"),
+    ];
+
+    /// A segment with only its required attributes and no geometry.
+    pub fn segment(segmenttype: SegmentType) -> Segment {
+        Segment {
+            segmenttype,
+            profileid: 1,
+            partid: 2,
+            laserindex: None,
+            lasersync: None,
+            timeprediction: None,
+            jumpprediction: None,
+            tag: None,
+            point: vec![],
+            point3d: vec![],
+            point6d: vec![],
+            hatch: vec![],
+            point_any_extensions: Default::default(),
+            point3d_any_extensions: Default::default(),
+            point6d_any_extensions: Default::default(),
+            hatch_any_extensions: Default::default(),
+            any_extensions: Default::default(),
+        }
+    }
+
+    /// A layer with parts, profiles, data and a segment of every type. The loop segment has
+    /// every optional attribute, and its first point every modifier factor; the hatch line has
+    /// a `<sub>` with every factor.
+    pub fn full_layer() -> (Layer, String) {
+        let looped = Segment {
+            laserindex: Some(0),
+            lasersync: Some(1),
+            timeprediction: Some(500),
+            jumpprediction: Some(60),
+            tag: Some(7),
+            point: vec![
+                Point {
+                    x: 0,
+                    y: 0,
+                    tag: Some(3),
+                    e: Some(0.1.into()),
+                    f: Some(0.2.into()),
+                    g: Some(0.3.into()),
+                    h: Some(0.4.into()),
+                    e1: Some(0.0.into()),
+                    e2: Some(1.0.into()),
+                    f1: Some(0.25.into()),
+                    f2: Some(0.75.into()),
+                    g1: Some(0.5.into()),
+                    g2: Some(0.5.into()),
+                    h1: Some(1.0.into()),
+                    h2: Some(0.0.into()),
+                    sub: vec![],
+                },
+                Point {
+                    x: 100,
+                    y: -50,
+                    ..Default::default()
+                },
+                Point {
+                    x: 0,
+                    y: -50,
+                    ..Default::default()
+                },
+            ],
+            ..segment(SegmentType::Loop)
+        };
+        let polyline = Segment {
+            point: vec![
+                Point {
+                    x: 1,
+                    y: 1,
+                    ..Default::default()
+                },
+                Point {
+                    x: 2,
+                    y: 2,
+                    ..Default::default()
+                },
+            ],
+            ..segment(SegmentType::Polyline)
+        };
+        let hatch = Segment {
+            hatch: vec![Hatch {
+                x1: 0,
+                y1: 0,
+                x2: 10,
+                y2: 0,
+                sub: vec![Sub {
+                    t: 0.5.into(),
+                    e: Some(1.0.into()),
+                    f: Some(0.9.into()),
+                    g: Some(0.8.into()),
+                    h: Some(0.7.into()),
+                    any_extensions: Default::default(),
+                }],
+                ..Default::default()
+            }],
+            ..segment(SegmentType::Hatch)
+        };
+        let polyline3d = Segment {
+            point3d: vec![
+                Point3d {
+                    x: 1,
+                    y: 2,
+                    z: 3,
+                    ..Default::default()
+                },
+                Point3d {
+                    x: 4,
+                    y: 5,
+                    z: -6,
+                    ..Default::default()
+                },
+            ],
+            ..segment(SegmentType::Polyline3d)
+        };
+        let polyline6d = Segment {
+            point6d: vec![
+                Point6d {
+                    x: 1,
+                    y: 2,
+                    z: 3,
+                    i: 0.0.into(),
+                    j: 0.0.into(),
+                    k: 0.0.into(),
+                    w: 1.0.into(),
+                    ..Default::default()
+                },
+                Point6d {
+                    x: 4,
+                    y: 5,
+                    z: 6,
+                    i: 0.5.into(),
+                    j: 0.5.into(),
+                    k: 0.5.into(),
+                    w: 0.5.into(),
+                    ..Default::default()
+                },
+            ],
+            ..segment(SegmentType::Polyline6d)
+        };
+
+        let layer = Layer {
+            parts: Some(LayerParts {
+                part: vec![LayerPart {
+                    id: 2,
+                    uuid: "66666666-6666-6666-6666-666666666666".into(),
+                }],
+            }),
+            profiles: Some(LayerProfiles {
+                profile: vec![LayerProfile {
+                    id: 1,
+                    uuid: "33333333-3333-3333-3333-333333333333".into(),
+                }],
+            }),
+            data: Some(LayerData::default()),
+            segments: Some(Segments {
+                segment: vec![looped, polyline, hatch, polyline3d, polyline6d],
+                any_extensions: Default::default(),
+            }),
+            any_extensions: Default::default(),
+        };
+        let xml = format!(
+            concat!(
+                r#"<layer xmlns="{}">"#,
+                r#"<parts><part id="2" uuid="66666666-6666-6666-6666-666666666666" /></parts>"#,
+                r#"<profiles><profile id="1" uuid="33333333-3333-3333-3333-333333333333" /></profiles>"#,
+                r#"<data />"#,
+                r#"<segments>"#,
+                r#"<segment type="loop" profileid="1" partid="2" laserindex="0" lasersync="1" timeprediction="500" jumpprediction="60" tag="7">"#,
+                r#"<point x="0" y="0" tag="3" e="0.1" f="0.2" g="0.3" h="0.4" e1="0" e2="1" f1="0.25" f2="0.75" g1="0.5" g2="0.5" h1="1" h2="0" />"#,
+                r#"<point x="100" y="-50" /><point x="0" y="-50" /></segment>"#,
+                r#"<segment type="polyline" profileid="1" partid="2"><point x="1" y="1" /><point x="2" y="2" /></segment>"#,
+                r#"<segment type="hatch" profileid="1" partid="2"><hatch x1="0" y1="0" x2="10" y2="0"><sub t="0.5" e="1" f="0.9" g="0.8" h="0.7" /></hatch></segment>"#,
+                r#"<segment type="polyline3d" profileid="1" partid="2"><point3d x="1" y="2" z="3" /><point3d x="4" y="5" z="-6" /></segment>"#,
+                r#"<segment type="polyline6d" profileid="1" partid="2"><point6d x="1" y="2" z="3" i="0" j="0" k="0" w="1" /><point6d x="4" y="5" z="6" i="0.5" j="0.5" k="0.5" w="0.5" /></segment>"#,
+                r#"</segments></layer>"#
+            ),
+            TOOLPATH_NS
+        );
+        (layer, xml)
+    }
+
+    /// A layer holding one segment, written as XML.
+    #[cfg(feature = "read")]
+    pub fn layer_with_segment(segment: &str) -> String {
+        format!(r#"<layer xmlns="{TOOLPATH_NS}"><segments>{segment}</segments></layer>"#)
+    }
+}
+
+#[cfg(all(test, feature = "write"))]
+mod write_tests {
+    use pretty_assertions::assert_eq;
+
+    use crate::threemf_namespaces::TOOLPATH_NS;
+
+    use super::fixtures::{SEGMENT_TYPES, full_layer, segment};
+    use super::{Layer, Segments};
+
+    const XML_HEADER: &str = r#"<?xml version="1.0" encoding="UTF-8"?>"#;
+
+    #[test]
+    fn toxml_layer_test() {
+        let (layer, xml) = full_layer();
+        assert_eq!(layer.to_xml().unwrap(), format!("{XML_HEADER}\n{xml}"));
+    }
+
+    #[test]
+    fn toxml_empty_layer_test() {
+        assert_eq!(
+            Layer::default().to_xml().unwrap(),
+            format!(r#"{XML_HEADER}{}<layer xmlns="{TOOLPATH_NS}" />"#, "\n")
+        );
+    }
+
+    #[test]
+    fn toxml_segmenttype_values_test() {
+        for (segmenttype, value) in SEGMENT_TYPES {
+            let segments = Segments {
+                segment: vec![segment(segmenttype)],
+                any_extensions: Default::default(),
+            };
+            let xml = instant_xml::to_string(&segments).unwrap();
+            assert!(
+                xml.contains(&format!(r#"<segment type="{value}" "#)),
+                "{segmenttype:?}: {xml}"
+            );
+        }
+    }
+}
+
+#[cfg(all(test, feature = "read"))]
+mod read_tests {
+    use pretty_assertions::assert_eq;
+
+    use crate::threemf_namespaces::TOOLPATH_NS;
+
+    use super::Layer;
+    use super::fixtures::{SEGMENT_TYPES, full_layer, layer_with_segment, segment};
+
+    #[test]
+    fn fromxml_layer_test() {
+        let (layer, xml) = full_layer();
+        let (read, skipped) = Layer::from_xml(&xml).unwrap();
+        assert_eq!(read, layer);
+        assert!(skipped.is_empty());
+    }
+
+    #[test]
+    fn fromxml_layer_with_declaration_and_bytes_test() {
+        let (layer, xml) = full_layer();
+        let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{xml}");
+        assert_eq!(Layer::from_xml_bytes(xml.as_bytes()).unwrap().0, layer);
+    }
+
+    #[test]
+    fn fromxml_layer_bytes_not_utf8_fails_test() {
+        assert!(Layer::from_xml_bytes(&[0x3c, 0xff, 0xfe]).is_err());
+    }
+
+    #[test]
+    fn fromxml_empty_layer_test() {
+        for xml in [
+            format!(r#"<layer xmlns="{TOOLPATH_NS}" />"#),
+            format!(r#"<layer xmlns="{TOOLPATH_NS}"><segments></segments></layer>"#),
+        ] {
+            let (layer, _) = Layer::from_xml(&xml).unwrap();
+            assert_eq!(layer.parts, None);
+            assert_eq!(layer.profiles, None);
+            assert_eq!(layer.data, None);
+            assert_eq!(
+                layer.segments.map(|s| s.segment.len()).unwrap_or_default(),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn fromxml_segmenttype_values_test() {
+        for (segmenttype, value) in SEGMENT_TYPES {
+            let xml = layer_with_segment(&format!(
+                r#"<segment type="{value}" profileid="1" partid="2" />"#
+            ));
+            let (layer, _) = Layer::from_xml(&xml).unwrap();
+            assert_eq!(
+                layer.segments.unwrap().segment,
+                vec![segment(segmenttype)],
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn fromxml_invalid_segment_fails_test() {
+        for segment in [
+            // Unknown segment type.
+            r#"<segment type="spline" profileid="1" partid="2" />"#,
+            // Missing required attributes.
+            r#"<segment profileid="1" partid="2" />"#,
+            r#"<segment type="loop" partid="2" />"#,
+            r#"<segment type="loop" profileid="1" />"#,
+        ] {
+            assert!(
+                Layer::from_xml(&layer_with_segment(segment)).is_err(),
+                "{segment}"
+            );
+        }
+    }
+
+    #[test]
+    fn fromxml_invalid_geometry_fails_test() {
+        for (segmenttype, entry) in [
+            // A missing coordinate of each entry kind.
+            ("polyline", r#"<point x="1" />"#),
+            ("hatch", r#"<hatch x1="0" y1="0" x2="10" />"#),
+            ("polyline3d", r#"<point3d x="1" y="2" />"#),
+            (
+                "polyline6d",
+                r#"<point6d x="1" y="2" z="3" i="0" j="0" k="0" />"#,
+            ),
+            // Values that are not numbers.
+            ("polyline", r#"<point x="a" y="1" />"#),
+            ("polyline", r#"<point x="1" y="1" e="high" />"#),
+            (
+                "polyline6d",
+                r#"<point6d x="1" y="2" z="3" i="0" j="0" k="0" w="one" />"#,
+            ),
+            // A support point without its position.
+            (
+                "hatch",
+                r#"<hatch x1="0" y1="0" x2="10" y2="0"><sub e="1" /></hatch>"#,
+            ),
+        ] {
+            let xml = layer_with_segment(&format!(
+                r#"<segment type="{segmenttype}" profileid="1" partid="2">{entry}</segment>"#
+            ));
+            assert!(Layer::from_xml(&xml).is_err(), "{entry}");
+        }
+    }
+}
