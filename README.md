@@ -190,19 +190,19 @@ This crate uses optional Cargo features to control functionality. Enable only wh
 
 ```toml
 # Basic reading (default features)
-threemf2 = "0.4.0"
+threemf2 = "0.5.0"
 
 # Full I/O with lazy loading (default)
-threemf2 = { version = "0.4.0", features = ["package-lazy-read"] }
+threemf2 = { version = "0.5.0", features = ["package-lazy-read"] }
 
 # Memory-constrained environments
-threemf2 = { version = "0.4.0", features = ["package-lazy-read"], default-features = false }
+threemf2 = { version = "0.5.0", features = ["package-lazy-read"], default-features = false }
 
 # With UUID validation
-threemf2 = { version = "0.4.0", features = ["uuid"] }
+threemf2 = { version = "0.5.0", features = ["uuid"] }
 
 # Keep foreign extension content
-threemf2 = { version = "0.4.0", features = ["any"] }
+threemf2 = { version = "0.5.0", features = ["any"] }
 ```
 
 ## Examples
