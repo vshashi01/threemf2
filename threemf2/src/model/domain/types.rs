@@ -294,7 +294,9 @@ fn normalize_path_resource(
 
     if input.split('/').count() == 1 {
         //this is a file in the current working directory
-        if path_must_have_extension && input.rsplit('.').next().is_none() {
+        if is_dot_segment(input) {
+            return Err(PathResourceError::DotSegmentNotAllowed);
+        } else if path_must_have_extension && !has_extension(input) {
             return Err(PathResourceError::PathMustBeAFileWithExtension);
         } else {
             final_path.push_str(input);
@@ -306,7 +308,9 @@ fn normalize_path_resource(
             let next_available = peekable.peek().is_some();
             if path_must_have_extension && !next_available {
                 // this is the final part so it should be a file name with extension split with period
-                if part.rsplit('.').next().is_none() {
+                if is_dot_segment(part) {
+                    return Err(PathResourceError::DotSegmentNotAllowed);
+                } else if !has_extension(part) {
                     return Err(PathResourceError::PathMustBeAFileWithExtension);
                 } else {
                     final_path.push_str(part);
@@ -314,7 +318,7 @@ fn normalize_path_resource(
                 }
             } else if part.is_empty() {
                 continue;
-            } else if part == "." || part == ".." {
+            } else if is_dot_segment(part) {
                 return Err(PathResourceError::DotSegmentNotAllowed);
             } else {
                 if !visited_first_item && next_available {
@@ -335,6 +339,17 @@ fn normalize_path_resource(
     }
 
     Ok(final_path)
+}
+
+/// Returns `true` for the relative path segments `.` and `..`.
+fn is_dot_segment(segment: &str) -> bool {
+    segment == "." || segment == ".."
+}
+
+/// Returns `true` if the file name `name` ends in a non-empty extension. The part before the dot
+/// may be empty, as in OPC's `.rels`.
+fn has_extension(name: &str) -> bool {
+    matches!(name.rsplit_once('.'), Some((_, extension)) if !extension.is_empty())
 }
 
 /// Optional UUID resource value used by the Production extension.
@@ -1361,7 +1376,7 @@ fn str_resource_option_size() {
 
 #[cfg(test)]
 mod types_tests {
-    use super::{PathResource, StrResource, UuidResource};
+    use super::{PathResource, PathResourceError, StrResource, UuidResource};
 
     #[test]
     fn str_resource_from_str() {
@@ -1373,6 +1388,67 @@ mod types_tests {
     fn path_resource_try_from() {
         let res = PathResource::try_from("/3D/model.model").unwrap();
         assert_eq!(res.as_str(), "/3D/model.model");
+    }
+
+    #[test]
+    fn path_resource_rejects_dot_segments() {
+        for path in [
+            ".",
+            "..",
+            "/.",
+            "/..",
+            "/3D/.",
+            "/3D/..",
+            "/3D/../a.model",
+            "./a.model",
+        ] {
+            for must_have_extension in [false, true] {
+                assert_eq!(
+                    PathResource::new(path, must_have_extension),
+                    Err(PathResourceError::DotSegmentNotAllowed),
+                    "{path} (extension required: {must_have_extension})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn path_resource_requires_an_extension_when_asked() {
+        for path in ["/3D/", "/3D/model", "/3D/model.", "model", "model."] {
+            assert_eq!(
+                PathResource::new(path, true),
+                Err(PathResourceError::PathMustBeAFileWithExtension),
+                "{path}"
+            );
+            // Without the requirement, only the dot segments and empty paths are rejected.
+            assert!(PathResource::new(path, false).is_ok(), "{path}");
+        }
+    }
+
+    #[test]
+    fn path_resource_accepts_file_names_with_extensions() {
+        for (path, normalized) in [
+            ("_rels/.rels", "/_rels/.rels"),
+            ("/3D/3dmodel.model", "/3D/3dmodel.model"),
+            (
+                "3D/_rels/3dmodel.model.rels",
+                "/3D/_rels/3dmodel.model.rels",
+            ),
+            ("model.model", "model.model"),
+            (".rels", ".rels"),
+        ] {
+            assert_eq!(
+                PathResource::new(path, true).unwrap().as_str(),
+                normalized,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            PathResource::new("//somePath//Item", false)
+                .unwrap()
+                .as_str(),
+            "/somePath/Item"
+        );
     }
 
     #[test]

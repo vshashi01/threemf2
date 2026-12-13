@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
 
 use once_cell::unsync::OnceCell;
@@ -153,50 +153,39 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
         &self.root_model_path
     }
 
-    /// Returns an iterator over all model paths in the package.
+    /// The targets of the relationships whose type matches `kind`, each listed once, in the order
+    /// they are first found.
+    fn relationship_targets(
+        &self,
+        kind: fn(&RelationshipType) -> bool,
+    ) -> impl Iterator<Item = &PathResource> {
+        let mut seen = HashSet::new();
+        self.relationships
+            .values()
+            .flat_map(|r| &r.relationships)
+            .filter(move |rel| kind(&rel.relationship_type))
+            .map(|rel| &rel.target)
+            .filter(move |target| seen.insert(*target))
+    }
+
+    /// Returns an iterator over all model paths in the package, each listed once.
     pub fn model_paths(&self) -> impl Iterator<Item = &PathResource> {
-        self.relationships
-            .values()
-            .flat_map(|r| &r.relationships)
-            .filter_map(|rel| {
-                if matches!(rel.relationship_type, RelationshipType::Model) {
-                    Some(&rel.target)
-                } else {
-                    None
-                }
-            })
+        self.relationship_targets(|kind| matches!(kind, RelationshipType::Model))
     }
 
-    /// Returns an iterator over all thumbnail paths in the package.
+    /// Returns an iterator over all thumbnail paths in the package, each listed once.
     pub fn thumbnail_paths(&self) -> impl Iterator<Item = &PathResource> {
-        self.relationships
-            .values()
-            .flat_map(|r| &r.relationships)
-            .filter_map(|rel| {
-                if matches!(rel.relationship_type, RelationshipType::Thumbnail) {
-                    Some(&rel.target)
-                } else {
-                    None
-                }
-            })
+        self.relationship_targets(|kind| matches!(kind, RelationshipType::Thumbnail))
     }
 
-    /// Returns an iterator over all unknown part paths in the package.
+    /// Returns an iterator over all unknown part paths in the package, each listed once.
     ///
     /// Only files that a relationship points to are listed; the other files of the archive are
     /// listed by `unknown_unrelated_part_paths` with the `package-any` feature (see
     /// [ThreemfPackage::unknown_parts](crate::package::ThreemfPackage::unknown_parts)).
     pub fn unknown_part_paths(&self) -> impl Iterator<Item = &str> {
-        self.relationships
-            .values()
-            .flat_map(|r| &r.relationships)
-            .filter_map(|rel| {
-                if matches!(rel.relationship_type, RelationshipType::Unknown(_)) {
-                    Some(rel.target.as_str())
-                } else {
-                    None
-                }
-            })
+        self.relationship_targets(|kind| matches!(kind, RelationshipType::Unknown(_)))
+            .map(PathResource::as_str)
     }
 
     /// Returns the root model, loading it lazily if needed.
@@ -313,14 +302,11 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
     }
 
     /// Returns the paths of the toolpath layer parts: the targets of the toolpath layer
-    /// relationships (see
+    /// relationships, each listed once (see
     /// [ThreemfPackage::toolpath_layers](crate::package::ThreemfPackage::toolpath_layers)).
     pub fn toolpath_layer_paths(&self) -> impl Iterator<Item = &str> {
-        self.relationships
-            .values()
-            .flat_map(|r| &r.relationships)
-            .filter(|rel| rel.relationship_type == RelationshipType::ToolpathLayer)
-            .map(|rel| rel.target.as_str())
+        self.relationship_targets(|kind| matches!(kind, RelationshipType::ToolpathLayer))
+            .map(PathResource::as_str)
     }
 
     /// Reads the toolpath layer part at `path` from the archive. `path` is the

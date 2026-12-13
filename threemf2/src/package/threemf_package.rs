@@ -416,7 +416,7 @@ mod processor {
     };
 
     use std::{
-        collections::HashMap,
+        collections::{HashMap, HashSet},
         io::{Read, Seek},
     };
     /// Temporary processor for building ThreemfPackage
@@ -470,8 +470,14 @@ mod processor {
             deserializer: &XmlDeserializer,
             root_model_path: &PathResource,
         ) -> Result<(), Error> {
+            // A part listed several times under the same relationship type is read once: the
+            // repeats would only replace the result with an identical one.
+            let mut read = HashSet::new();
             for rels in self.relationships.values() {
                 for rel in &rels.relationships {
+                    if !read.insert((&rel.target, &rel.relationship_type)) {
+                        continue;
+                    }
                     let path = rel.target.as_str_without_leading_slash();
                     let zip_file = zip.by_name(path);
 
