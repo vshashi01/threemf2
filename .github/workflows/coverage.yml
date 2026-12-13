@@ -21,21 +21,20 @@ jobs:
       - name: Install cargo-tarpaulin
         run: cargo install cargo-tarpaulin
 
-      - name: Install lcov
-        run: sudo apt-get update && sudo apt-get install -y lcov
-
+      # Only the published crate's sources (threemf2/src) are measured. The tests of every
+      # workspace crate run, so threemf2-tests, threemf2-xsd-validation and the others still
+      # count towards the coverage of threemf2.
       - name: Generate coverage (all features)
-        run: cargo tarpaulin --workspace --all-features --out Lcov --output-dir ./coverage/all/
+        run: cargo tarpaulin --workspace --all-features --include-files 'threemf2/src/*' --out Lcov --output-dir ./coverage/all/
 
       - name: Generate coverage (threemf2 without uuid)
-        run: cargo tarpaulin -p threemf2 --no-default-features --features "package-read,package-write,package-lazy-read,write,read" --out Lcov --output-dir ./coverage/no-uuid/
+        run: cargo tarpaulin -p threemf2 --no-default-features --features "package-read,package-write,package-lazy-read,write,read" --include-files 'threemf2/src/*' --out Lcov --output-dir ./coverage/no-uuid/
 
-      - name: Merge coverage reports
-        run: lcov -a ./coverage/all/lcov.info -a ./coverage/no-uuid/lcov.info -o ./coverage/lcov.info
-
+      # Codecov merges the reports uploaded for the same commit.
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          file: ./coverage/lcov.info
+          files: ./coverage/all/lcov.info,./coverage/no-uuid/lcov.info
+          disable_search: true
           fail_ci_if_error: true
