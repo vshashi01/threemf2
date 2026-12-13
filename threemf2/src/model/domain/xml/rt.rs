@@ -21,6 +21,8 @@ use crate::threemf_namespaces::{ThreemfNamespace, XML_NS};
 #[cfg(feature = "read")]
 pub(crate) use super::fast_item;
 #[cfg(feature = "read")]
+pub(crate) use super::fast_lists::{MARKER as FAST_LIST_MARKER, take as take_fast_list};
+#[cfg(feature = "read")]
 pub(crate) use super::helpers::read_attribute;
 #[cfg(any(feature = "read", feature = "write"))]
 pub(crate) use super::item::XmlItem;

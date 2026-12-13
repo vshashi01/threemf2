@@ -8,6 +8,8 @@
 //! - [`rt`]: the functions the generated code calls, so the macros only list the fields
 
 #[cfg(feature = "read")]
+pub(crate) mod fast_lists;
+#[cfg(feature = "read")]
 pub(crate) mod helpers;
 pub(crate) mod item;
 pub(crate) mod list;
