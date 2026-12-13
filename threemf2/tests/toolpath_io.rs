@@ -387,6 +387,15 @@ mod toolpath {
             }),
             Some(ToolpathResourceError::UnknownLaserIndex(1))
         );
+        // Without laser sources, no laser index is declared.
+        assert_eq!(
+            check(|tp| {
+                tp.add_profile("33333333-3333-3333-3333-333333333333", "p", |p| {
+                    p.laser_index(0);
+                });
+            }),
+            Some(ToolpathResourceError::UnknownLaserIndex(0))
+        );
         assert_eq!(
             check(|tp| {
                 tp.add_laser_source(0, "a", |_| {})

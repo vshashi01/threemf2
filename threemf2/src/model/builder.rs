@@ -5152,6 +5152,9 @@ impl ToolpathResourceBuilder {
                 }
                 groups.push(group.id);
             }
+        } else if let Some(index) = self.profiles.iter().find_map(|profile| profile.laserindex) {
+            // Without laser sources no laser index is declared.
+            return Err(ToolpathResourceError::UnknownLaserIndex(index));
         }
 
         let mut uuids: Vec<&UuidResource> = Vec::with_capacity(self.profiles.len());
