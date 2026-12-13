@@ -5,6 +5,87 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+<csr-id-4871421d0b30a596adca57800c6cefc9d2d98f5f/>
+<csr-id-47f8d04d913a6057e55dd47c2f54ee89a3d56381/>
+
+### New Features
+
+ - Add the Toolpath extension ([#59](https://github.com/vshashi01/threemf2/issues/59))
+   - Reads and writes the 1.0.0 toolpath resource (`<tp:toolpathresource>`) and the
+   `tp:toolpathid` build attribute
+   - Toolpath layer parts are kept in `ThreemfPackage::toolpath_layers`, parsed with
+   `Layer::from_xml` and written with `ThreemfPackageBuilder::add_toolpath_layer`
+   - Builders (`ToolpathResourceBuilder`, `LayerBuilder`) and views (`ToolpathResourceView`,
+   `LayerView`); the deprecated 2019/05 draft namespace is not supported
+
+### New Features (BREAKING)
+
+ - Add support for xs:any and xs:anyAttributes that allows reading and writing extended content ([#57](https://github.com/vshashi01/threemf2/issues/57))
+   - New `any` feature keeps foreign XML content wherever the 3MF schemas allow it, and writes it
+   back; `any-unbounded-read` also keeps unknown content outside the `##other` rule, read-only
+   - New `package-any` feature keeps the archive files that are not package parts
+   - Readers report the foreign content they drop (`ThreemfPackage::skipped_content`)
+
+### Bug Fixes
+
+ - <csr-id-3051a74c8adf1b1781fc7c78d8c9474ca96c6799/> Read each relationship target once and check the last segment of package paths
+   - `PathResource` rejects `.` and `..` in every segment, and requires an extension where one is
+   asked for
+ - <csr-id-3d5b5c4bbbf3150ac8f1b1513919c693b86737cb/> Bump dependencies and fix some clippy warnings
+ - <csr-id-fa498eb6642f32dd3b8f5ac714d1188161387a8b/> Remove custom triangle_set serialization code
+   Removed unneeded custom code for serialization for triangle_set
+   extension types
+ - <csr-id-91a06badc500ef5a4938c5d084706cb1f371b085/> Increase coverage
+   - Add tests for some From<String> implementation
+   - Split the Coverage pipeline to Covergae and all-features-test pipeline
+
+### Bug Fixes (BREAKING)
+
+ - <csr-id-49b7c95185ccf90fb310524ee9772352739d8d91/> Rename features `memory-optimized-read` to `read` and `package-memory-optimized-read` to `package-read`
+   - Renamed features
+   - Deprecated `from_reader_with_memory_optimized` for `from_reader`
+   - Fixed examples
+ - <csr-id-f0fd94ab9e001f82aa61c6b92890eb1090ae4cda/> Remove `speed optimized-read`
+   - Removed all conditional branches involving `speed-optimized-read` and
+   `io-speed-optimized-read`
+   - Remove all conditional tests
+   - Pruned all direct and dev depedencies to only preserve the needed
+   dependencies post removal
+
+### Commit Statistics
+
+<csr-read-only-do-not-edit/>
+
+ - 8 commits contributed to the release.
+ - 8 commits were understood as [conventional](https://www.conventionalcommits.org).
+ - 8 unique issues were worked on: [#52](https://github.com/vshashi01/threemf2/issues/52), [#53](https://github.com/vshashi01/threemf2/issues/53), [#54](https://github.com/vshashi01/threemf2/issues/54), [#55](https://github.com/vshashi01/threemf2/issues/55), [#56](https://github.com/vshashi01/threemf2/issues/56), [#57](https://github.com/vshashi01/threemf2/issues/57), [#59](https://github.com/vshashi01/threemf2/issues/59), [#68](https://github.com/vshashi01/threemf2/issues/68)
+
+### Commit Details
+
+<csr-read-only-do-not-edit/>
+
+<details><summary>view details</summary>
+
+ * **[#52](https://github.com/vshashi01/threemf2/issues/52)**
+    - Remove `speed optimized-read` ([`f0fd94a`](https://github.com/vshashi01/threemf2/commit/f0fd94ab9e001f82aa61c6b92890eb1090ae4cda))
+ * **[#53](https://github.com/vshashi01/threemf2/issues/53)**
+    - Rename features `memory-optimized-read` to `read` and `package-memory-optimized-read` to `package-read` ([`49b7c95`](https://github.com/vshashi01/threemf2/commit/49b7c95185ccf90fb310524ee9772352739d8d91))
+ * **[#54](https://github.com/vshashi01/threemf2/issues/54)**
+    - Increase coverage ([`91a06ba`](https://github.com/vshashi01/threemf2/commit/91a06badc500ef5a4938c5d084706cb1f371b085))
+ * **[#55](https://github.com/vshashi01/threemf2/issues/55)**
+    - Remove custom triangle_set serialization code ([`fa498eb`](https://github.com/vshashi01/threemf2/commit/fa498eb6642f32dd3b8f5ac714d1188161387a8b))
+ * **[#56](https://github.com/vshashi01/threemf2/issues/56)**
+    - Bump dependencies and fix some clippy warnings ([`3d5b5c4`](https://github.com/vshashi01/threemf2/commit/3d5b5c4bbbf3150ac8f1b1513919c693b86737cb))
+ * **[#57](https://github.com/vshashi01/threemf2/issues/57)**
+    - Add support for xs:any and xs:anyAttributes that allows reading and writing extended content ([`47f8d04`](https://github.com/vshashi01/threemf2/commit/47f8d04d913a6057e55dd47c2f54ee89a3d56381))
+ * **[#59](https://github.com/vshashi01/threemf2/issues/59)**
+    - Add the Toolpath extension ([`4871421`](https://github.com/vshashi01/threemf2/commit/4871421d0b30a596adca57800c6cefc9d2d98f5f))
+ * **[#68](https://github.com/vshashi01/threemf2/issues/68)**
+    - Read each relationship target once and check the last segment of package paths ([`3051a74`](https://github.com/vshashi01/threemf2/commit/3051a74c8adf1b1781fc7c78d8c9474ca96c6799))
+</details>
+
 ## 0.4.1 (2026-08-17)
 
 ### Bug Fixes
@@ -18,7 +99,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <csr-read-only-do-not-edit/>
 
- - 1 commit contributed to the release.
+ - 2 commits contributed to the release.
  - 54 days passed between releases.
  - 1 commit was understood as [conventional](https://www.conventionalcommits.org).
  - 1 unique issue was worked on: [#51](https://github.com/vshashi01/threemf2/issues/51)
@@ -31,6 +112,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
  * **[#51](https://github.com/vshashi01/threemf2/issues/51)**
     - Bump dependencies ([`cee575d`](https://github.com/vshashi01/threemf2/commit/cee575d04caed1f0e1f8ce149cae70411190c2a7))
+ * **Uncategorized**
+    - Release threemf2 v0.4.1 ([`e615735`](https://github.com/vshashi01/threemf2/commit/e6157357bea7f934c491d5596b35a80b28d7af56))
 </details>
 
 ## 0.4.0 (2026-06-23)
