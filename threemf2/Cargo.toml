@@ -22,7 +22,7 @@ default = [
     "read",
 ]
 write = ["dep:instant-xml"]
-read = ["dep:instant-xml"]
+read = ["dep:instant-xml", "dep:memchr"]
 package-write = ["dep:zip", "write"]
 package-read = ["dep:zip", "read"]
 package-lazy-read = ["dep:once_cell", "package-read"]
@@ -39,6 +39,7 @@ zip = { version = "9.9.0", default-features = false, features = [
 ], optional = true }
 once_cell = { version = "1.21.4", optional = true }
 lexical-core = { version = "1.0.6" }
+memchr = { version = "2.7", optional = true }
 uuid = { version = "1.24.1", optional = true }
 compact_str = { version = "0.10.0", features = ["serde"] }
 
