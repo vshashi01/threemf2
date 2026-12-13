@@ -57,7 +57,7 @@ pub struct Relationships {
 }
 
 /// Represents the type of relationship of a part in the 3mf package.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RelationshipType {
     /// Represents a thumbnail part in the package.
     Thumbnail,
@@ -169,12 +169,12 @@ mod write_tests {
             relationships: vec![
                 Relationship {
                     id: "someId".into(),
-                    target: PathResource::new("/somePath/Of/Resources", true).unwrap(),
+                    target: PathResource::new("/somePath/Of/Resources", false).unwrap(),
                     relationship_type: RelationshipType::Model,
                 },
                 Relationship {
                     id: "someId1".into(),
-                    target: PathResource::new("/somePath/Of/Resources", true).unwrap(),
+                    target: PathResource::new("/somePath/Of/Resources", false).unwrap(),
                     relationship_type: RelationshipType::Thumbnail,
                 },
                 Relationship {
@@ -217,12 +217,12 @@ mod memory_optimized_read_tests {
                 relationships: vec![
                     Relationship {
                         id: "someId".into(),
-                        target: PathResource::new("/somePath/Of/Resources", true).unwrap(),
+                        target: PathResource::new("/somePath/Of/Resources", false).unwrap(),
                         relationship_type: RelationshipType::Model,
                     },
                     Relationship {
                         id: "someId1".into(),
-                        target: PathResource::new("/somePath/Of/Resources", true).unwrap(),
+                        target: PathResource::new("/somePath/Of/Resources", false).unwrap(),
                         relationship_type: RelationshipType::Thumbnail,
                     },
                     Relationship {
