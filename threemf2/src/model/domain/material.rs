@@ -259,8 +259,8 @@ crate::model::domain::xml::fast_item! {
         tag: "tex2coord",
         ns: MATERIAL_NS,
         attributes: {
-            u: Double = number,
-            v: Double = number,
+            u: Double = required,
+            v: Double = required,
         },
     }
 }
@@ -939,6 +939,21 @@ mod memory_optimized_read_tests {
         );
         let tex2coord = from_str::<Tex2Coord>(&xml_string).unwrap();
 
+        assert_eq!(
+            tex2coord,
+            Tex2Coord {
+                u: 0.5.into(),
+                v: 0.25.into(),
+            }
+        );
+    }
+
+    #[test]
+    pub fn fromxml_tex2coord_with_surrounding_whitespace_test() {
+        let tex2coord = from_str::<Tex2Coord>(&format!(
+            r#"<tex2coord xmlns="{MATERIAL_NS}" u=" 0.5" v="0.25 " />"#
+        ))
+        .unwrap();
         assert_eq!(
             tex2coord,
             Tex2Coord {

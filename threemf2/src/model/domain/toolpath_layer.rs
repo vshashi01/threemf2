@@ -431,19 +431,19 @@ macro_rules! geometry_entry {
                 ns: TOOLPATH_NS,
                 attributes: {
                     $($field: $fty = $kind,)*
-                    tag: Option<u32> = opt,
-                    e: Option<Double> = opt_number,
-                    f: Option<Double> = opt_number,
-                    g: Option<Double> = opt_number,
-                    h: Option<Double> = opt_number,
-                    e1: Option<Double> = opt_number,
-                    e2: Option<Double> = opt_number,
-                    f1: Option<Double> = opt_number,
-                    f2: Option<Double> = opt_number,
-                    g1: Option<Double> = opt_number,
-                    g2: Option<Double> = opt_number,
-                    h1: Option<Double> = opt_number,
-                    h2: Option<Double> = opt_number,
+                    tag: Option<u32> = optional,
+                    e: Option<Double> = optional,
+                    f: Option<Double> = optional,
+                    g: Option<Double> = optional,
+                    h: Option<Double> = optional,
+                    e1: Option<Double> = optional,
+                    e2: Option<Double> = optional,
+                    f1: Option<Double> = optional,
+                    f2: Option<Double> = optional,
+                    g1: Option<Double> = optional,
+                    g2: Option<Double> = optional,
+                    h1: Option<Double> = optional,
+                    h2: Option<Double> = optional,
                 },
                 elements: {
                     sub: Vec<Sub>,
@@ -487,13 +487,13 @@ geometry_entry! {
         /// Z coordinate, in device units.
         z: i32 = required,
         /// Quaternion `i` value.
-        i: Double = required_number,
+        i: Double = required,
         /// Quaternion `j` value.
-        j: Double = required_number,
+        j: Double = required,
         /// Quaternion `k` value.
-        k: Double = required_number,
+        k: Double = required,
         /// Quaternion `w` value.
-        w: Double = required_number,
+        w: Double = required,
     }
 }
 
@@ -877,6 +877,19 @@ mod read_tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn fromxml_values_with_surrounding_whitespace_test() {
+        let plain = Layer::from_xml(&layer_with_segment(
+            r#"<segment type="polyline" profileid="1" partid="2"><point x="1" y="2" e="0.5" tag="3" /></segment>"#,
+        ))
+        .unwrap();
+        let spaced = Layer::from_xml(&layer_with_segment(
+            r#"<segment type="polyline" profileid="1" partid="2"><point x=" 1" y="2 " e=" 0.5 " tag=" 3" /></segment>"#,
+        ))
+        .unwrap();
+        assert_eq!(spaced, plain);
     }
 
     #[test]

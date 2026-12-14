@@ -269,8 +269,8 @@ crate::model::domain::xml::fast_item! {
         tag: "vertex",
         ns: SLICE_NS,
         attributes: {
-            x: Double = number,
-            y: Double = number,
+            x: Double = required,
+            y: Double = required,
         },
     }
 }
@@ -295,7 +295,7 @@ crate::model::domain::xml::xml_list! {
     Polygon {
         tag: "polygon",
         ns: SLICE_NS,
-        attributes: { startv: ResourceIndex = checked },
+        attributes: { startv: ResourceIndex = required },
         items: segment: Segment => segment_any_extensions,
         capacity: 0,
     }
@@ -333,7 +333,7 @@ crate::model::domain::xml::fast_item! {
         tag: "segment",
         ns: SLICE_NS,
         attributes: {
-            v2: ResourceIndex = index,
+            v2: ResourceIndex = required,
             p1: OptionalResourceIndex = optional,
             p2: OptionalResourceIndex = optional,
             pid: OptionalResourceId = optional,
@@ -558,7 +558,7 @@ mod memory_optimized_read_tests {
     use crate::model::{OptionalResourceId, OptionalResourceIndex, PathResource};
     use crate::threemf_namespaces::SLICE_NS;
 
-    use super::{MeshResolution, Slice, SliceRef, SliceStack, Vertex, Vertices};
+    use super::{MeshResolution, Polygon, Segment, Slice, SliceRef, SliceStack, Vertex, Vertices};
 
     #[test]
     pub fn fromxml_meshresolution_fullres_test() {
@@ -593,6 +593,54 @@ mod memory_optimized_read_tests {
                 x: 1.5.into(),
                 y: 2.5.into()
             }
+        );
+    }
+
+    #[test]
+    pub fn fromxml_malformed_entries_fail_test() {
+        for polygon in [r#"<segment v2="1" />"#.to_owned(), String::new()]
+            .iter()
+            .map(|segment| format!(r#"<polygon xmlns="{SLICE_NS}">{segment}</polygon>"#))
+            .chain([
+                format!(r#"<polygon xmlns="{SLICE_NS}" startv="0"><segment /></polygon>"#),
+                format!(
+                    r#"<polygon xmlns="{SLICE_NS}" startv="0"><segment v2="1" pid="0" /></polygon>"#
+                ),
+            ])
+        {
+            assert!(from_str::<Polygon>(&polygon).is_err(), "{polygon}");
+        }
+        let vertices = format!(r#"<vertices xmlns="{SLICE_NS}"><vertex x="1" /></vertices>"#);
+        assert!(from_str::<Vertices>(&vertices).is_err());
+    }
+
+    #[test]
+    pub fn fromxml_values_with_surrounding_whitespace_test() {
+        let vertex = from_str::<Vertex>(&format!(
+            r#"<vertex xmlns="{SLICE_NS}" x=" 1.5" y="2.5 " />"#
+        ))
+        .unwrap();
+        assert_eq!(
+            vertex,
+            Vertex {
+                x: 1.5.into(),
+                y: 2.5.into()
+            }
+        );
+
+        let polygon = from_str::<Polygon>(&format!(
+            r#"<polygon xmlns="{SLICE_NS}" startv=" 1 "><segment v2=" 2" p1="0 " p2=" 1" pid=" 3" /></polygon>"#
+        ))
+        .unwrap();
+        assert_eq!(polygon.startv, 1);
+        assert_eq!(
+            polygon.segment,
+            vec![Segment {
+                v2: 2,
+                p1: OptionalResourceIndex::new(0),
+                p2: OptionalResourceIndex::new(1),
+                pid: OptionalResourceId::new(3),
+            }]
         );
     }
 

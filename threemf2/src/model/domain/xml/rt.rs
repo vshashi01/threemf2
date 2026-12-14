@@ -36,6 +36,8 @@ pub(crate) use crate::model::domain::any_extensions::AnyExtensions;
 pub(crate) use crate::model::domain::any_extensions::ItemTable;
 #[cfg(feature = "read")]
 pub(crate) use crate::model::domain::skipped::skip;
+#[cfg(feature = "read")]
+pub(crate) use crate::model::domain::types::XmlValue;
 
 #[cfg(any(feature = "read", feature = "write"))]
 use crate::model::domain::any_extensions::AnySlot;
