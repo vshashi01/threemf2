@@ -8,6 +8,7 @@ use instant_xml::{Serializer, ToXml};
 use instant_xml::{Deserializer, FromXml, Kind};
 
 use std::ops::Index;
+use std::str::FromStr;
 
 const MATRIX_SIZE: usize = 12;
 
@@ -125,7 +126,9 @@ impl<'xml> FromXml<'xml> for Transform {
             None => return Err(Error::MissingValue("No transform string found")),
         };
 
-        let result = Transform::from(value.as_ref());
+        let result = value
+            .parse::<Transform>()
+            .map_err(|error| Error::UnexpectedValue(format!("{error} for {field}")))?;
         *into = Some(result);
         Ok(())
     }
@@ -135,37 +138,32 @@ impl<'xml> FromXml<'xml> for Transform {
     const KIND: Kind = Kind::Scalar;
 }
 
-impl From<String> for Transform {
-    fn from(value: String) -> Self {
-        Self(parse_transform_matrix(&value))
-    }
-}
+/// The error for a transform that is not 12 numbers separated by whitespace.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid transform {0:?}, expected 12 numbers separated by whitespace")]
+pub struct ParseTransformError(String);
 
-impl From<&str> for Transform {
-    fn from(value: &str) -> Self {
-        Self(parse_transform_matrix(value))
-    }
-}
+impl FromStr for Transform {
+    type Err = ParseTransformError;
 
-// ToDo: Remove panics
-fn parse_transform_matrix(input: &str) -> [f64; 12] {
-    let mut out = [0.0f64; MATRIX_SIZE];
-    let mut i = 0usize;
+    /// Parses the 12 numbers of a transform, separated by XML whitespace (space, tab, CR, LF).
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let error = || ParseTransformError(input.to_owned());
+        let mut values = [0.0f64; MATRIX_SIZE];
+        let mut tokens = input
+            .split([' ', '\t', '\r', '\n'])
+            .filter(|token| !token.is_empty());
 
-    for token in input.split_whitespace() {
-        if i >= MATRIX_SIZE {
-            panic!("Transform values does not contain enough values, expected: {MATRIX_SIZE}")
+        for value in &mut values {
+            let token = tokens.next().ok_or_else(error)?;
+            *value = lexical_core::parse::<f64>(token.as_bytes()).map_err(|_| error())?;
         }
-        let value = lexical_core::parse::<f64>(token.as_bytes()).unwrap_or_default();
-        out[i] = value;
-        i += 1;
-    }
+        if tokens.next().is_some() {
+            return Err(error());
+        }
 
-    if i != MATRIX_SIZE {
-        panic!("Transform contains more values than expected, expected: {MATRIX_SIZE}")
+        Ok(Self(values))
     }
-
-    out
 }
 
 impl Index<usize> for Transform {
@@ -289,14 +287,77 @@ mod memory_optimized_read_tests {
                 707.106781, -1414.213562, 2236.067977,
                 1442.249570, -866.025403, 0.793147,
                 1732.050807, -523.598775, 577.215664,
-            ]) 
+            ])
         );
+    }
+
+    #[test]
+    fn fromxml_test_transform_xml_whitespace() {
+        let xml_string = "<TestTransform><transform>\n 1 0 0\t0 1 0\r\n0 0 1  10 20 30 </transform></TestTransform>";
+        let test_transform = from_str::<TestTransform>(xml_string).unwrap();
+
+        assert_eq!(
+            test_transform.transform,
+            Transform([
+                1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 10.0, 20.0, 30.0
+            ])
+        );
+    }
+
+    #[test]
+    fn fromxml_test_transform_invalid() {
+        for transform in [
+            "1 0 0 0 1 0 0 0 1 10 20",
+            "1 0 0 0 1 0 0 0 1 10 20 30 40",
+            "1 0 0 0 1 0 0 0 1 10 20 abc",
+            "1,0,0,0,1,0,0,0,1,10,20,30",
+        ] {
+            let xml_string =
+                format!("<TestTransform><transform>{transform}</transform></TestTransform>");
+            let error = from_str::<TestTransform>(&xml_string).unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "unexpected value: 'invalid transform {transform:?}, expected 12 numbers separated by whitespace for TestTransform::transform'"
+                ),
+                "{transform:?}"
+            );
+        }
     }
 }
 
 #[cfg(test)]
 mod transform_tests {
-    use super::Transform;
+    use pretty_assertions::assert_eq;
+
+    use super::{ParseTransformError, Transform};
+
+    #[test]
+    fn parse_twelve_numbers() {
+        assert_eq!(
+            "1 0 0 0 1 0 0 0 1 1e3 -2.5 +.5".parse::<Transform>(),
+            Ok(Transform([
+                1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1000.0, -2.5, 0.5
+            ]))
+        );
+    }
+
+    #[test]
+    fn parse_rejects_other_counts_and_invalid_numbers() {
+        for input in [
+            "",
+            "   ",
+            "1 2 3 4 5 6 7 8 9 10 11",
+            "1 2 3 4 5 6 7 8 9 10 11 12 13",
+            "1 2 3 4 5 6 7 8 9 10 11 x",
+        ] {
+            assert_eq!(
+                input.parse::<Transform>(),
+                Err(ParseTransformError(input.to_owned()))
+            );
+        }
+    }
 
     #[test]
     fn from_column_major_matrix() {
