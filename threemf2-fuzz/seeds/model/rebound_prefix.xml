@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+    xmlns:s="http://schemas.microsoft.com/3dmanufacturing/slice/2015/07">
+  <resources>
+    <s:slicestack id="10">
+      <s:slice ztop="0.1">
+        <s:vertices><s:vertex x="0" y="0"/><s:vertex x="1" y="0"/></s:vertices>
+      </s:slice>
+      <s:slice ztop="0.2">
+        <s:vertices xmlns:s="http://example.com/other"><s:vertex x="5" y="5"/></s:vertices>
+      </s:slice>
+    </s:slicestack>
+  </resources>
+  <build/>
+</model>
