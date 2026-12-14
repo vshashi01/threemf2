@@ -34,7 +34,7 @@ use crate::model::domain::mesh;
 use crate::model::domain::model::Model;
 use crate::model::domain::skipped::{SkippedContent, record_skipped};
 use crate::model::domain::slice;
-use crate::model::{Double, OptionalResourceId, OptionalResourceIndex};
+use crate::model::domain::types::XmlValue;
 use crate::threemf_namespaces::{
     BEAM_LATTICE_BALLS_NS, BEAM_LATTICE_NS, CORE_NS, DISPLACEMENT_NS, SLICE_NS,
 };
@@ -395,42 +395,16 @@ fn uint(value: &[u8]) -> Option<u32> {
     lexical_core::parse(value).ok()
 }
 
-/// A value as `lexical-core` reads it, which is how the lenient entries and the crate's own types
-/// (`Double`, the optional indices) read their values.
-fn lexical<T: lexical_core::FromLexical>(value: &[u8]) -> Option<T> {
-    lexical_core::parse(value).ok()
+/// A required value, read with `XmlValue` as `fast_item!` reads it. A missing or invalid value
+/// gives `None`, which leaves the list to the generic reader to report.
+fn required<T: XmlValue>(value: Option<&[u8]>) -> Option<T> {
+    T::from_xml_bytes(value?)
 }
 
-/// A resource id as the strict reader of `OptionalResourceId` accepts it.
-fn strict_id(value: &[u8]) -> Option<OptionalResourceId> {
-    let id = lexical::<u32>(value)?;
-    (1..=2_147_483_647)
-        .contains(&id)
-        .then(|| OptionalResourceId::new(id))
-}
-
-fn optional_index(value: Option<&[u8]>) -> Option<OptionalResourceIndex> {
-    match value {
-        None => Some(OptionalResourceIndex::none()),
-        Some(value) => lexical(value).map(OptionalResourceIndex::new),
-    }
-}
-
-fn optional_id(value: Option<&[u8]>) -> Option<OptionalResourceId> {
-    match value {
-        None => Some(OptionalResourceId::none()),
-        Some(value) => lexical(value).map(OptionalResourceId::new),
-    }
-}
-
-/// A number of a lenient entry: `0` if missing.
-fn number(value: Option<&[u8]>) -> Option<Double> {
-    value.map_or(Some(0.0), lexical).map(Double::new)
-}
-
-/// An index of a lenient entry: `0` if missing.
-fn index(value: Option<&[u8]>) -> Option<u32> {
-    value.map_or(Some(0), lexical)
+/// An optional value, read with `XmlValue` as `fast_item!` reads it: the type's default if
+/// missing. An invalid value gives `None`, which leaves the list to the generic reader to report.
+fn optional<T: XmlValue + Default>(value: Option<&[u8]>) -> Option<T> {
+    value.map_or(Some(T::default()), T::from_xml_bytes)
 }
 
 /// Reads the entries `<tag a="1" …/>` or `<tag a="1" …></tag>` that make up `content`, with only
@@ -498,15 +472,16 @@ fn entries<T: 'static, const N: usize>(
 
 // --- The entries, read as their readers would read them ---
 //
-// Lenient entries (`fast_item!`) default a missing value; strict entries (`xml_item!`) need their
-// required values, and their optional values in the form the strict reader accepts.
+// The `fast_item!` entries read their values with `XmlValue`, as `fast_item!` does. The `xml_item!`
+// entries (beams, balls, `<disp2dcoord>`) read each value in the form its `FromXml` accepts. Anything
+// missing or invalid leaves the list to the generic reader, which reports it.
 
 fn mesh_vertices(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
     entries(content, tag, [b"x", b"y", b"z"], |[x, y, z]| {
         Some(mesh::Vertex {
-            x: number(x)?,
-            y: number(y)?,
-            z: number(z)?,
+            x: required(x)?,
+            y: required(y)?,
+            z: required(z)?,
         })
     })
 }
@@ -518,13 +493,13 @@ fn mesh_triangles(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
         [b"v1", b"v2", b"v3", b"p1", b"p2", b"p3", b"pid"],
         |[v1, v2, v3, p1, p2, p3, pid]| {
             Some(mesh::Triangle {
-                v1: index(v1)?,
-                v2: index(v2)?,
-                v3: index(v3)?,
-                p1: optional_index(p1)?,
-                p2: optional_index(p2)?,
-                p3: optional_index(p3)?,
-                pid: optional_id(pid)?,
+                v1: required(v1)?,
+                v2: required(v2)?,
+                v3: required(v3)?,
+                p1: optional(p1)?,
+                p2: optional(p2)?,
+                p3: optional(p3)?,
+                pid: optional(pid)?,
             })
         },
     )
@@ -533,8 +508,8 @@ fn mesh_triangles(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
 fn slice_vertices(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
     entries(content, tag, [b"x", b"y"], |[x, y]| {
         Some(slice::Vertex {
-            x: number(x)?,
-            y: number(y)?,
+            x: required(x)?,
+            y: required(y)?,
         })
     })
 }
@@ -546,10 +521,10 @@ fn slice_segments(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
         [b"v2", b"p1", b"p2", b"pid"],
         |[v2, p1, p2, pid]| {
             Some(slice::Segment {
-                v2: index(v2)?,
-                p1: optional_index(p1)?,
-                p2: optional_index(p2)?,
-                pid: optional_id(pid)?,
+                v2: required(v2)?,
+                p1: optional(p1)?,
+                p2: optional(p2)?,
+                pid: optional(pid)?,
             })
         },
     )
@@ -558,9 +533,9 @@ fn slice_segments(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
 fn displacement_vertices(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
     entries(content, tag, [b"x", b"y", b"z"], |[x, y, z]| {
         Some(displacement::Vertex {
-            x: number(x)?,
-            y: number(y)?,
-            z: number(z)?,
+            x: required(x)?,
+            y: required(y)?,
+            z: required(z)?,
         })
     })
 }
@@ -574,17 +549,17 @@ fn displacement_triangles(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
         ],
         |[v1, v2, v3, d1, d2, d3, did, p1, p2, p3, pid]| {
             Some(displacement::Triangle {
-                v1: index(v1)?,
-                v2: index(v2)?,
-                v3: index(v3)?,
-                d1: optional_index(d1)?,
-                d2: optional_index(d2)?,
-                d3: optional_index(d3)?,
-                did: optional_id(did)?,
-                p1: optional_index(p1)?,
-                p2: optional_index(p2)?,
-                p3: optional_index(p3)?,
-                pid: optional_id(pid)?,
+                v1: required(v1)?,
+                v2: required(v2)?,
+                v3: required(v3)?,
+                d1: optional(d1)?,
+                d2: optional(d2)?,
+                d3: optional(d3)?,
+                did: optional(did)?,
+                p1: optional(p1)?,
+                p2: optional(p2)?,
+                p3: optional(p3)?,
+                pid: optional(pid)?,
             })
         },
     )
@@ -593,9 +568,9 @@ fn displacement_triangles(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
 fn norm_vectors(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
     entries(content, tag, [b"x", b"y", b"z"], |[x, y, z]| {
         Some(displacement::NormVector {
-            x: number(x)?,
-            y: number(y)?,
-            z: number(z)?,
+            x: required(x)?,
+            y: required(y)?,
+            z: required(z)?,
         })
     })
 }
@@ -603,13 +578,10 @@ fn norm_vectors(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
 fn disp2d_coords(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
     entries(content, tag, [b"u", b"v", b"n", b"f"], |[u, v, n, f]| {
         Some(displacement::Disp2DCoord {
-            u: Double::new(lexical(u?)?),
-            v: Double::new(lexical(v?)?),
+            u: required(u)?,
+            v: required(v)?,
             n: uint(n?)?,
-            f: match f {
-                None => None,
-                Some(f) => Some(Double::new(lexical(f)?)),
-            },
+            f: optional(f)?,
         })
     })
 }
@@ -642,9 +614,9 @@ fn beams(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
                 v2: uint(v2?)?,
                 r1: radius(r1)?,
                 r2: radius(r2)?,
-                p1: optional_index(p1)?,
-                p2: optional_index(p2)?,
-                pid: pid.map_or(Some(OptionalResourceId::none()), strict_id)?,
+                p1: optional(p1)?,
+                p2: optional(p2)?,
+                pid: optional(pid)?,
                 cap1: cap(cap1)?,
                 cap2: cap(cap2)?,
             })
@@ -664,8 +636,8 @@ fn balls(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
                     None => None,
                     Some(r) => Some(float(r)?),
                 },
-                p: optional_index(p)?,
-                pid: pid.map_or(Some(OptionalResourceId::none()), strict_id)?,
+                p: optional(p)?,
+                pid: optional(pid)?,
             })
         },
     )
@@ -676,6 +648,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::model::{OptionalResourceId, OptionalResourceIndex};
 
     fn read<T: 'static>(read: ReadList, tag: &str, content: &str) -> Option<Vec<T>> {
         read(content.as_bytes(), tag.as_bytes()).map(|items| *items.downcast::<Vec<T>>().unwrap())
@@ -737,11 +710,28 @@ mod tests {
     }
 
     #[test]
-    fn missing_lenient_values_take_the_defaults() {
+    fn reads_values_with_surrounding_whitespace() {
         assert_eq!(
-            vertices("<vertex x=\"1\"/>"),
-            Some(vec![mesh::Vertex::new(1.0, 0.0, 0.0)])
+            vertices("<vertex x=\" 1\" y=\"2 \" z=\"\t3\n\"/>"),
+            Some(vec![mesh::Vertex::new(1.0, 2.0, 3.0)])
         );
+    }
+
+    #[test]
+    fn missing_or_invalid_values_leave_the_list() {
+        assert_eq!(vertices("<vertex x=\"1\" y=\"2\"/>"), None);
+        for content in [
+            "<triangle v1=\"0\" v2=\"1\"/>",
+            "<triangle v1=\"0\" v2=\"1\" v3=\"2\" pid=\"0\"/>",
+            "<triangle v1=\"0\" v2=\"1\" v3=\"2\" p1=\"3000000000\"/>",
+            "<triangle v1=\"0\" v2=\"1\" v3=\"2\" p1=\"x\"/>",
+        ] {
+            assert_eq!(
+                read::<mesh::Triangle>(mesh_triangles, "triangle", content),
+                None,
+                "{content}"
+            );
+        }
     }
 
     #[test]
@@ -772,23 +762,22 @@ mod tests {
     fn leaves_other_forms_to_the_generic_reader() {
         for content in [
             "<vertex x=\"1\" y=\"2\" z=\"3\" foo=\"1\"/>",
-            "<vertex x=\"1\" p:y=\"2\"/>",
-            "<m:vertex x=\"1\"/>",
-            "<vertex x=\"1\" x=\"2\"/>",
-            "<vertex x=\"\"/>",
-            "<vertex x=\"a\"/>",
-            "<vertex x=\" 1\"/>",
-            "<vertex x=\"&#49;\"/>",
-            "<vertex x = \"1\"/>",
-            "<vertex x=1/>",
-            "<vertexx x=\"1\"/>",
-            "<vertex x=\"1\"y=\"2\"/>",
-            "<vertex x=\"1\">text</vertex>",
-            "<vertex x=\"1\"></vertexx>",
-            "<!-- comment --><vertex x=\"1\"/>",
-            "text<vertex x=\"1\"/>",
-            "<vertex x=\"1\"/>\u{c}",
-            "<vertex x=\"1\"",
+            "<vertex x=\"1\" y=\"0\" p:z=\"2\"/>",
+            "<m:vertex x=\"1\" y=\"0\" z=\"0\"/>",
+            "<vertex x=\"1\" x=\"2\" y=\"0\" z=\"0\"/>",
+            "<vertex x=\"\" y=\"0\" z=\"0\"/>",
+            "<vertex x=\"a\" y=\"0\" z=\"0\"/>",
+            "<vertex x=\"&#49;\" y=\"0\" z=\"0\"/>",
+            "<vertex x = \"1\" y=\"0\" z=\"0\"/>",
+            "<vertex x=1 y=\"0\" z=\"0\"/>",
+            "<vertexx x=\"1\" y=\"0\" z=\"0\"/>",
+            "<vertex x=\"1\"y=\"2\" z=\"0\"/>",
+            "<vertex x=\"1\" y=\"0\" z=\"0\">text</vertex>",
+            "<vertex x=\"1\" y=\"0\" z=\"0\"></vertexx>",
+            "<!-- comment --><vertex x=\"1\" y=\"0\" z=\"0\"/>",
+            "text<vertex x=\"1\" y=\"0\" z=\"0\"/>",
+            "<vertex x=\"1\" y=\"0\" z=\"0\"/>\u{c}",
+            "<vertex x=\"1\" y=\"0\" z=\"0\"",
         ] {
             assert_eq!(vertices(content), None, "{content}");
         }
@@ -819,10 +808,10 @@ mod tests {
     #[test]
     fn marks_the_lists_it_reads() {
         let text = format!(
-            "<model xmlns=\"{CORE_NS}\" xmlns:s=\"{SLICE_NS}\"><mesh><vertices><vertex x=\"1\"/></vertices>\
+            "<model xmlns=\"{CORE_NS}\" xmlns:s=\"{SLICE_NS}\"><mesh><vertices><vertex x=\"1\" y=\"0\" z=\"0\"/></vertices>\
             <triangles><triangle v1=\"0\" foo=\"1\"/></triangles></mesh>\
             <s:polygon startv=\"2\"><s:segment v2=\"1\"/></s:polygon><s:polygon/>\
-            <mesh><vertices></vertices><triangles><triangle v1=\"0\"/></triangles></mesh></model>"
+            <mesh><vertices></vertices><triangles><triangle v1=\"0\" v2=\"1\" v3=\"2\"/></triangles></mesh></model>"
         );
         let (copy, lists) = prepare(&text).unwrap();
         assert_eq!(

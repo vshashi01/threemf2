@@ -22,7 +22,7 @@ mod tests {
         <vertices>
           <vertex x="0" y="0" z="0"/>
           <vertex x="1.5" y='-2e-3' z="0"></vertex>
-          <vertex x="0" y="1"/>
+          <vertex x=" 0" y="1 " z="	0"/>
         </vertices>
         <triangles><triangle v1="0" v2="1" v3="2" p1="4" pid="3"/></triangles>
       </mesh>
@@ -37,8 +37,8 @@ mod tests {
   <build><item objectid="1"/><item objectid="2"/></build>
 </model>"#;
 
-    /// Lists the fast path leaves to the generic reader: a foreign attribute on a vertex, an
-    /// invalid number, a comment, and a core `<vertices>` list inside foreign content, which must
+    /// Lists the fast path leaves to the generic reader: a foreign attribute on a vertex, a
+    /// character reference, a comment, and a core `<vertices>` list inside foreign content, which must
     /// stay as it is.
     const MIXED_MODEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
@@ -57,7 +57,7 @@ mod tests {
     </object>
     <object id="2" type="model">
       <mesh>
-        <vertices><vertex x="abc" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>
+        <vertices><vertex x="&#49;" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>
         <triangles><!-- one --><triangle v1="0" v2="1" v3="2"/></triangles>
       </mesh>
     </object>
@@ -196,6 +196,25 @@ mod tests {
     }
 
     #[test]
+    fn malformed_lists_fail_to_read() {
+        for entry in [
+            r#"<vertex x="abc" y="0" z="0"/>"#,
+            r#"<vertex x="0" y="0"/>"#,
+        ] {
+            let model = PLAIN_MODEL.replace(r#"<vertex x="0" y="0" z="0"/>"#, entry);
+            assert!(instant_xml::from_str::<Model>(&model).is_err(), "{entry}");
+            assert!(
+                ThreemfPackage::from_reader(package(&model), true).is_err(),
+                "{entry}"
+            );
+            let lazy = ThreemfPackageLazyReader::from_reader(package(&model), CachePolicy::NoCache)
+                .unwrap();
+            let path = PathResource::new("/3D/3dmodel.model", false).unwrap();
+            assert!(lazy.with_model(&path, |_| ()).is_err(), "{entry}");
+        }
+    }
+
+    #[test]
     fn plain_lists_keep_their_values() {
         let package = ThreemfPackage::from_reader(package(PLAIN_MODEL), true).unwrap();
         let mesh = package.root.resources.object[0].get_mesh().unwrap();
@@ -204,8 +223,11 @@ mod tests {
             (vertex.x.value(), vertex.y.value(), vertex.z.value()),
             (1.5, -0.002, 0.0)
         );
-        let missing = &mesh.vertices.vertex[2];
-        assert_eq!(missing.z.value(), 0.0);
+        let spaced = &mesh.vertices.vertex[2];
+        assert_eq!(
+            (spaced.x.value(), spaced.y.value(), spaced.z.value()),
+            (0.0, 1.0, 0.0)
+        );
         let triangle = &mesh.triangles.triangle[0];
         assert_eq!((triangle.v1, triangle.v2, triangle.v3), (0, 1, 2));
         assert_eq!(triangle.p1.get(), Some(4));
