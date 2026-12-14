@@ -133,6 +133,30 @@ mod tests {
         }
 
         #[test]
+        fn kept_reads_count_against_the_package_limit() {
+            // Opening reads a few hundred bytes, so the attachment no longer fits the package
+            // limit, though it fits the file limit.
+            let package = ThreemfPackageLazyReader::from_reader_with_limits(
+                Cursor::new(package_bytes()),
+                CachePolicy::CacheAll,
+                ReadLimits::new(BOMB_SIZE, BOMB_SIZE),
+            )
+            .unwrap();
+
+            let model = package.root_model_path().clone();
+            for _ in 0..3 {
+                package.with_model_xml(&model, |xml| xml.len()).unwrap();
+            }
+            package.root_model().unwrap();
+
+            let bomb = PathResource::try_from("/Attachments/bomb.bin").unwrap();
+            assert!(
+                limit_message(package.with_unknown_part(&bomb, |bytes| bytes.len()))
+                    .contains("passes the package limit of")
+            );
+        }
+
+        #[test]
         fn each_read_stops_past_the_part_limit() {
             let package = ThreemfPackageLazyReader::from_reader_with_limits(
                 Cursor::new(package_bytes()),
@@ -141,7 +165,7 @@ mod tests {
             )
             .unwrap();
 
-            // The package limit only applies when opening: each call reads the model again.
+            // Reads that are not kept do not count against the package limit.
             let model = package.root_model_path().clone();
             for _ in 0..3 {
                 package.with_model_xml(&model, |xml| xml.len()).unwrap();

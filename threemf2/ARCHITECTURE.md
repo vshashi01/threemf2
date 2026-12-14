@@ -136,7 +136,7 @@ The `package` module handles the physical ZIP archive format that 3MF files use.
 **How it works**:
 
 - On construction, it only parses `[Content_Types].xml` and relationship files.
-- Its `ReadLimits` apply `max_package_size` to what is read on construction and `max_part_size` to each file read afterwards (a fresh per-file budget for every read).
+- Its `ReadLimits` apply `max_part_size` to each file read and `max_package_size` to everything the reader keeps over its life: what is read on construction and each file kept afterwards (models, thumbnails, unknown parts, and with `CacheAll` the files that are not package parts). Reads that are not kept (`with_model_xml`, `toolpath_layer`, uncached unrelated parts) get a fresh per-file budget.
 - Models, thumbnails, and unknown parts are loaded **on-demand** via `with_model()`, `with_thumbnail()`, and `with_unknown_part()` callbacks. With `package-any`, the paths of the files that are not package parts are found on construction (`unknown_unrelated_part_paths()`) and their bytes are read with `with_unknown_unrelated_part()`.
 - The `CachePolicy` controls whether loaded data is cached:
   - `CacheAll` — caches after first access (good for repeated access).

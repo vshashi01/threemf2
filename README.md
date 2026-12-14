@@ -86,7 +86,7 @@ let limits = ReadLimits::new(64 << 20, 256 << 20);
 let package = ThreemfPackage::from_reader_with_limits(file, true, limits)?;
 ```
 
-`ThreemfPackageLazyReader::from_reader_with_limits` applies the package limit to what it reads when opening the package and the file limit to each file it reads afterwards.
+`ThreemfPackageLazyReader::from_reader_with_limits` applies the file limit to each file it reads and the package limit to everything it keeps: what it reads when opening the package and each file it keeps afterwards.
 
 ### Building a 3MF file
 

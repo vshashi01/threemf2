@@ -13,8 +13,9 @@ use crate::package::Error;
 /// - [`ThreemfPackage`](crate::package::ThreemfPackage) applies both limits: `max_part_size` to
 ///   each file it reads and `max_package_size` to all of them together.
 /// - [`ThreemfPackageLazyReader`](crate::package::ThreemfPackageLazyReader) applies
-///   `max_package_size` to what it reads when opening the package (`[Content_Types].xml` and the
-///   relationships files) and `max_part_size` to each file it reads afterwards.
+///   `max_part_size` to each file it reads and `max_package_size` to everything it keeps: what it
+///   reads when opening the package and each file it keeps afterwards. Reads it does not keep only
+///   count against `max_part_size`.
 ///
 /// The defaults allow 1 GiB per file and 4 GiB per package. Lower them when reading files you do
 /// not trust, for example uploads on a server.
@@ -87,6 +88,19 @@ impl ReadBudget {
             max_part_size: limits.max_part_size,
             package_left: u64::MAX,
         }
+    }
+
+    /// A budget for the part limit and the `package_left` bytes still allowed for the package.
+    pub(crate) fn with_package_left(limits: ReadLimits, package_left: u64) -> Self {
+        Self {
+            max_part_size: limits.max_part_size,
+            package_left,
+        }
+    }
+
+    /// The bytes still allowed for the package.
+    pub(crate) fn package_left(&self) -> u64 {
+        self.package_left
     }
 
     /// Reads the whole file `name`, failing once a limit is passed.
