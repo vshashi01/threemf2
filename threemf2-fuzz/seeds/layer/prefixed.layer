@@ -1,0 +1,22 @@
+<tp:layer xmlns:tp="http://schemas.3mf.io/3dmanufacturing/toolpath/2026/03">
+  <tp:segments>
+    <tp:segment type="loop" profileid="1" partid="1" tag="7">
+      <tp:point x="0" y="0" tag="1" e="0.5" f="1" g="2" h="3" e1="0.1" e2="0.2" f1="0.3" f2="0.4" g1="0.5" g2="0.6" h1="0.7" h2="0.8"/>
+      <tp:point x=" 10000" y="0 "></tp:point>
+      <tp:point x="-5" y="8000"/>
+    </tp:segment>
+    <tp:segment type="hatch" profileid="1" partid="1">
+      <tp:hatch x1="0" y1="0" x2="10000" y2="0" f="1"/>
+      <tp:hatch x1="0" y1="-200" x2="10000" y2="-200"/>
+    </tp:segment>
+    <tp:segment type="polyline3d" profileid="1" partid="1">
+      <tp:point3d x="0" y="0" z="0"/>
+      <tp:point3d x="10000" y="0" z="500" g="0.3"/>
+    </tp:segment>
+    <tp:segment type="polyline6d" profileid="1" partid="1">
+      <tp:point6d x="0" y="0" z="0" i="0" j="0" k="0" w="1"/>
+      <tp:point6d x="10000" y="0" z="500" i="0" j="0.6" k="0" w="0.8" tag="3"/>
+    </tp:segment>
+    <tp:segment type="polyline" profileid="1" partid="1"></tp:segment>
+  </tp:segments>
+</tp:layer>

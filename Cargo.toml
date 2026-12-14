@@ -7,4 +7,5 @@ members = [
     "threemf2-tests",
     "threemf2-xsd-validation",
 ]
+exclude = ["threemf2-fuzz"]
 package.readme = "README.md"

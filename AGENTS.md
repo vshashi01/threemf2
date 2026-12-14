@@ -9,6 +9,7 @@
 - **Test archive files that are not parts**: `cargo test --features package-any`
 - **Test feature combinations**: `cargo all-features test` (requires `cargo-all-features`)
 - **Run benchmarks**: `cargo bench --package threemf2-benches` (add `--features any` to measure with foreign content kept, and `--features experimental-fast-read` to measure the fast list reading; data files are on Git LFS)
+- **Fuzz**: `cargo +nightly fuzz run --fuzz-dir threemf2-fuzz <target> threemf2-fuzz/corpus/<target> threemf2-fuzz/seeds/<seeds>` (requires `cargo-fuzz`; targets `model`, `layer`, `package`, and `fast_read` with `--features experimental-fast-read`; see the README)
 - **Run examples**: `cargo run --example write --features package-write`
 - **Lint/Format check**: `cargo fmt --all -- --check && cargo clippy --all-targets --all-features -- -D warnings`
 - **Format code**: `cargo fmt --all`
@@ -56,7 +57,7 @@
 
 ## Project Structure
 
-The workspace has the `threemf2` crate plus `threemf2-tests` (integration tests with large Git LFS data), `threemf2-benches`, `threemf2-thumbnail` and `threemf2-xsd-validation`.
+The workspace has the `threemf2` crate plus `threemf2-tests` (integration tests with large Git LFS data), `threemf2-benches`, `threemf2-thumbnail` and `threemf2-xsd-validation`. `threemf2-fuzz` (fuzz targets, nightly only) is kept out of the workspace.
 
 - `threemf2/src/model/domain/`: Core 3MF data structures (model, object, mesh, resources, build, beamlattice, slice, material, etc.) and, in submodules, foreign content (`foreign/`, public as `any`, `any_extensions` and `skipped`) and the XML macros (`xml/`)
 - `threemf2/src/model/builder.rs`, `threemf2/src/model/query.rs`: Model builder and query views
@@ -64,6 +65,7 @@ The workspace has the `threemf2` crate plus `threemf2-tests` (integration tests 
 - `threemf2/tests/`: Integration tests (core_io, production_io, beamlattice_io, slice_io, material_io, displacement_io, boolean_io, toolpath_io, toolpath_layer_io, any_io, any_items_io, any_unbounded_io, package_any_io, duplicate_relationships_io, fast_lists_io, read_limits_io, roundtrip)
 - `threemf2/examples/`: Feature-specific examples (write, unpack, package_read, builder, query, extension_element, etc.)
 - `threemf2-benches/benches/`: Performance benchmarks
+- `threemf2-fuzz/fuzz_targets/`: Fuzz targets for the readers, with seed files in `threemf2-fuzz/seeds/`
 
 ## Feature Flags Overview
 

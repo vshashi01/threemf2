@@ -1,0 +1,58 @@
+[package]
+name = "threemf2-fuzz"
+version = "0.1.0"
+rust-version = "1.89"
+edition = "2024"
+license = "MIT or Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Kept out of the main workspace: the targets need a nightly toolchain and libFuzzer.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+instant-xml = { version = "0.7.6" }
+zip = { version = "9.9.0", default-features = false }
+threemf2 = { path = "../threemf2", features = [
+    "package-read",
+    "package-lazy-read",
+    "read",
+] }
+
+[features]
+# Fuzz the byte scanner too: `fast_read` compares it with instant-xml.
+experimental-fast-read = ["threemf2/experimental-fast-read"]
+# Read foreign content as well.
+any = ["threemf2/any"]
+
+[[bin]]
+name = "model"
+path = "fuzz_targets/model.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "layer"
+path = "fuzz_targets/layer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "package"
+path = "fuzz_targets/package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fast_read"
+path = "fuzz_targets/fast_read.rs"
+test = false
+doc = false
+bench = false
+required-features = ["experimental-fast-read"]

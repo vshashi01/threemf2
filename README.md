@@ -264,6 +264,25 @@ Benchmarks are located in the `threemf2-benches` crate. To run them, use `cargo 
 
 Enable the `any` feature of `threemf2-benches` (`--features any`) to measure reading with foreign content kept.
 
+## Fuzzing
+
+The `threemf2-fuzz` crate has fuzz targets for the readers, run with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) on a nightly toolchain. It is kept out of the workspace, so the stable builds do not need libFuzzer.
+
+- **model** — Reads arbitrary text as a model with instant-xml; it must never panic.
+- **layer** — Reads arbitrary text as a toolpath layer; `Layer::from_xml` must give the same result as instant-xml alone.
+- **package** — Reads arbitrary bytes as a package with the eager and the lazy reader, under small read limits; they must never panic.
+- **fast_read** — Reads arbitrary text as the root model of a package and checks it against instant-xml alone (requires `--features experimental-fast-read`).
+
+Run a target from the repository root, starting from its seed files:
+
+```bash
+cargo install cargo-fuzz
+mkdir -p threemf2-fuzz/corpus/fast_read
+cargo +nightly fuzz run --fuzz-dir threemf2-fuzz --features experimental-fast-read fast_read threemf2-fuzz/corpus/fast_read threemf2-fuzz/seeds/model
+```
+
+The seeds are in `threemf2-fuzz/seeds/` (`model` for `model` and `fast_read`, `layer`, `package`). libFuzzer saves the new inputs it finds in the first folder, `threemf2-fuzz/corpus/<target>`, which git ignores and which must exist before the run. Pass `-- -max_total_time=<seconds>` to stop after a while. Crashing inputs are saved in `threemf2-fuzz/artifacts/<target>/`. On Windows (MSVC), the MSVC folder with `clang_rt.asan_dynamic-x86_64.dll` (`VC\Tools\MSVC\<version>\bin\Hostx64\x64`) must be on `PATH`.
+
 ## API Overview
 
 ### Core Data Structures
