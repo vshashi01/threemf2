@@ -126,6 +126,7 @@ The `package` module handles the physical ZIP archive format that 3MF files use.
 `ThreemfPackage` (`threemf_package.rs`) loads the entire 3MF file into memory upfront:
 
 - **Reading**: The `from_reader()` method reads the ZIP archive, parses `[Content_Types].xml`, discovers all relationship files, and loads all models, thumbnails, and unknown parts into the respective `HashMap`s. With the `package-any` feature it also reads the files that are not package parts (neither `[Content_Types].xml`, a relationships file nor the target of a relationship in any relationships file) into `unknown_unrelated_parts`; `zip_utils::unrelated_part_paths` finds them, reading the relationships files that were not processed for their targets.
+- **Read limits**: every file is read through a `ReadBudget` (`read_limits.rs`), which reads through `take(limit + 1)` and fails with `Error::ReadLimitExceeded` once a file passes `ReadLimits::max_part_size()` or all files together pass `max_package_size()`. It counts the bytes actually unpacked, not the sizes the archive claims, and reserves at most 1 MiB before reading, whatever size the archive claims for the file. `from_reader` uses `ReadLimits::default()`; `from_reader_with_limits` takes others, built with `ReadLimits::new`, which lowers a part limit above the package limit to it.
 - **Writing**: The `write()` method writes a well-formed ZIP archive with all parts, relationship files, and content types. With `package-any` it then writes the unrelated files as they are, and fails if one of their paths is also written as a part or relationships file.
 
 ### 4.2. Lazy loading: `ThreemfPackageLazyReader`
@@ -135,6 +136,7 @@ The `package` module handles the physical ZIP archive format that 3MF files use.
 **How it works**:
 
 - On construction, it only parses `[Content_Types].xml` and relationship files.
+- Its `ReadLimits` apply `max_part_size` to each file read and `max_package_size` to everything the reader keeps over its life: what is read on construction and each file kept afterwards (models, thumbnails, unknown parts, and with `CacheAll` the files that are not package parts). Reads that are not kept (`with_model_xml`, `toolpath_layer`, uncached unrelated parts) get a fresh per-file budget.
 - Models, thumbnails, and unknown parts are loaded **on-demand** via `with_model()`, `with_thumbnail()`, and `with_unknown_part()` callbacks. With `package-any`, the paths of the files that are not package parts are found on construction (`unknown_unrelated_part_paths()`) and their bytes are read with `with_unknown_unrelated_part()`.
 - The `CachePolicy` controls whether loaded data is cached:
   - `CacheAll` — caches after first access (good for repeated access).

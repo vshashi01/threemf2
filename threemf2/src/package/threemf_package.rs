@@ -18,6 +18,8 @@ use crate::{
 };
 
 #[cfg(feature = "package-read")]
+use crate::package::{ReadBudget, ReadLimits};
+#[cfg(feature = "package-read")]
 use crate::{package::domain::zip_utils::XmlDeserializer, threemf_namespaces::ThreemfNamespace};
 
 use std::collections::HashMap;
@@ -269,10 +271,27 @@ impl ThreemfPackage {
         reader: R,
         process_sub_models: bool,
     ) -> Result<Self, Error> {
+        Self::from_reader_with_limits(reader, process_sub_models, ReadLimits::default())
+    }
+
+    /// Reads a 3mf package like [Self::from_reader], unpacking no more than `limits` allow.
+    ///
+    /// Returns [Error::ReadLimitExceeded] when a file or the whole package unpacks to more bytes
+    /// than allowed. [Self::from_reader] uses [ReadLimits::default].
+    pub fn from_reader_with_limits<R: Read + io::Seek>(
+        reader: R,
+        process_sub_models: bool,
+        limits: ReadLimits,
+    ) -> Result<Self, Error> {
         use crate::package::domain::zip_utils;
 
+        let mut budget = ReadBudget::new(limits);
         let (mut zip, content_types, _, root_rels_filename) =
-            zip_utils::setup_archive_and_content_types(reader, XmlDeserializer::MemoryOptimized)?;
+            zip_utils::setup_archive_and_content_types(
+                reader,
+                XmlDeserializer::MemoryOptimized,
+                &mut budget,
+            )?;
         //println!("{:?}", zip.file_names().collect::<Vec<_>>());
         let rels_ext = {
             let rels_content = content_types
@@ -292,6 +311,7 @@ impl ThreemfPackage {
             &mut zip,
             &root_rels_filename,
             &XmlDeserializer::MemoryOptimized,
+            &mut budget,
         )?;
 
         let root_model_rel = root_rels
@@ -321,6 +341,7 @@ impl ThreemfPackage {
                     &mut zip,
                     &rel_file_path,
                     &XmlDeserializer::MemoryOptimized,
+                    &mut budget,
                 )?;
                 relationships.insert(rel_file_path, rels);
             }
@@ -334,10 +355,11 @@ impl ThreemfPackage {
                 &root_rels_filename,
                 &relationships,
                 &XmlDeserializer::MemoryOptimized,
+                &mut budget,
             )?;
             let mut parts = HashMap::with_capacity(paths.len());
             for path in paths {
-                let bytes = zip_utils::read_bytes(&mut zip, &path)?;
+                let bytes = zip_utils::read_bytes(&mut zip, &path, &mut budget)?;
                 parts.insert(path, bytes);
             }
             parts
@@ -349,6 +371,7 @@ impl ThreemfPackage {
             &mut zip,
             &XmlDeserializer::MemoryOptimized,
             &root_model_path,
+            &mut budget,
         )?;
 
         #[allow(unused_mut)]
@@ -405,7 +428,7 @@ mod processor {
             domain::{model::Model, skipped::SkippedContent},
         },
         package::{
-            Error, ThreemfPackage,
+            Error, ReadBudget, ThreemfPackage,
             domain::{
                 content_types::ContentTypes,
                 relationship::{RelationshipType, Relationships},
@@ -469,6 +492,7 @@ mod processor {
             zip: &mut ZipArchive<R>,
             deserializer: &XmlDeserializer,
             root_model_path: &PathResource,
+            budget: &mut ReadBudget,
         ) -> Result<(), Error> {
             // A part listed several times under the same relationship type is read once: the
             // repeats would only replace the result with an identical one.
@@ -492,9 +516,8 @@ mod processor {
 
                             match rel.relationship_type {
                                 RelationshipType::Thumbnail => {
-                                    let size = file.size() as usize;
-                                    let mut bytes = Vec::with_capacity(size);
-                                    file.read_to_end(&mut bytes)?;
+                                    let bytes =
+                                        zip_utils::read_zipfile_to_bytes(&mut file, budget)?;
 
                                     let format = {
                                         if let Some(filepath) = file.enclosed_name()
@@ -518,7 +541,7 @@ mod processor {
                                 RelationshipType::Model => {
                                     let is_root = &rel.target == root_model_path;
                                     let model_string =
-                                        zip_utils::read_zipfile_to_string(&mut file)?;
+                                        zip_utils::read_zipfile_to_string(&mut file, budget)?;
                                     let (model, skipped) =
                                         deserializer.deserialize_model(&model_string)?;
                                     if !skipped.is_empty() {
@@ -531,14 +554,13 @@ mod processor {
                                     }
                                 }
                                 RelationshipType::ToolpathLayer => {
-                                    let mut bytes = Vec::with_capacity(file.size() as usize);
-                                    file.read_to_end(&mut bytes)?;
+                                    let bytes =
+                                        zip_utils::read_zipfile_to_bytes(&mut file, budget)?;
                                     self.toolpath_layers.insert(rel.target.clone(), bytes);
                                 }
                                 RelationshipType::Unknown(_) => {
-                                    let size = file.size() as usize;
-                                    let mut bytes = Vec::with_capacity(size);
-                                    file.read_to_end(&mut bytes)?;
+                                    let bytes =
+                                        zip_utils::read_zipfile_to_bytes(&mut file, budget)?;
 
                                     self.unknown_parts.insert(rel.target.clone(), bytes);
                                 }

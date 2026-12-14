@@ -5,9 +5,11 @@ use zip::result::ZipError;
 
 use crate::model::PathResourceError;
 
-/// An error that can occur while writing a 3MF file
 /// An error that can occur during 3MF package I/O operations.
+///
+/// New variants may be added in minor releases, so a `match` on it needs a wildcard arm.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum Error {
     /// I/O error while reading or writing a 3MF file.
     #[error("I/O error while importing/exporting to 3MF file")]
@@ -41,4 +43,9 @@ pub enum Error {
     /// Path validation error.
     #[error("Path Resource error")]
     PathResourceError(#[from] PathResourceError),
+
+    /// Reading passed a limit of [ReadLimits](crate::package::ReadLimits): a file or the whole
+    /// package unpacks to more bytes than allowed.
+    #[error("Read limit exceeded: {0}")]
+    ReadLimitExceeded(String),
 }

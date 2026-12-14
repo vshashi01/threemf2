@@ -75,6 +75,19 @@ for mesh in threemf2::package::query::get_mesh_objects(&package) {
 }
 ```
 
+### Reading files you do not trust
+
+A ZIP entry can unpack to far more than its compressed size (a "zip bomb"). The package readers count the bytes they actually unpack and fail with `Error::ReadLimitExceeded` once a file or the whole package passes its limit. `from_reader` allows 1 GiB per file and 4 GiB per package; set lower limits with `from_reader_with_limits` when reading uploads or other untrusted input:
+
+```rust
+use threemf2::package::{ReadLimits, ThreemfPackage};
+
+let limits = ReadLimits::new(64 << 20, 256 << 20);
+let package = ThreemfPackage::from_reader_with_limits(file, true, limits)?;
+```
+
+`ThreemfPackageLazyReader::from_reader_with_limits` applies the file limit to each file it reads and the package limit to everything it keeps: what it reads when opening the package and each file it keeps afterwards.
+
 ### Building a 3MF file
 
 ```rust

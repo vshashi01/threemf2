@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
 
@@ -9,6 +9,7 @@ use crate::model::PathResource;
 use crate::model::domain::model::Model;
 use crate::model::domain::skipped::SkippedContent;
 use crate::package::{
+    ReadBudget, ReadLimits,
     domain::{
         content_types::{ContentTypes, DefaultContentTypeEnum},
         relationship::{RelationshipType, Relationships},
@@ -39,6 +40,9 @@ pub struct ThreemfPackageLazyReader<R: Read + Seek> {
     archive: RefCell<ZipArchive<R>>,
     deserializer: XmlDeserializer,
     cache_policy: CachePolicy,
+    limits: ReadLimits,
+    // what is left of the package limit; the files that are kept count against it
+    package_left: Cell<u64>,
 
     // always eagerly loaded
     content_types: ContentTypes,
@@ -67,9 +71,27 @@ pub struct ThreemfPackageLazyReader<R: Read + Seek> {
 impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
     /// Reads from a Reader
     pub fn from_reader(reader: R, cache_policy: CachePolicy) -> Result<Self, Error> {
+        Self::from_reader_with_limits(reader, cache_policy, ReadLimits::default())
+    }
+
+    /// Reads from a Reader like [Self::from_reader], unpacking no more than `limits` allow.
+    ///
+    /// `max_part_size` applies to each file read. `max_package_size` applies to everything the
+    /// reader keeps over its whole life: what it reads when opening the package
+    /// (`[Content_Types].xml` and the relationships files) and each file it keeps afterwards
+    /// (models, thumbnails, unknown parts, and with [CachePolicy::CacheAll] the files that are not
+    /// package parts). Reads that are not kept, such as [Self::with_model_xml] or
+    /// [Self::toolpath_layer], only count against `max_part_size`. Returns [Error::ReadLimitExceeded] when a limit is passed.
+    /// [Self::from_reader] uses [ReadLimits::default].
+    pub fn from_reader_with_limits(
+        reader: R,
+        cache_policy: CachePolicy,
+        limits: ReadLimits,
+    ) -> Result<Self, Error> {
+        let mut budget = ReadBudget::new(limits);
         let deserializer = XmlDeserializer::MemoryOptimized;
         let (mut zip, content_types, _, root_rels_filename) =
-            zip_utils::setup_archive_and_content_types(reader, deserializer)?;
+            zip_utils::setup_archive_and_content_types(reader, deserializer, &mut budget)?;
 
         let rels_ext = {
             let rels_content = content_types
@@ -88,6 +110,7 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
             &mut zip,
             &root_rels_filename,
             &deserializer,
+            &mut budget,
         )?;
 
         let root_model_path = root_rels
@@ -105,8 +128,12 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
             root_rels_filename.as_str(),
         )?;
         for rel_file_path in rel_files {
-            let rels =
-                zip_utils::relationships_from_zip_by_name(&mut zip, &rel_file_path, &deserializer)?;
+            let rels = zip_utils::relationships_from_zip_by_name(
+                &mut zip,
+                &rel_file_path,
+                &deserializer,
+                &mut budget,
+            )?;
             relationships.insert(rel_file_path, rels);
         }
 
@@ -117,12 +144,15 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
             &root_rels_filename,
             &relationships,
             &deserializer,
+            &mut budget,
         )?;
 
         Ok(Self {
             archive: RefCell::new(zip),
             deserializer,
             cache_policy,
+            limits,
+            package_left: Cell::new(budget.package_left()),
             content_types,
             relationships,
             root_model_path,
@@ -327,7 +357,7 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
         {
             return Err(Error::ResourceNotFound(path.to_string()));
         }
-        let bytes = self.load_unknown_part_from_archive(path)?;
+        let bytes = self.load_unknown_part_from_archive(path, false)?;
         Ok(Layer::from_xml_bytes(&bytes)?)
     }
 
@@ -358,7 +388,7 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
             Ok(f(bytes))
         } else {
             // Load and cache
-            let bytes = self.load_unknown_part_from_archive(path)?;
+            let bytes = self.load_unknown_part_from_archive(path, true)?;
             self.unknown_parts.borrow_mut().insert(path.clone(), bytes);
             let cache = self.unknown_parts.borrow();
             let bytes = cache.get(path).unwrap();
@@ -390,9 +420,16 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
         if let Some(bytes) = self.unknown_unrelated_parts.borrow().get(path) {
             return Ok(f(bytes));
         }
-        let bytes = zip_utils::read_bytes(&mut self.archive.borrow_mut(), path)?;
+        let kept = self.cache_policy == CachePolicy::CacheAll;
+        let mut budget = if kept {
+            self.kept_budget()
+        } else {
+            self.part_budget()
+        };
+        let bytes = zip_utils::read_bytes(&mut self.archive.borrow_mut(), path, &mut budget)?;
         let result = f(&bytes);
-        if self.cache_policy == CachePolicy::CacheAll {
+        if kept {
+            self.keep(budget);
             self.unknown_unrelated_parts
                 .borrow_mut()
                 .insert(path.clone(), bytes);
@@ -423,8 +460,7 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
         // Read XML directly from ZIP archive
         let mut archive = self.archive.borrow_mut();
         let mut file = archive.by_name(path.as_str_without_leading_slash())?;
-        let mut xml_string = String::new();
-        file.read_to_string(&mut xml_string)?;
+        let xml_string = zip_utils::read_zipfile_to_string(&mut file, &mut self.part_budget())?;
 
         Ok(f(&xml_string))
     }
@@ -447,8 +483,7 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
         // Read relationships XML directly from ZIP
         let mut archive = self.archive.borrow_mut();
         let mut file = archive.by_name(path.as_str_without_leading_slash())?;
-        let mut xml_string = String::new();
-        file.read_to_string(&mut xml_string)?;
+        let xml_string = zip_utils::read_zipfile_to_string(&mut file, &mut self.part_budget())?;
 
         Ok(f(&xml_string))
     }
@@ -461,17 +496,34 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
         // Read content types XML directly from ZIP
         let mut archive = self.archive.borrow_mut();
         let mut file = archive.by_name("[Content_Types].xml")?;
-        let mut xml_string = String::new();
-        file.read_to_string(&mut xml_string)?;
+        let xml_string = zip_utils::read_zipfile_to_string(&mut file, &mut self.part_budget())?;
 
         Ok(f(&xml_string))
+    }
+
+    /// The budget for reading one file that is not kept: only the file limit applies.
+    fn part_budget(&self) -> ReadBudget {
+        ReadBudget::per_part(self.limits)
+    }
+
+    /// The budget for reading one file that is kept: it also counts against what is left of the
+    /// package limit, once [Self::keep] is called with it.
+    fn kept_budget(&self) -> ReadBudget {
+        ReadBudget::with_package_left(self.limits, self.package_left.get())
+    }
+
+    /// Counts the bytes read with `budget` against the package limit.
+    fn keep(&self, budget: ReadBudget) {
+        self.package_left.set(budget.package_left());
     }
 
     fn load_model_from_archive(&self, path: &PathResource) -> Result<Model, Error> {
         let mut archive = self.archive.borrow_mut();
         let mut file = archive.by_name(path.as_str_without_leading_slash())?;
-        let model_string = zip_utils::read_zipfile_to_string(&mut file)?;
+        let mut budget = self.kept_budget();
+        let model_string = zip_utils::read_zipfile_to_string(&mut file, &mut budget)?;
         let (model, skipped) = self.deserializer.deserialize_model(&model_string)?;
+        self.keep(budget);
         self.skipped_content
             .borrow_mut()
             .insert(path.clone(), skipped);
@@ -481,8 +533,8 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
     fn load_thumbnail_from_archive(&self, path: &PathResource) -> Result<ThumbnailHandle, Error> {
         let mut archive = self.archive.borrow_mut();
         let mut file = archive.by_name(path.as_str_without_leading_slash())?;
-        let mut bytes: Vec<u8> = vec![];
-        file.read_to_end(&mut bytes)?;
+        let mut budget = self.kept_budget();
+        let bytes = zip_utils::read_zipfile_to_bytes(&mut file, &mut budget)?;
 
         let format = {
             if let Some(filepath) = file.enclosed_name()
@@ -497,6 +549,7 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
             }
         };
 
+        self.keep(budget);
         let thumbnail_rep = ThumbnailHandle {
             data: bytes,
             format,
@@ -504,11 +557,21 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
         Ok(thumbnail_rep)
     }
 
-    fn load_unknown_part_from_archive(&self, path: &PathResource) -> Result<Vec<u8>, Error> {
+    /// Reads the file at `path`; `kept` says whether its bytes are kept, so that they count
+    /// against the package limit.
+    fn load_unknown_part_from_archive(
+        &self,
+        path: &PathResource,
+        kept: bool,
+    ) -> Result<Vec<u8>, Error> {
         let mut archive = self.archive.borrow_mut();
         let mut file = archive.by_name(path.as_str_without_leading_slash())?;
-        let mut bytes: Vec<u8> = vec![];
-        file.read_to_end(&mut bytes)?;
+        if !kept {
+            return zip_utils::read_zipfile_to_bytes(&mut file, &mut self.part_budget());
+        }
+        let mut budget = self.kept_budget();
+        let bytes = zip_utils::read_zipfile_to_bytes(&mut file, &mut budget)?;
+        self.keep(budget);
         Ok(bytes)
     }
 }
