@@ -1216,7 +1216,9 @@ impl<'xml> FromXml<'xml> for Color {
             if let Some(color_value) = Self::from_hex(&value) {
                 *into = Some(color_value);
             } else {
-                return Err(Error::MissingValue("Failed to parse f64 value of field {}"));
+                return Err(Error::UnexpectedValue(format!(
+                    "invalid color for {field}: {value:?}"
+                )));
             }
         }
 
@@ -1251,9 +1253,12 @@ impl Color {
     }
 
     /// Parse a color from a hex string like "#RRGGBB" or "#RRGGBBAA".
-    /// Returns None if the format is invalid.
+    /// Returns None if the format is invalid, including any character that is not a hex digit.
     pub fn from_hex(hex: &str) -> Option<Self> {
         let hex = hex.strip_prefix('#').unwrap_or(hex);
+        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
 
         match hex.len() {
             6 => {
@@ -1464,6 +1469,41 @@ mod color_tests {
         assert_eq!(c.g, 128);
         assert_eq!(c.b, 0);
         assert_eq!(c.a, 128);
+    }
+
+    #[test]
+    fn color_from_hex_rejects_non_hex_characters() {
+        for hex in [
+            "#12љ456",   // multi-byte character at a split position
+            "#FF80000љ", // 8 bytes with a multi-byte character at the end
+            "#+F8000",
+            "#FF 800",
+            "#GG8000",
+            "#FF8000\n",
+            "#FF80",
+            "",
+        ] {
+            assert_eq!(Color::from_hex(hex), None, "{hex:?}");
+        }
+    }
+
+    #[cfg(feature = "read")]
+    #[test]
+    fn fromxml_color_invalid() {
+        use instant_xml::{FromXml, from_str};
+
+        #[derive(FromXml, Debug)]
+        struct TestColor {
+            #[allow(dead_code)]
+            #[xml(attribute)]
+            color: Color,
+        }
+
+        let error = from_str::<TestColor>(r##"<TestColor color="#12љ456"/>"##).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            r##"unexpected value: 'invalid color for TestColor::color: "#12љ456"'"##
+        );
     }
 
     #[test]
