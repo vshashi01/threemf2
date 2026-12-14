@@ -82,7 +82,7 @@ A ZIP entry can unpack to far more than its compressed size (a "zip bomb"). The 
 ```rust
 use threemf2::package::{ReadLimits, ThreemfPackage};
 
-let limits = ReadLimits { max_part_size: 64 << 20, max_package_size: 256 << 20 };
+let limits = ReadLimits::new(64 << 20, 256 << 20);
 let package = ThreemfPackage::from_reader_with_limits(file, true, limits)?;
 ```
 

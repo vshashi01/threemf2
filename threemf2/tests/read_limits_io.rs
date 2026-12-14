@@ -57,13 +57,6 @@ mod tests {
         zip.finish().unwrap().into_inner()
     }
 
-    fn limits(part: u64, package: u64) -> ReadLimits {
-        ReadLimits {
-            max_part_size: part,
-            max_package_size: package,
-        }
-    }
-
     fn limit_message(result: Result<impl Sized, Error>) -> String {
         match result {
             Err(Error::ReadLimitExceeded(message)) => message,
@@ -99,7 +92,7 @@ mod tests {
         let result = ThreemfPackage::from_reader_with_limits(
             Cursor::new(package_bytes()),
             true,
-            limits(MIB, u64::MAX),
+            ReadLimits::new(MIB, u64::MAX),
         );
         assert_eq!(
             limit_message(result),
@@ -113,7 +106,7 @@ mod tests {
         let result = ThreemfPackage::from_reader_with_limits(
             Cursor::new(package_bytes()),
             true,
-            limits(BOMB_SIZE, BOMB_SIZE),
+            ReadLimits::new(BOMB_SIZE, BOMB_SIZE),
         );
         assert!(limit_message(result).contains("passes the package limit of"));
     }
@@ -131,7 +124,7 @@ mod tests {
             let result = ThreemfPackageLazyReader::from_reader_with_limits(
                 Cursor::new(package_bytes()),
                 CachePolicy::NoCache,
-                limits(u64::MAX, 100),
+                ReadLimits::new(u64::MAX, 100),
             );
             assert_eq!(
                 limit_message(result),
@@ -144,7 +137,7 @@ mod tests {
             let package = ThreemfPackageLazyReader::from_reader_with_limits(
                 Cursor::new(package_bytes()),
                 CachePolicy::NoCache,
-                limits(MIB, 4 * MIB),
+                ReadLimits::new(MIB, 4 * MIB),
             )
             .unwrap();
 

@@ -20,26 +20,45 @@ use crate::package::Error;
 /// not trust, for example uploads on a server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadLimits {
-    /// The most bytes unpacked from one file of the archive.
-    pub max_part_size: u64,
-    /// The most bytes unpacked from all files of the archive together.
-    pub max_package_size: u64,
+    max_part_size: u64,
+    max_package_size: u64,
 }
 
 impl ReadLimits {
     /// No limits: every file is read whole, whatever its size.
-    pub const UNLIMITED: Self = Self {
-        max_part_size: u64::MAX,
-        max_package_size: u64::MAX,
-    };
+    pub const UNLIMITED: Self = Self::new(u64::MAX, u64::MAX);
+
+    /// Limits of `max_part_size` bytes unpacked from one file of the archive and
+    /// `max_package_size` bytes from all files together.
+    ///
+    /// A file is never allowed more than the whole package, so a `max_part_size` above
+    /// `max_package_size` is lowered to it.
+    pub const fn new(max_part_size: u64, max_package_size: u64) -> Self {
+        let max_part_size = if max_part_size < max_package_size {
+            max_part_size
+        } else {
+            max_package_size
+        };
+        Self {
+            max_part_size,
+            max_package_size,
+        }
+    }
+
+    /// The most bytes unpacked from one file of the archive.
+    pub const fn max_part_size(&self) -> u64 {
+        self.max_part_size
+    }
+
+    /// The most bytes unpacked from all files of the archive together.
+    pub const fn max_package_size(&self) -> u64 {
+        self.max_package_size
+    }
 }
 
 impl Default for ReadLimits {
     fn default() -> Self {
-        Self {
-            max_part_size: 1 << 30,
-            max_package_size: 4 << 30,
-        }
+        Self::new(1 << 30, 4 << 30)
     }
 }
 
@@ -85,7 +104,7 @@ impl ReadBudget {
         file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
         let read = bytes.len() as u64;
         if read > limit {
-            let (what, limit) = if self.max_part_size <= self.package_left {
+            let (what, limit) = if self.max_part_size < self.package_left {
                 ("file", self.max_part_size)
             } else {
                 ("package", self.package_left)
@@ -121,23 +140,16 @@ mod tests {
 
     use super::*;
 
-    fn limits(part: u64, package: u64) -> ReadLimits {
-        ReadLimits {
-            max_part_size: part,
-            max_package_size: package,
-        }
-    }
-
     #[test]
     fn reads_up_to_the_part_limit() {
-        let mut budget = ReadBudget::new(limits(4, 100));
+        let mut budget = ReadBudget::new(ReadLimits::new(4, 100));
         assert_eq!(budget.read_bytes(&b"abcd"[..], "a", 4).unwrap(), b"abcd");
         assert_eq!(budget.package_left, 96);
     }
 
     #[test]
     fn fails_past_the_part_limit() {
-        let mut budget = ReadBudget::new(limits(4, 100));
+        let mut budget = ReadBudget::new(ReadLimits::new(4, 100));
         let err = budget
             .read_bytes(&b"abcde"[..], "/3D/a.model", 4)
             .unwrap_err();
@@ -149,7 +161,7 @@ mod tests {
 
     #[test]
     fn fails_past_the_package_limit() {
-        let mut budget = ReadBudget::new(limits(10, 12));
+        let mut budget = ReadBudget::new(ReadLimits::new(10, 12));
         budget.read_bytes(&b"abcdefgh"[..], "a", 0).unwrap();
         let err = budget.read_bytes(&b"abcde"[..], "b", 0).unwrap_err();
         assert_eq!(
@@ -160,7 +172,7 @@ mod tests {
 
     #[test]
     fn counts_unpacked_bytes_not_the_claimed_size() {
-        let mut budget = ReadBudget::new(limits(1 << 20, u64::MAX));
+        let mut budget = ReadBudget::new(ReadLimits::new(1 << 20, u64::MAX));
         let bomb = std::io::repeat(b'a').take(10 << 20);
         assert!(matches!(
             budget.read_bytes(bomb, "bomb", 10),
@@ -179,9 +191,17 @@ mod tests {
 
     #[test]
     fn per_part_budget_ignores_the_package_limit() {
-        let mut budget = ReadBudget::per_part(limits(8, 4));
+        let mut budget = ReadBudget::per_part(ReadLimits::new(8, 8));
         budget.read_bytes(&b"abcdefgh"[..], "a", 8).unwrap();
         budget.read_bytes(&b"abcdefgh"[..], "b", 8).unwrap();
+    }
+
+    #[test]
+    fn the_part_limit_never_passes_the_package_limit() {
+        let limits = ReadLimits::new(100, 10);
+        assert_eq!(limits.max_part_size(), 10);
+        assert_eq!(limits.max_package_size(), 10);
+        assert_eq!(ReadLimits::new(4, 10).max_part_size(), 4);
     }
 
     #[test]
