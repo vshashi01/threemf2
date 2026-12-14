@@ -432,18 +432,18 @@ macro_rules! geometry_entry {
                 attributes: {
                     $($field: $fty = $kind,)*
                     tag: Option<u32> = opt,
-                    e: Option<Double> = opt_number,
-                    f: Option<Double> = opt_number,
-                    g: Option<Double> = opt_number,
-                    h: Option<Double> = opt_number,
-                    e1: Option<Double> = opt_number,
-                    e2: Option<Double> = opt_number,
-                    f1: Option<Double> = opt_number,
-                    f2: Option<Double> = opt_number,
-                    g1: Option<Double> = opt_number,
-                    g2: Option<Double> = opt_number,
-                    h1: Option<Double> = opt_number,
-                    h2: Option<Double> = opt_number,
+                    e: Option<Double> = opt,
+                    f: Option<Double> = opt,
+                    g: Option<Double> = opt,
+                    h: Option<Double> = opt,
+                    e1: Option<Double> = opt,
+                    e2: Option<Double> = opt,
+                    f1: Option<Double> = opt,
+                    f2: Option<Double> = opt,
+                    g1: Option<Double> = opt,
+                    g2: Option<Double> = opt,
+                    h1: Option<Double> = opt,
+                    h2: Option<Double> = opt,
                 },
                 elements: {
                     sub: Vec<Sub>,
@@ -487,13 +487,13 @@ geometry_entry! {
         /// Z coordinate, in device units.
         z: i32 = required,
         /// Quaternion `i` value.
-        i: Double = required_number,
+        i: Double = required,
         /// Quaternion `j` value.
-        j: Double = required_number,
+        j: Double = required,
         /// Quaternion `k` value.
-        k: Double = required_number,
+        k: Double = required,
         /// Quaternion `w` value.
-        w: Double = required_number,
+        w: Double = required,
     }
 }
 
@@ -877,6 +877,19 @@ mod read_tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn fromxml_values_with_surrounding_whitespace_test() {
+        let plain = Layer::from_xml(&layer_with_segment(
+            r#"<segment type="polyline" profileid="1" partid="2"><point x="1" y="2" e="0.5" tag="3" /></segment>"#,
+        ))
+        .unwrap();
+        let spaced = Layer::from_xml(&layer_with_segment(
+            r#"<segment type="polyline" profileid="1" partid="2"><point x=" 1" y="2 " e=" 0.5 " tag=" 3" /></segment>"#,
+        ))
+        .unwrap();
+        assert_eq!(spaced, plain);
     }
 
     #[test]

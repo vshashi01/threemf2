@@ -269,8 +269,8 @@ crate::model::domain::xml::fast_item! {
         tag: "vertex",
         ns: SLICE_NS,
         attributes: {
-            x: Double = number,
-            y: Double = number,
+            x: Double = default,
+            y: Double = default,
         },
     }
 }
@@ -333,10 +333,10 @@ crate::model::domain::xml::fast_item! {
         tag: "segment",
         ns: SLICE_NS,
         attributes: {
-            v2: ResourceIndex = index,
-            p1: OptionalResourceIndex = optional,
-            p2: OptionalResourceIndex = optional,
-            pid: OptionalResourceId = optional,
+            v2: ResourceIndex = default,
+            p1: OptionalResourceIndex = default,
+            p2: OptionalResourceIndex = default,
+            pid: OptionalResourceId = default,
         },
     }
 }
@@ -558,7 +558,7 @@ mod memory_optimized_read_tests {
     use crate::model::{OptionalResourceId, OptionalResourceIndex, PathResource};
     use crate::threemf_namespaces::SLICE_NS;
 
-    use super::{MeshResolution, Slice, SliceRef, SliceStack, Vertex, Vertices};
+    use super::{MeshResolution, Polygon, Segment, Slice, SliceRef, SliceStack, Vertex, Vertices};
 
     #[test]
     pub fn fromxml_meshresolution_fullres_test() {
@@ -593,6 +593,36 @@ mod memory_optimized_read_tests {
                 x: 1.5.into(),
                 y: 2.5.into()
             }
+        );
+    }
+
+    #[test]
+    pub fn fromxml_values_with_surrounding_whitespace_test() {
+        let vertex = from_str::<Vertex>(&format!(
+            r#"<vertex xmlns="{SLICE_NS}" x=" 1.5" y="2.5 " />"#
+        ))
+        .unwrap();
+        assert_eq!(
+            vertex,
+            Vertex {
+                x: 1.5.into(),
+                y: 2.5.into()
+            }
+        );
+
+        let polygon = from_str::<Polygon>(&format!(
+            r#"<polygon xmlns="{SLICE_NS}" startv=" 1 "><segment v2=" 2" p1="0 " p2=" 1" pid=" 3" /></polygon>"#
+        ))
+        .unwrap();
+        assert_eq!(polygon.startv, 1);
+        assert_eq!(
+            polygon.segment,
+            vec![Segment {
+                v2: 2,
+                p1: OptionalResourceIndex::new(0),
+                p2: OptionalResourceIndex::new(1),
+                pid: OptionalResourceId::new(3),
+            }]
         );
     }
 

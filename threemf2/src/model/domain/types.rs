@@ -515,11 +515,9 @@ impl Default for OptionalResourceId {
 }
 
 impl From<&[u8]> for OptionalResourceId {
+    /// Parses the text of an attribute; anything that is not a valid id is `none()`.
     fn from(value: &[u8]) -> Self {
-        match lexical_core::parse(value) {
-            Ok(value) => OptionalResourceId::new(value),
-            Err(_) => OptionalResourceId::none(),
-        }
+        Self::from_xml_bytes(value).unwrap_or_default()
     }
 }
 
@@ -668,11 +666,9 @@ impl Default for OptionalResourceIndex {
 }
 
 impl From<&[u8]> for OptionalResourceIndex {
+    /// Parses the text of an attribute; anything that is not a valid index is `none()`.
     fn from(value: &[u8]) -> Self {
-        match lexical_core::parse(value) {
-            Ok(value) => OptionalResourceIndex::new(value),
-            Err(_) => OptionalResourceIndex::none(),
-        }
+        Self::from_xml_bytes(value).unwrap_or_default()
     }
 }
 
@@ -1016,6 +1012,68 @@ impl IntoIndex for u32 {
     }
 }
 
+/// A value read from the text of an XML attribute.
+pub(crate) trait XmlValue: Sized {
+    /// Parses `bytes`, ignoring the XML whitespace (space, tab, CR, LF) around them, which the
+    /// 3MF schemas allow (`whiteSpace="collapse"`). Returns `None` for anything that is not a
+    /// valid value.
+    fn from_xml_bytes(bytes: &[u8]) -> Option<Self>;
+}
+
+/// `bytes` without the XML whitespace (space, tab, CR, LF) around them.
+pub(crate) fn trim_xml_space(bytes: &[u8]) -> &[u8] {
+    let is_space = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+    let start = bytes
+        .iter()
+        .position(|b| !is_space(b))
+        .unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|b| !is_space(b))
+        .map_or(start, |i| i + 1);
+    &bytes[start..end]
+}
+
+impl XmlValue for u32 {
+    fn from_xml_bytes(bytes: &[u8]) -> Option<Self> {
+        lexical_core::parse(trim_xml_space(bytes)).ok()
+    }
+}
+
+impl XmlValue for i32 {
+    fn from_xml_bytes(bytes: &[u8]) -> Option<Self> {
+        lexical_core::parse(trim_xml_space(bytes)).ok()
+    }
+}
+
+impl XmlValue for Double {
+    fn from_xml_bytes(bytes: &[u8]) -> Option<Self> {
+        f64::from_xml_bytes(bytes).map(Double)
+    }
+}
+
+impl XmlValue for f64 {
+    fn from_xml_bytes(bytes: &[u8]) -> Option<Self> {
+        lexical_core::parse(trim_xml_space(bytes)).ok()
+    }
+}
+
+impl XmlValue for OptionalResourceIndex {
+    /// An index above the 3MF limit is not a valid value.
+    fn from_xml_bytes(bytes: &[u8]) -> Option<Self> {
+        let value = u32::from_xml_bytes(bytes)?;
+        (value <= 2_147_483_647).then_some(Self(value))
+    }
+}
+
+impl XmlValue for OptionalResourceId {
+    /// `0` is no id; an id above the 3MF limit is not a valid value.
+    fn from_xml_bytes(bytes: &[u8]) -> Option<Self> {
+        let value = u32::from_xml_bytes(bytes)?;
+        (value <= 2_147_483_647).then_some(Self(NonZeroU32::new(value)))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 /// A new type wrapping the f64 so that a custom (de)serializer can be implemented using
 /// the lexical_core::f64 for better performance. This maybe renamed in the future to Number
@@ -1071,10 +1129,10 @@ impl<'xml> FromXml<'xml> for Double {
         }
 
         if let Some(value) = deserializer.take_str()? {
-            let value: f64 = lexical_core::parse(value.as_bytes())
-                .map_err(|_| Error::MissingValue("Failed to parse f64 value of field {}"))?;
-
-            *into = Some(Double(value));
+            let number = Double::from_xml_bytes(value.as_bytes()).ok_or_else(|| {
+                Error::UnexpectedValue(format!("invalid number for {field}: {value:?}"))
+            })?;
+            *into = Some(number);
         }
 
         Ok(())
@@ -1255,6 +1313,85 @@ impl Color {
             from_linear_channel(g),
             from_linear_channel(b),
         )
+    }
+}
+
+#[cfg(test)]
+mod xml_value_tests {
+    use pretty_assertions::assert_eq;
+
+    use super::{Double, OptionalResourceId, OptionalResourceIndex, XmlValue, trim_xml_space};
+
+    #[test]
+    fn trims_xml_whitespace_only() {
+        assert_eq!(trim_xml_space(b" \t\r\n1 2\n "), b"1 2");
+        assert_eq!(trim_xml_space(b"   "), b"");
+        assert_eq!(trim_xml_space(b"\x0c1"), b"\x0c1");
+    }
+
+    #[test]
+    fn parses_values_with_surrounding_whitespace() {
+        assert_eq!(u32::from_xml_bytes(b" 3 "), Some(3));
+        assert_eq!(i32::from_xml_bytes(b"\t-3\n"), Some(-3));
+        assert_eq!(Double::from_xml_bytes(b" 1.5\r\n"), Some(Double::new(1.5)));
+        assert_eq!(
+            OptionalResourceIndex::from_xml_bytes(b"0 "),
+            Some(OptionalResourceIndex::new(0))
+        );
+        assert_eq!(
+            OptionalResourceId::from_xml_bytes(b" 7"),
+            Some(OptionalResourceId::new(7))
+        );
+    }
+
+    #[test]
+    fn rejects_values_that_are_not_numbers() {
+        for bytes in [&b""[..], b" ", b"1 2", b"abc", b"1.5x"] {
+            assert_eq!(u32::from_xml_bytes(bytes), None, "{bytes:?}");
+            assert_eq!(Double::from_xml_bytes(bytes), None, "{bytes:?}");
+        }
+        assert_eq!(u32::from_xml_bytes(b"-1"), None);
+    }
+
+    #[test]
+    fn optional_resources_check_the_spec_limit() {
+        assert_eq!(OptionalResourceIndex::from_xml_bytes(b"3000000000"), None);
+        assert_eq!(OptionalResourceId::from_xml_bytes(b"3000000000"), None);
+        assert_eq!(
+            OptionalResourceId::from_xml_bytes(b"0"),
+            Some(OptionalResourceId::none())
+        );
+        // The conversions from bytes give `none()` instead of panicking.
+        assert_eq!(
+            OptionalResourceIndex::from(&b"3000000000"[..]),
+            OptionalResourceIndex::none()
+        );
+        assert_eq!(
+            OptionalResourceId::from(&b"3000000000"[..]),
+            OptionalResourceId::none()
+        );
+    }
+
+    #[cfg(feature = "read")]
+    #[test]
+    fn double_reads_attributes_with_surrounding_whitespace() {
+        use instant_xml::FromXml;
+
+        #[derive(Debug, PartialEq, FromXml)]
+        #[xml(rename = "a")]
+        struct Holder {
+            #[xml(attribute)]
+            x: Double,
+        }
+
+        let holder = instant_xml::from_str::<Holder>(r#"<a x=" 2.5 " />"#).unwrap();
+        assert_eq!(holder.x, Double::new(2.5));
+
+        let error = instant_xml::from_str::<Holder>(r#"<a x="abc" />"#).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            r#"unexpected value: 'invalid number for Holder::x: "abc"'"#
+        );
     }
 }
 

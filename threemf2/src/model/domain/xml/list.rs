@@ -23,7 +23,7 @@
 ///         tag: "triangles",
 ///         ns: DISPLACEMENT_NS,
 ///         force_prefix: false,
-///         attributes: { did: OptionalResourceId = bytes },
+///         attributes: { did: OptionalResourceId = default },
 ///         items: triangle: Triangle => triangle_any_extensions,
 ///         capacity: constants::MAX_TRIANGLE_BUFFER,
 ///         any: AnyAttributeExtensions,

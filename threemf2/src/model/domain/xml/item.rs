@@ -213,22 +213,19 @@ macro_rules! xml_item {
 pub(crate) use xml_item;
 
 /// Implements `FromXml` and [`XmlItem`] for a numerous list entry (such as `<vertex>`) with a
-/// lenient fast reader: values are parsed with `lexical_core`, and a missing or unparsable value
-/// falls back to its default instead of failing the entry, so list indices never shift. Its
-/// `ToXml` stays derived; `write_open` writes the same start tag and attributes. `force_prefix` is
-/// optional and defaults to `true`; it must match the derived `ToXml`.
+/// lenient fast reader: a missing or unparsable value falls back to its default instead of failing
+/// the entry, so list indices never shift. Its `ToXml` stays derived; `write_open` writes the same
+/// start tag and attributes. `force_prefix` is optional and defaults to `true`; it must match the
+/// derived `ToXml`.
 ///
-/// Each attribute is `field: Type = kind`, where `kind` is one of:
-/// - `number`: a [`Double`](crate::model::Double), `0` if missing or invalid.
-/// - `index`: a plain integer, `0` if missing or invalid.
-/// - `optional`: an `OptionalResourceIndex` / `OptionalResourceId`, `none()` if missing or
-///   invalid.
-/// - `bytes`: a type built with `From<&[u8]>` from the raw value, `none()` if missing.
-/// - `checked`: a plain integer, `0` if missing; an invalid value fails the entry.
-/// - `opt` / `opt_number`: an `Option` of an integer / of a `Double`, `None` if missing; an
-///   invalid value fails the entry.
-/// - `required` / `required_number`: an integer / a `Double` that must be present; a missing or
-///   invalid value fails the entry.
+/// Each attribute is `field: Type = kind`. `Type` parses the value with `XmlValue` (in
+/// [types.rs](crate::model::domain::types)), which ignores the XML whitespace around it, and
+/// `kind` says what happens when the value is missing or invalid:
+/// - `default`: the type's default, `0` for numbers and indices and `none()` for
+///   `OptionalResourceIndex` / `OptionalResourceId`.
+/// - `checked`: the type's default if missing; an invalid value fails the entry.
+/// - `opt`: an `Option`, `None` if missing; an invalid value fails the entry.
+/// - `required`: a value that must be present; a missing or invalid value fails the entry.
 ///
 /// `elements` (optional) lists child element fields of the entry as `field: Vec<Type>`, read with
 /// `Type`'s `FromXml` (such as the `<sub>` points of a toolpath hatch). With them, the macro also
@@ -241,72 +238,35 @@ pub(crate) use xml_item;
 ///         tag: "vertex",
 ///         ns: CORE_NS,
 ///         force_prefix: false,
-///         attributes: { x: Double = number, y: Double = number, z: Double = number },
+///         attributes: { x: Double = default, y: Double = default, z: Double = default },
 ///     }
 /// }
 /// ```
 #[cfg(any(feature = "read", feature = "write"))]
 macro_rules! fast_item {
-    (@init number $ty:ty) => { 0.0_f64 };
-    (@init index $ty:ty) => { <$ty as ::std::default::Default>::default() };
-    (@init optional $ty:ty) => { <$ty>::none() };
-    (@init bytes $ty:ty) => { <$ty>::none() };
-
-    (@assign number $ty:ty, $var:ident, $value:expr) => {
-        $var = ::lexical_core::parse($value).unwrap_or_default()
-    };
-    (@assign index $ty:ty, $var:ident, $value:expr) => {
-        $var = ::lexical_core::parse($value).unwrap_or_default()
-    };
-    (@assign optional $ty:ty, $var:ident, $value:expr) => {
-        if let Ok(value) = ::lexical_core::parse($value) {
-            $var = <$ty>::new(value);
-        }
-    };
-    (@assign bytes $ty:ty, $var:ident, $value:expr) => {
-        $var = $value.into()
-    };
-    (@init checked $ty:ty) => { <$ty as ::std::default::Default>::default() };
-    (@assign checked $ty:ty, $var:ident, $value:expr) => {
-        $var = ::lexical_core::parse($value).map_err(|_| {
-            ::instant_xml::Error::MissingValue(concat!("Invalid values as ", stringify!($var)))
-        })?
-    };
-
+    (@init default $ty:ty) => { <$ty as ::std::default::Default>::default() };
     (@init opt $ty:ty) => { ::std::option::Option::None };
-    (@assign opt $ty:ty, $var:ident, $value:expr) => {
-        $var = Some(::lexical_core::parse($value).map_err(|_| {
-            ::instant_xml::Error::MissingValue(concat!("Invalid values as ", stringify!($var)))
-        })?)
-    };
-    (@init opt_number $ty:ty) => { ::std::option::Option::None };
-    (@assign opt_number $ty:ty, $var:ident, $value:expr) => {
-        $var = Some($crate::model::Double::new(::lexical_core::parse($value).map_err(|_| {
-            ::instant_xml::Error::MissingValue(concat!("Invalid values as ", stringify!($var)))
-        })?))
-    };
-
     (@init required $ty:ty) => { ::std::option::Option::None::<$ty> };
-    (@assign required $ty:ty, $var:ident, $value:expr) => {
-        $var = Some(::lexical_core::parse($value).map_err(|_| {
-            ::instant_xml::Error::MissingValue(concat!("Invalid values as ", stringify!($var)))
-        })?)
+    (@init checked $ty:ty) => { <$ty as ::std::default::Default>::default() };
+
+    (@assign default $ty:ty, $var:ident, $value:expr) => {
+        $var = $crate::model::domain::xml::rt::XmlValue::from_xml_bytes($value).unwrap_or_default()
     };
-    (@init required_number $ty:ty) => { ::std::option::Option::None::<f64> };
-    (@assign required_number $ty:ty, $var:ident, $value:expr) => {
-        $var = Some(::lexical_core::parse($value).map_err(|_| {
-            ::instant_xml::Error::MissingValue(concat!("Invalid values as ", stringify!($var)))
-        })?)
+    (@assign checked $ty:ty, $var:ident, $value:expr) => {
+        $var = $crate::model::domain::xml::rt::XmlValue::from_xml_bytes($value).ok_or(
+            ::instant_xml::Error::MissingValue(concat!("Invalid values as ", stringify!($var))),
+        )?
+    };
+    (@assign $kind:ident $ty:ty, $var:ident, $value:expr) => {
+        $var = Some(
+            $crate::model::domain::xml::rt::XmlValue::from_xml_bytes($value).ok_or(
+                ::instant_xml::Error::MissingValue(concat!("Invalid values as ", stringify!($var))),
+            )?,
+        )
     };
 
-    (@done number $var:ident) => { $crate::model::Double::new($var) };
     (@done required $var:ident) => {
         $var.ok_or(::instant_xml::Error::MissingValue(stringify!($var)))?
-    };
-    (@done required_number $var:ident) => {
-        $crate::model::Double::new(
-            $var.ok_or(::instant_xml::Error::MissingValue(stringify!($var)))?,
-        )
     };
     (@done $kind:ident $var:ident) => { $var };
 

@@ -138,9 +138,9 @@ crate::model::domain::xml::fast_item! {
         tag: "vertex",
         ns: CORE_NS,
         attributes: {
-            x: Double = number,
-            y: Double = number,
-            z: Double = number,
+            x: Double = default,
+            y: Double = default,
+            z: Double = default,
         },
     }
 }
@@ -221,13 +221,13 @@ crate::model::domain::xml::fast_item! {
         tag: "triangle",
         ns: CORE_NS,
         attributes: {
-            v1: ResourceIndex = index,
-            v2: ResourceIndex = index,
-            v3: ResourceIndex = index,
-            p1: OptionalResourceIndex = optional,
-            p2: OptionalResourceIndex = optional,
-            p3: OptionalResourceIndex = optional,
-            pid: OptionalResourceId = optional,
+            v1: ResourceIndex = default,
+            v2: ResourceIndex = default,
+            v3: ResourceIndex = default,
+            p1: OptionalResourceIndex = default,
+            p2: OptionalResourceIndex = default,
+            p3: OptionalResourceIndex = default,
+            pid: OptionalResourceId = default,
         },
     }
 }
@@ -500,7 +500,7 @@ mod memory_optimized_read_tests {
             vec![
                 Vertex::new(1.0, 2.0, 0.0),
                 Vertex::new(0.0, 2.0, 3.0),
-                Vertex::new(0.0, 0.0, 3.0),
+                Vertex::new(1.0, 2.0, 3.0),
                 Vertex::new(1000.0, -0.5, 2.0),
             ]
         );
@@ -522,6 +522,42 @@ mod memory_optimized_read_tests {
             triangles.triangle,
             vec![triangle(0, 1, 0), triangle(0, 1, 2)]
         );
+    }
+
+    #[test]
+    pub fn fromxml_values_with_surrounding_whitespace_test() {
+        let vertex = from_str::<Vertex>(&format!(
+            "<vertex xmlns=\"{CORE_NS}\" x=\" 1.5\" y=\"2 \" z=\"\t-3\n\" />"
+        ))
+        .unwrap();
+        assert_eq!(vertex, Vertex::new(1.5, 2.0, -3.0));
+
+        let triangle = from_str::<Triangle>(&format!(
+            r#"<triangle xmlns="{CORE_NS}" v1=" 1" v2="2 " v3=" 3 " p1="0 " p2=" 1" p3=" 2 " pid=" 4" />"#
+        ))
+        .unwrap();
+        assert_eq!(
+            triangle,
+            Triangle {
+                v1: 1,
+                v2: 2,
+                v3: 3,
+                p1: OptionalResourceIndex::new(0),
+                p2: OptionalResourceIndex::new(1),
+                p3: OptionalResourceIndex::new(2),
+                pid: OptionalResourceId::new(4),
+            }
+        );
+    }
+
+    #[test]
+    pub fn fromxml_out_of_range_indices_are_none_test() {
+        let triangle = from_str::<Triangle>(&format!(
+            r#"<triangle xmlns="{CORE_NS}" v1="0" v2="1" v3="2" p1="3000000000" pid="3000000000" />"#
+        ))
+        .unwrap();
+        assert_eq!(triangle.p1, OptionalResourceIndex::none());
+        assert_eq!(triangle.pid, OptionalResourceId::none());
     }
 
     #[test]

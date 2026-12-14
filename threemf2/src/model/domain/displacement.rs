@@ -218,9 +218,9 @@ crate::model::domain::xml::fast_item! {
         ns: DISPLACEMENT_NS,
         force_prefix: false,
         attributes: {
-            x: Double = number,
-            y: Double = number,
-            z: Double = number,
+            x: Double = default,
+            y: Double = default,
+            z: Double = default,
         },
     }
 }
@@ -408,9 +408,9 @@ crate::model::domain::xml::fast_item! {
         ns: DISPLACEMENT_NS,
         force_prefix: false,
         attributes: {
-            x: Double = number,
-            y: Double = number,
-            z: Double = number,
+            x: Double = default,
+            y: Double = default,
+            z: Double = default,
         },
     }
 }
@@ -436,7 +436,7 @@ crate::model::domain::xml::xml_list! {
         tag: "triangles",
         ns: DISPLACEMENT_NS,
         force_prefix: false,
-        attributes: { did: OptionalResourceId = bytes },
+        attributes: { did: OptionalResourceId = default },
         // The schema allows no foreign content on displacement triangles.
         items: triangle: Triangle,
         capacity: constants::MAX_TRIANGLE_BUFFER,
@@ -501,17 +501,17 @@ crate::model::domain::xml::fast_item! {
         ns: DISPLACEMENT_NS,
         force_prefix: false,
         attributes: {
-            v1: ResourceIndex = index,
-            v2: ResourceIndex = index,
-            v3: ResourceIndex = index,
-            d1: OptionalResourceIndex = bytes,
-            d2: OptionalResourceIndex = bytes,
-            d3: OptionalResourceIndex = bytes,
-            did: OptionalResourceId = bytes,
-            p1: OptionalResourceIndex = bytes,
-            p2: OptionalResourceIndex = bytes,
-            p3: OptionalResourceIndex = bytes,
-            pid: OptionalResourceId = bytes,
+            v1: ResourceIndex = default,
+            v2: ResourceIndex = default,
+            v3: ResourceIndex = default,
+            d1: OptionalResourceIndex = default,
+            d2: OptionalResourceIndex = default,
+            d3: OptionalResourceIndex = default,
+            did: OptionalResourceId = default,
+            p1: OptionalResourceIndex = default,
+            p2: OptionalResourceIndex = default,
+            p3: OptionalResourceIndex = default,
+            pid: OptionalResourceId = default,
         },
     }
 }
@@ -1110,6 +1110,52 @@ mod memory_optimized_read_tests {
                 any_extensions: Default::default(),
             }
         );
+    }
+
+    #[test]
+    fn fromxml_values_with_surrounding_whitespace_test() {
+        let triangles = from_str::<Triangles>(&format!(
+            r#"<triangles xmlns="{DISPLACEMENT_NS}" did=" 5 "><triangle v1=" 0" v2="1 " v3=" 2 " d1="0 " d2=" 1" d3=" 2 " did="6 " p1="0 " p2=" 1" p3="2 " pid=" 6" /></triangles>"#
+        ))
+        .unwrap();
+        assert_eq!(triangles.did, OptionalResourceId::new(5));
+        assert_eq!(
+            triangles.triangle,
+            vec![Triangle {
+                v1: 0,
+                v2: 1,
+                v3: 2,
+                d1: OptionalResourceIndex::new(0),
+                d2: OptionalResourceIndex::new(1),
+                d3: OptionalResourceIndex::new(2),
+                did: OptionalResourceId::new(6),
+                p1: OptionalResourceIndex::new(0),
+                p2: OptionalResourceIndex::new(1),
+                p3: OptionalResourceIndex::new(2),
+                pid: OptionalResourceId::new(6),
+            }]
+        );
+
+        let vertices = from_str::<Vertices>(&format!(
+            r#"<vertices xmlns="{DISPLACEMENT_NS}"><vertex x=" 1" y="2 " z=" 3 " /></vertices>"#
+        ))
+        .unwrap();
+        assert_eq!(
+            vertices.vertex,
+            vec![Vertex {
+                x: 1.0.into(),
+                y: 2.0.into(),
+                z: 3.0.into(),
+            }]
+        );
+
+        let coord = from_str::<Disp2DCoord>(&format!(
+            r#"<disp2dcoord xmlns="{DISPLACEMENT_NS}" u=" 0.5" v="0.25 " n=" 1 " f=" 2" />"#
+        ))
+        .unwrap();
+        assert_eq!(coord.u, 0.5.into());
+        assert_eq!(coord.v, 0.25.into());
+        assert_eq!(coord.f, Some(2.0.into()));
     }
 
     #[test]

@@ -188,7 +188,7 @@ The `Error` enum is a unified error type for all package I/O operations, using `
 - **Backend**: `instant-xml` crate (version 0.7.6).
 - **Strategy**: Streaming XML parser. Reads XML incrementally without building a full DOM tree.
 - **Pros**: Lower peak memory usage. Suitable for large files.
-- **Fast paths**: List entries are read by `fast_item!` code that matches attributes by name and parses numbers with `lexical-core`, instead of going through the derive's generic machinery.
+- **Fast paths**: List entries are read by `fast_item!` code that matches attributes by name and parses each value with `XmlValue::from_xml_bytes` (`types.rs`: `lexical-core` after trimming the XML whitespace around the value, which the schemas allow), instead of going through the derive's generic machinery. `Double`'s `FromXml` uses the same function.
 - **Feature**: `read` (for deserialization), `write` (for serialization).
 
 ---
