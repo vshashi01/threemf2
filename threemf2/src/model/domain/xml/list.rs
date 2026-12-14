@@ -3,8 +3,8 @@
 //! [`xml_item!`](super::xml_item).
 
 /// Implements `FromXml` and `ToXml` for the list element of a numerous entry type (such as
-/// `<vertices>`), read leniently: malformed entries are skipped and child elements other than
-/// entries are skipped. The entries are collected into a buffer preallocated with `capacity`.
+/// `<vertices>`). A malformed entry fails the list, since skipping it would shift the indices of the
+/// entries after it; child elements other than entries are skipped. The entries are collected into a buffer preallocated with `capacity`.
 ///
 /// - `force_prefix` (optional, default `true`): as for [`xml_struct!`](super::xml_struct).
 /// - `attributes`: the list element's own attributes, as `field: Type = kind` with the kinds of
@@ -23,7 +23,7 @@
 ///         tag: "triangles",
 ///         ns: DISPLACEMENT_NS,
 ///         force_prefix: false,
-///         attributes: { did: OptionalResourceId = default },
+///         attributes: { did: OptionalResourceId = optional },
 ///         items: triangle: Triangle => triangle_any_extensions,
 ///         capacity: constants::MAX_TRIANGLE_BUFFER,
 ///         any: AnyAttributeExtensions,
@@ -107,8 +107,8 @@ macro_rules! xml_list {
                                 continue;
                             };
                             if id.name == <$ity as rt::XmlItem>::TAG && id.ns == <$ity as rt::XmlItem>::NS {
-                                // Malformed entries are skipped.
-                                let _ = rt::read_item_into(&mut nested, &mut $ifield, &mut *table);
+                                // A malformed entry fails the list (see above).
+                                rt::read_item_into(&mut nested, &mut $ifield, &mut *table)?;
                                 continue;
                             }
                             // Any other child element is not an entry.

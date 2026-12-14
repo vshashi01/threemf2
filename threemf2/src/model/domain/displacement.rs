@@ -186,7 +186,7 @@ crate::model::domain::xml::xml_list! {
         tag: "normvectorgroup",
         ns: DISPLACEMENT_NS,
         force_prefix: false,
-        attributes: { id: ResourceId = checked },
+        attributes: { id: ResourceId = required },
         items: normvector: NormVector => normvector_any_extensions,
         capacity: constants::MAX_VERTEX_BUFFER,
         any: AnyExtensions,
@@ -218,9 +218,9 @@ crate::model::domain::xml::fast_item! {
         ns: DISPLACEMENT_NS,
         force_prefix: false,
         attributes: {
-            x: Double = default,
-            y: Double = default,
-            z: Double = default,
+            x: Double = required,
+            y: Double = required,
+            z: Double = required,
         },
     }
 }
@@ -408,9 +408,9 @@ crate::model::domain::xml::fast_item! {
         ns: DISPLACEMENT_NS,
         force_prefix: false,
         attributes: {
-            x: Double = default,
-            y: Double = default,
-            z: Double = default,
+            x: Double = required,
+            y: Double = required,
+            z: Double = required,
         },
     }
 }
@@ -436,7 +436,7 @@ crate::model::domain::xml::xml_list! {
         tag: "triangles",
         ns: DISPLACEMENT_NS,
         force_prefix: false,
-        attributes: { did: OptionalResourceId = default },
+        attributes: { did: OptionalResourceId = optional },
         // The schema allows no foreign content on displacement triangles.
         items: triangle: Triangle,
         capacity: constants::MAX_TRIANGLE_BUFFER,
@@ -501,17 +501,17 @@ crate::model::domain::xml::fast_item! {
         ns: DISPLACEMENT_NS,
         force_prefix: false,
         attributes: {
-            v1: ResourceIndex = default,
-            v2: ResourceIndex = default,
-            v3: ResourceIndex = default,
-            d1: OptionalResourceIndex = default,
-            d2: OptionalResourceIndex = default,
-            d3: OptionalResourceIndex = default,
-            did: OptionalResourceId = default,
-            p1: OptionalResourceIndex = default,
-            p2: OptionalResourceIndex = default,
-            p3: OptionalResourceIndex = default,
-            pid: OptionalResourceId = default,
+            v1: ResourceIndex = required,
+            v2: ResourceIndex = required,
+            v3: ResourceIndex = required,
+            d1: OptionalResourceIndex = optional,
+            d2: OptionalResourceIndex = optional,
+            d3: OptionalResourceIndex = optional,
+            did: OptionalResourceId = optional,
+            p1: OptionalResourceIndex = optional,
+            p2: OptionalResourceIndex = optional,
+            p3: OptionalResourceIndex = optional,
+            pid: OptionalResourceId = optional,
         },
     }
 }
@@ -993,16 +993,16 @@ mod memory_optimized_read_tests {
 
     #[test]
     fn fromxml_list_attributes_test() {
-        // A missing or empty id stays 0, an invalid one fails the group.
-        for (attr, id) in [("", 0), (" id=\"\"", 0), (" id=\"7\"", 7)] {
-            let xml_string = format!(
-                "<normvectorgroup xmlns=\"{DISPLACEMENT_NS}\"{attr}><normvector x=\"1\" y=\"0\" z=\"0\" /></normvectorgroup>"
-            );
-            let group = from_str::<NormVectorGroup>(&xml_string).unwrap();
-            assert_eq!((group.id, group.normvector.len()), (id, 1));
+        // `id` is required: a missing, empty or invalid id fails the group.
+        let xml_string = format!(
+            "<normvectorgroup xmlns=\"{DISPLACEMENT_NS}\" id=\" 7 \"><normvector x=\"1\" y=\"0\" z=\"0\" /></normvectorgroup>"
+        );
+        let group = from_str::<NormVectorGroup>(&xml_string).unwrap();
+        assert_eq!((group.id, group.normvector.len()), (7, 1));
+        for attr in ["", " id=\"\"", " id=\"x\""] {
+            let xml_string = format!("<normvectorgroup xmlns=\"{DISPLACEMENT_NS}\"{attr} />");
+            assert!(from_str::<NormVectorGroup>(&xml_string).is_err(), "{attr}");
         }
-        let xml_string = format!("<normvectorgroup xmlns=\"{DISPLACEMENT_NS}\" id=\"x\" />");
-        assert!(from_str::<NormVectorGroup>(&xml_string).is_err());
 
         // `did` is optional; an empty value leaves it unset.
         for (attr, did) in [
@@ -1015,6 +1015,29 @@ mod memory_optimized_read_tests {
             );
             let triangles = from_str::<Triangles>(&xml_string).unwrap();
             assert_eq!((triangles.did, triangles.triangle.len()), (did, 1));
+        }
+    }
+
+    /// A malformed entry fails its list instead of being dropped, which would shift the indices
+    /// the triangles' `d1`-`d3` point to.
+    #[test]
+    fn fromxml_lists_fail_on_malformed_entries_test() {
+        for coord in [
+            r#"<disp2dcoord u="1" v="1" />"#,
+            r#"<disp2dcoord u="x" v="1" n="0" />"#,
+        ] {
+            let xml = format!(
+                r#"<disp2dgroup xmlns="{DISPLACEMENT_NS}" id="1" dispid="2" nid="3" height="0.5"><disp2dcoord u="0" v="0" n="0" />{coord}</disp2dgroup>"#
+            );
+            assert!(from_str::<Disp2DGroup>(&xml).is_err(), "{coord}");
+        }
+        for triangle in [
+            r#"<triangle v1="0" v2="1" />"#,
+            r#"<triangle v1="0" v2="1" v3="2" d1="x" />"#,
+            r#"<triangle v1="0" v2="1" v3="2" did="0" />"#,
+        ] {
+            let xml = format!(r#"<triangles xmlns="{DISPLACEMENT_NS}">{triangle}</triangles>"#);
+            assert!(from_str::<Triangles>(&xml).is_err(), "{triangle}");
         }
     }
 

@@ -138,9 +138,9 @@ crate::model::domain::xml::fast_item! {
         tag: "vertex",
         ns: CORE_NS,
         attributes: {
-            x: Double = default,
-            y: Double = default,
-            z: Double = default,
+            x: Double = required,
+            y: Double = required,
+            z: Double = required,
         },
     }
 }
@@ -221,13 +221,13 @@ crate::model::domain::xml::fast_item! {
         tag: "triangle",
         ns: CORE_NS,
         attributes: {
-            v1: ResourceIndex = default,
-            v2: ResourceIndex = default,
-            v3: ResourceIndex = default,
-            p1: OptionalResourceIndex = default,
-            p2: OptionalResourceIndex = default,
-            p3: OptionalResourceIndex = default,
-            pid: OptionalResourceId = default,
+            v1: ResourceIndex = required,
+            v2: ResourceIndex = required,
+            v3: ResourceIndex = required,
+            p1: OptionalResourceIndex = optional,
+            p2: OptionalResourceIndex = optional,
+            p3: OptionalResourceIndex = optional,
+            pid: OptionalResourceId = optional,
         },
     }
 }
@@ -487,41 +487,46 @@ mod memory_optimized_read_tests {
         );
     }
 
-    /// Missing or invalid values fall back to their defaults instead of dropping the entry, so
-    /// the indices of the following entries do not shift.
     #[test]
-    pub fn fromxml_lists_keep_entries_with_malformed_values_test() {
+    pub fn fromxml_number_forms_test() {
         let vertices = from_str::<Vertices>(&format!(
-            r#"<vertices xmlns="{CORE_NS}"><vertex x="1" y="2" /><vertex x="abc" y="2" z="3" /><vertex x=" 1" y="2 " z="3" /><vertex x="1e3" y="-0.5" z="+2" /></vertices>"#
+            r#"<vertices xmlns="{CORE_NS}"><vertex x="1e3" y="-0.5" z="+2" /><vertex x=".5" y="1E-1" z="0" /></vertices>"#
         ))
         .unwrap();
         assert_eq!(
             vertices.vertex,
-            vec![
-                Vertex::new(1.0, 2.0, 0.0),
-                Vertex::new(0.0, 2.0, 3.0),
-                Vertex::new(1.0, 2.0, 3.0),
-                Vertex::new(1000.0, -0.5, 2.0),
-            ]
+            vec![Vertex::new(1000.0, -0.5, 2.0), Vertex::new(0.5, 0.1, 0.0)]
         );
+    }
 
-        let triangles = from_str::<Triangles>(&format!(
-            r#"<triangles xmlns="{CORE_NS}"><triangle v1="0" v2="1" /><triangle v1="-1" v2="1" v3="2" p1="x" pid="0" /></triangles>"#
-        ))
-        .unwrap();
-        let triangle = |v1, v2, v3| Triangle {
-            v1,
-            v2,
-            v3,
-            p1: OptionalResourceIndex::none(),
-            p2: OptionalResourceIndex::none(),
-            p3: OptionalResourceIndex::none(),
-            pid: OptionalResourceId::none(),
-        };
-        assert_eq!(
-            triangles.triangle,
-            vec![triangle(0, 1, 0), triangle(0, 1, 2)]
-        );
+    /// A malformed entry fails the whole list: skipping it or reading it with made-up values
+    /// would shift or corrupt what the triangles point to.
+    #[test]
+    pub fn fromxml_lists_fail_on_malformed_entries_test() {
+        for vertex in [
+            r#"<vertex x="1" y="2" />"#,
+            r#"<vertex x="abc" y="2" z="3" />"#,
+            r#"<vertex x="" y="2" z="3" />"#,
+        ] {
+            let xml = format!(
+                r#"<vertices xmlns="{CORE_NS}"><vertex x="0" y="0" z="0" />{vertex}</vertices>"#
+            );
+            assert!(from_str::<Vertices>(&xml).is_err(), "{vertex}");
+        }
+
+        for triangle in [
+            r#"<triangle v1="0" v2="1" />"#,
+            r#"<triangle v1="-1" v2="1" v3="2" />"#,
+            r#"<triangle v1="0" v2="1" v3="2" p1="x" />"#,
+            r#"<triangle v1="0" v2="1" v3="2" pid="0" />"#,
+            r#"<triangle v1="0" v2="1" v3="2" p1="3000000000" />"#,
+            r#"<triangle v1="0" v2="1" v3="2" pid="3000000000" />"#,
+        ] {
+            let xml = format!(
+                r#"<triangles xmlns="{CORE_NS}"><triangle v1="0" v2="1" v3="2" />{triangle}</triangles>"#
+            );
+            assert!(from_str::<Triangles>(&xml).is_err(), "{triangle}");
+        }
     }
 
     #[test]
@@ -548,16 +553,6 @@ mod memory_optimized_read_tests {
                 pid: OptionalResourceId::new(4),
             }
         );
-    }
-
-    #[test]
-    pub fn fromxml_out_of_range_indices_are_none_test() {
-        let triangle = from_str::<Triangle>(&format!(
-            r#"<triangle xmlns="{CORE_NS}" v1="0" v2="1" v3="2" p1="3000000000" pid="3000000000" />"#
-        ))
-        .unwrap();
-        assert_eq!(triangle.p1, OptionalResourceIndex::none());
-        assert_eq!(triangle.pid, OptionalResourceId::none());
     }
 
     #[test]

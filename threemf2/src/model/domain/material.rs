@@ -259,8 +259,8 @@ crate::model::domain::xml::fast_item! {
         tag: "tex2coord",
         ns: MATERIAL_NS,
         attributes: {
-            u: Double = default,
-            v: Double = default,
+            u: Double = required,
+            v: Double = required,
         },
     }
 }

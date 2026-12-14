@@ -1067,10 +1067,19 @@ impl XmlValue for OptionalResourceIndex {
 }
 
 impl XmlValue for OptionalResourceId {
-    /// `0` is no id; an id above the 3MF limit is not a valid value.
+    /// Ids are positive (`ST_ResourceID`): `0` and an id above the 3MF limit are not valid values.
     fn from_xml_bytes(bytes: &[u8]) -> Option<Self> {
         let value = u32::from_xml_bytes(bytes)?;
-        (value <= 2_147_483_647).then_some(Self(NonZeroU32::new(value)))
+        if value > 2_147_483_647 {
+            return None;
+        }
+        NonZeroU32::new(value).map(|id| Self(Some(id)))
+    }
+}
+
+impl<T: XmlValue> XmlValue for Option<T> {
+    fn from_xml_bytes(bytes: &[u8]) -> Option<Self> {
+        T::from_xml_bytes(bytes).map(Some)
     }
 }
 
@@ -1354,13 +1363,12 @@ mod xml_value_tests {
     }
 
     #[test]
-    fn optional_resources_check_the_spec_limit() {
+    fn optional_resources_check_their_range() {
         assert_eq!(OptionalResourceIndex::from_xml_bytes(b"3000000000"), None);
         assert_eq!(OptionalResourceId::from_xml_bytes(b"3000000000"), None);
-        assert_eq!(
-            OptionalResourceId::from_xml_bytes(b"0"),
-            Some(OptionalResourceId::none())
-        );
+        // Ids are positive.
+        assert_eq!(OptionalResourceId::from_xml_bytes(b"0"), None);
+        assert_eq!(Option::<u32>::from_xml_bytes(b" 4"), Some(Some(4)));
         // The conversions from bytes give `none()` instead of panicking.
         assert_eq!(
             OptionalResourceIndex::from(&b"3000000000"[..]),

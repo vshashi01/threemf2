@@ -269,8 +269,8 @@ crate::model::domain::xml::fast_item! {
         tag: "vertex",
         ns: SLICE_NS,
         attributes: {
-            x: Double = default,
-            y: Double = default,
+            x: Double = required,
+            y: Double = required,
         },
     }
 }
@@ -295,7 +295,7 @@ crate::model::domain::xml::xml_list! {
     Polygon {
         tag: "polygon",
         ns: SLICE_NS,
-        attributes: { startv: ResourceIndex = checked },
+        attributes: { startv: ResourceIndex = required },
         items: segment: Segment => segment_any_extensions,
         capacity: 0,
     }
@@ -333,10 +333,10 @@ crate::model::domain::xml::fast_item! {
         tag: "segment",
         ns: SLICE_NS,
         attributes: {
-            v2: ResourceIndex = default,
-            p1: OptionalResourceIndex = default,
-            p2: OptionalResourceIndex = default,
-            pid: OptionalResourceId = default,
+            v2: ResourceIndex = required,
+            p1: OptionalResourceIndex = optional,
+            p2: OptionalResourceIndex = optional,
+            pid: OptionalResourceId = optional,
         },
     }
 }
@@ -594,6 +594,24 @@ mod memory_optimized_read_tests {
                 y: 2.5.into()
             }
         );
+    }
+
+    #[test]
+    pub fn fromxml_malformed_entries_fail_test() {
+        for polygon in [r#"<segment v2="1" />"#.to_owned(), String::new()]
+            .iter()
+            .map(|segment| format!(r#"<polygon xmlns="{SLICE_NS}">{segment}</polygon>"#))
+            .chain([
+                format!(r#"<polygon xmlns="{SLICE_NS}" startv="0"><segment /></polygon>"#),
+                format!(
+                    r#"<polygon xmlns="{SLICE_NS}" startv="0"><segment v2="1" pid="0" /></polygon>"#
+                ),
+            ])
+        {
+            assert!(from_str::<Polygon>(&polygon).is_err(), "{polygon}");
+        }
+        let vertices = format!(r#"<vertices xmlns="{SLICE_NS}"><vertex x="1" /></vertices>"#);
+        assert!(from_str::<Vertices>(&vertices).is_err());
     }
 
     #[test]

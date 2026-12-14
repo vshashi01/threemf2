@@ -213,19 +213,16 @@ macro_rules! xml_item {
 pub(crate) use xml_item;
 
 /// Implements `FromXml` and [`XmlItem`] for a numerous list entry (such as `<vertex>`) with a
-/// lenient fast reader: a missing or unparsable value falls back to its default instead of failing
-/// the entry, so list indices never shift. Its `ToXml` stays derived; `write_open` writes the same
-/// start tag and attributes. `force_prefix` is optional and defaults to `true`; it must match the
-/// derived `ToXml`.
+/// fast reader that matches attributes by name. Its `ToXml` stays derived; `write_open` writes the
+/// same start tag and attributes. `force_prefix` is optional and defaults to `true`; it must match
+/// the derived `ToXml`.
 ///
 /// Each attribute is `field: Type = kind`. `Type` parses the value with `XmlValue` (in
-/// [types.rs](crate::model::domain::types)), which ignores the XML whitespace around it, and
-/// `kind` says what happens when the value is missing or invalid:
-/// - `default`: the type's default, `0` for numbers and indices and `none()` for
+/// [types.rs](crate::model::domain::types)), which ignores the XML whitespace around it; an
+/// invalid value fails the entry. `kind` follows the schema's `use`:
+/// - `required`: a missing value fails the entry.
+/// - `optional`: a missing value is the type's default: `None` for an `Option`, `none()` for
 ///   `OptionalResourceIndex` / `OptionalResourceId`.
-/// - `checked`: the type's default if missing; an invalid value fails the entry.
-/// - `opt`: an `Option`, `None` if missing; an invalid value fails the entry.
-/// - `required`: a value that must be present; a missing or invalid value fails the entry.
 ///
 /// `elements` (optional) lists child element fields of the entry as `field: Vec<Type>`, read with
 /// `Type`'s `FromXml` (such as the `<sub>` points of a toolpath hatch). With them, the macro also
@@ -238,37 +235,34 @@ pub(crate) use xml_item;
 ///         tag: "vertex",
 ///         ns: CORE_NS,
 ///         force_prefix: false,
-///         attributes: { x: Double = default, y: Double = default, z: Double = default },
+///         attributes: { x: Double = required, y: Double = required, z: Double = required },
 ///     }
 /// }
 /// ```
 #[cfg(any(feature = "read", feature = "write"))]
 macro_rules! fast_item {
-    (@init default $ty:ty) => { <$ty as ::std::default::Default>::default() };
-    (@init opt $ty:ty) => { ::std::option::Option::None };
     (@init required $ty:ty) => { ::std::option::Option::None::<$ty> };
-    (@init checked $ty:ty) => { <$ty as ::std::default::Default>::default() };
+    (@init optional $ty:ty) => { <$ty as ::std::default::Default>::default() };
 
-    (@assign default $ty:ty, $var:ident, $value:expr) => {
-        $var = $crate::model::domain::xml::rt::XmlValue::from_xml_bytes($value).unwrap_or_default()
+    (@parse $var:ident, $value:expr) => {
+        $crate::model::domain::xml::rt::XmlValue::from_xml_bytes($value).ok_or_else(|| {
+            ::instant_xml::Error::UnexpectedValue(format!(
+                concat!("invalid value for ", stringify!($var), ": {:?}"),
+                ::std::string::String::from_utf8_lossy($value)
+            ))
+        })?
     };
-    (@assign checked $ty:ty, $var:ident, $value:expr) => {
-        $var = $crate::model::domain::xml::rt::XmlValue::from_xml_bytes($value).ok_or(
-            ::instant_xml::Error::MissingValue(concat!("Invalid values as ", stringify!($var))),
-        )?
+    (@assign required $ty:ty, $var:ident, $value:expr) => {
+        $var = Some($crate::model::domain::xml::rt::fast_item!(@parse $var, $value))
     };
-    (@assign $kind:ident $ty:ty, $var:ident, $value:expr) => {
-        $var = Some(
-            $crate::model::domain::xml::rt::XmlValue::from_xml_bytes($value).ok_or(
-                ::instant_xml::Error::MissingValue(concat!("Invalid values as ", stringify!($var))),
-            )?,
-        )
+    (@assign optional $ty:ty, $var:ident, $value:expr) => {
+        $var = $crate::model::domain::xml::rt::fast_item!(@parse $var, $value)
     };
 
     (@done required $var:ident) => {
         $var.ok_or(::instant_xml::Error::MissingValue(stringify!($var)))?
     };
-    (@done $kind:ident $var:ident) => { $var };
+    (@done optional $var:ident) => { $var };
 
     (
         $ty:ident {
