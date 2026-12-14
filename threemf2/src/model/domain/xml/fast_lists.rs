@@ -1,9 +1,9 @@
 //! A fast path for the numerous lists of a model: the mesh `<vertices>` and `<triangles>`, the
 //! slice `<vertices>` and `<polygon>`, the displacement `<vertices>`, `<triangles>`,
-//! `<normvectorgroup>` and `<disp2dgroup>`, and the beam lattice `<beams>` and `<balls>` (see
-//! [`SPECS`]).
+//! `<normvectorgroup>` and `<disp2dgroup>`, the beam lattice `<beams>` and `<balls>`, and the
+//! entries of a toolpath layer `<segment>` (see [`SPECS`]).
 //!
-//! Before the model text goes to instant-xml, [`read_model`] looks for these lists and scans
+//! Before the text of a model or layer part goes to instant-xml, [`read`] looks for these lists and scans
 //! their entries straight from the bytes. Each list it can read keeps its start tag, with its
 //! attributes, in a copy of the text, gets a marker attribute ([`MARKER`]) holding the list's
 //! index, and loses its entries; the list reader ([`xml_list!`](super::xml_list) or
@@ -20,9 +20,6 @@
 //! was not the list it looked like, for example inside foreign content or with its prefix bound to
 //! another namespace), the original text is read again.
 
-// Only the package readers use the fast path; without them only `take` and `MARKER` are used.
-#![cfg_attr(not(feature = "package-read"), allow(dead_code))]
-
 use std::any::Any;
 use std::cell::RefCell;
 
@@ -34,9 +31,10 @@ use crate::model::domain::mesh;
 use crate::model::domain::model::Model;
 use crate::model::domain::skipped::{SkippedContent, record_skipped};
 use crate::model::domain::slice;
+use crate::model::domain::toolpath_layer::{Hatch, Point, Point3d, Point6d};
 use crate::model::domain::types::XmlValue;
 use crate::threemf_namespaces::{
-    BEAM_LATTICE_BALLS_NS, BEAM_LATTICE_NS, CORE_NS, DISPLACEMENT_NS, SLICE_NS,
+    BEAM_LATTICE_BALLS_NS, BEAM_LATTICE_NS, CORE_NS, DISPLACEMENT_NS, SLICE_NS, TOOLPATH_NS,
 };
 
 /// The attribute that marks a list read by the fast path; its value is the list's index.
@@ -63,7 +61,16 @@ pub(crate) fn take<T: 'static>(index: &str) -> Option<Vec<T>> {
 }
 
 /// Reads a model part, with the foreign content dropped while reading it.
+#[cfg_attr(not(feature = "package-read"), allow(dead_code))]
 pub(crate) fn read_model(text: &str) -> (Result<Model, instant_xml::Error>, SkippedContent) {
+    read(text)
+}
+
+/// Reads the root element `T` of a part, with the foreign content dropped while reading it.
+pub(crate) fn read<T>(text: &str) -> (Result<T, instant_xml::Error>, SkippedContent)
+where
+    T: for<'xml> instant_xml::FromXml<'xml>,
+{
     if let Some((copy, lists)) = prepare(text) {
         /// Clears the lists, also when reading panics.
         struct Scope;
@@ -75,13 +82,13 @@ pub(crate) fn read_model(text: &str) -> (Result<Model, instant_xml::Error>, Skip
 
         let _scope = Scope;
         LISTS.with_borrow_mut(|stash| *stash = lists);
-        let (model, skipped) = record_skipped(|| instant_xml::from_str::<Model>(&copy));
+        let (model, skipped) = record_skipped(|| instant_xml::from_str::<T>(&copy));
         let all_taken = LISTS.with_borrow(|lists| lists.iter().all(Option::is_none));
         if model.is_ok() && all_taken {
             return (model, skipped);
         }
     }
-    record_skipped(|| instant_xml::from_str::<Model>(text))
+    record_skipped(|| instant_xml::from_str::<T>(text))
 }
 
 /// Reads the content of a list with the given entry tag, or `None` to leave it to the generic reader.
@@ -156,6 +163,13 @@ const SPECS: &[Spec] = &[
         list: "balls",
         entry: "ball",
         read: balls,
+    },
+    // A segment holds one kind of entry; `segment_entries` reads whichever kind it finds.
+    Spec {
+        ns: TOOLPATH_NS,
+        list: "segment",
+        entry: "point",
+        read: segment_entries,
     },
 ];
 
@@ -643,6 +657,62 @@ fn balls(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
     )
 }
 
+/// Reads the entries of a toolpath layer `<segment>`: `<point>`, `<point3d>`, `<point6d>` or
+/// `<hatch>`, whichever its first entry is. `tag` is the `<point>` tag with the segment's prefix.
+fn segment_entries(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
+    /// Reads geometry entries of type `$ty` with the required attributes `$req`, and the optional
+    /// `tag` and factors that every geometry entry has.
+    macro_rules! geometry {
+        ($ty:ident, $tag:expr, [$($req:ident),*]) => {
+            entries(
+                content,
+                $tag,
+                [
+                    $(stringify!($req).as_bytes(),)*
+                    b"tag", b"e", b"f", b"g", b"h", b"e1", b"e2", b"f1", b"f2", b"g1", b"g2",
+                    b"h1", b"h2",
+                ],
+                |[$($req,)* tag, e, f, g, h, e1, e2, f1, f2, g1, g2, h1, h2]| {
+                    Some($ty {
+                        $($req: required($req)?,)*
+                        tag: optional(tag)?,
+                        e: optional(e)?,
+                        f: optional(f)?,
+                        g: optional(g)?,
+                        h: optional(h)?,
+                        e1: optional(e1)?,
+                        e2: optional(e2)?,
+                        f1: optional(f1)?,
+                        f2: optional(f2)?,
+                        g1: optional(g1)?,
+                        g2: optional(g2)?,
+                        h1: optional(h1)?,
+                        h2: optional(h2)?,
+                        sub: Vec::new(),
+                    })
+                },
+            )
+        };
+    }
+
+    let prefix = tag.strip_suffix(b"point")?;
+    let first = skip_space(content, 0);
+    let name = content
+        .get(first + 1..)
+        .and_then(|rest| rest.strip_prefix(prefix));
+    let is = |kind: &[u8]| name.is_some_and(|name| name.starts_with(kind));
+    let tag_of = |kind: &[u8]| [prefix, kind].concat();
+    if is(b"point3d") {
+        geometry!(Point3d, &tag_of(b"point3d"), [x, y, z])
+    } else if is(b"point6d") {
+        geometry!(Point6d, &tag_of(b"point6d"), [x, y, z, i, j, k, w])
+    } else if is(b"hatch") {
+        geometry!(Hatch, &tag_of(b"hatch"), [x1, y1, x2, y2])
+    } else {
+        geometry!(Point, tag, [x, y])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
@@ -780,6 +850,84 @@ mod tests {
             "<vertex x=\"1\" y=\"0\" z=\"0\"",
         ] {
             assert_eq!(vertices(content), None, "{content}");
+        }
+    }
+
+    #[test]
+    fn reads_segment_entries_of_each_kind() {
+        assert_eq!(
+            read::<Point>(
+                segment_entries,
+                "point",
+                "<point x=\"1\" y=\" 2\" e=\"0.5\" tag=\"3\"/>\n<point x=\"-1\" y=\"0\"></point>"
+            ),
+            Some(vec![
+                Point {
+                    x: 1,
+                    y: 2,
+                    e: Some(0.5.into()),
+                    tag: Some(3),
+                    ..Point::default()
+                },
+                Point {
+                    x: -1,
+                    ..Point::default()
+                },
+            ])
+        );
+        assert_eq!(
+            read::<Hatch>(
+                segment_entries,
+                "tp:point",
+                "<tp:hatch x1=\"0\" y1=\"1\" x2=\"2\" y2=\"3\"/>"
+            ),
+            Some(vec![Hatch {
+                x1: 0,
+                y1: 1,
+                x2: 2,
+                y2: 3,
+                ..Hatch::default()
+            }])
+        );
+        assert_eq!(
+            read::<Point3d>(
+                segment_entries,
+                "point",
+                "<point3d x=\"0\" y=\"0\" z=\"5\"/>"
+            ),
+            Some(vec![Point3d {
+                z: 5,
+                ..Point3d::default()
+            }])
+        );
+        assert_eq!(
+            read::<Point6d>(
+                segment_entries,
+                "point",
+                "<point6d x=\"0\" y=\"0\" z=\"0\" i=\"0\" j=\"0\" k=\"0\" w=\"1\"/>"
+            ),
+            Some(vec![Point6d {
+                w: 1.0.into(),
+                ..Point6d::default()
+            }])
+        );
+        assert_eq!(read::<Point>(segment_entries, "point", ""), Some(vec![]));
+    }
+
+    #[test]
+    fn leaves_other_segments_to_the_generic_reader() {
+        for content in [
+            "<point x=\"0\" y=\"0\"><sub t=\"0.5\"/></point>",
+            "<point x=\"0\" y=\"0\"/><hatch x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"/>",
+            "<point x=\"0\"/>",
+            "<point x=\"0\" y=\"0\" e=\"x\"/>",
+            "<pointx x=\"0\" y=\"0\"/>",
+            "<tp:point x=\"0\" y=\"0\"/>",
+        ] {
+            assert!(
+                segment_entries(content.as_bytes(), b"point").is_none(),
+                "{content}"
+            );
         }
     }
 

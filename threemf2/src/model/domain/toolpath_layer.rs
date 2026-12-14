@@ -50,7 +50,7 @@ use crate::threemf_namespaces::TOOLPATH_NS;
 use instant_xml::ToXml;
 
 #[cfg(feature = "read")]
-use crate::model::domain::skipped::{SkippedContent, record_skipped};
+use crate::model::domain::skipped::SkippedContent;
 #[cfg(feature = "read")]
 use instant_xml::FromXml;
 
@@ -99,7 +99,7 @@ impl Layer {
     /// of it without the `any` feature; see
     /// [`SkippedContent`](crate::model::domain::skipped::SkippedContent)).
     pub fn from_xml(xml: &str) -> Result<(Self, SkippedContent), instant_xml::Error> {
-        let (layer, skipped) = record_skipped(|| instant_xml::from_str(xml));
+        let (layer, skipped) = crate::model::domain::xml::fast_lists::read(xml);
         Ok((layer?, skipped))
     }
 

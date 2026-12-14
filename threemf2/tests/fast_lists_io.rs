@@ -235,3 +235,116 @@ mod tests {
         assert_eq!(triangle.pid.get(), Some(3));
     }
 }
+
+/// Layer parts read the entries of their segments with the same fast path.
+#[cfg(feature = "read")]
+mod layer_tests {
+    use pretty_assertions::assert_eq;
+
+    use threemf2::model::domain::toolpath_layer::Layer;
+    use threemf2::threemf_namespaces::TOOLPATH_NS;
+
+    /// Segments of every kind with every attribute, in both entry forms, with surrounding
+    /// whitespace in the values.
+    fn plain_layer(prefix: &str) -> String {
+        let p = match prefix {
+            "" => String::new(),
+            prefix => format!("{prefix}:"),
+        };
+        let declaration = match prefix {
+            "" => format!(r#"xmlns="{TOOLPATH_NS}""#),
+            prefix => format!(r#"xmlns:{prefix}="{TOOLPATH_NS}""#),
+        };
+        format!(
+            r#"<{p}layer {declaration}>
+  <{p}segments>
+    <{p}segment type="loop" profileid="1" partid="1" tag="7">
+      <{p}point x="0" y="0" tag="1" e="0.5" f="1" g="2" h="3" e1="0.1" e2="0.2" f1="0.3" f2="0.4" g1="0.5" g2="0.6" h1="0.7" h2="0.8"/>
+      <{p}point x=" 10000" y="0 "></{p}point>
+      <{p}point x="-5" y="8000"/>
+    </{p}segment>
+    <{p}segment type="hatch" profileid="1" partid="1">
+      <{p}hatch x1="0" y1="0" x2="10000" y2="0" f="1"/>
+      <{p}hatch x1="0" y1="-200" x2="10000" y2="-200"/>
+    </{p}segment>
+    <{p}segment type="polyline3d" profileid="1" partid="1">
+      <{p}point3d x="0" y="0" z="0"/>
+      <{p}point3d x="10000" y="0" z="500" g="0.3"/>
+    </{p}segment>
+    <{p}segment type="polyline6d" profileid="1" partid="1">
+      <{p}point6d x="0" y="0" z="0" i="0" j="0" k="0" w="1"/>
+      <{p}point6d x="10000" y="0" z="500" i="0" j="0.6" k="0" w="0.8" tag="3"/>
+    </{p}segment>
+    <{p}segment type="polyline" profileid="1" partid="1"></{p}segment>
+  </{p}segments>
+</{p}layer>"#
+        )
+    }
+
+    /// Reads `layer` and checks it against instant-xml.
+    fn check(layer: &str) -> Layer {
+        let expected = instant_xml::from_str::<Layer>(layer).unwrap();
+        let (read, _) = Layer::from_xml(layer).unwrap();
+        assert_eq!(read, expected);
+        read
+    }
+
+    #[test]
+    fn plain_segments_read_the_same() {
+        let layer = check(&plain_layer(""));
+        let segments = layer.segments.unwrap().segment;
+        assert_eq!(segments[0].point.len(), 3);
+        assert_eq!((segments[0].point[1].x, segments[0].point[1].y), (10000, 0));
+        assert_eq!(segments[0].point[0].h2.map(|h2| h2.value()), Some(0.8));
+        assert_eq!(segments[1].hatch.len(), 2);
+        assert_eq!(segments[2].point3d[1].z, 500);
+        assert_eq!(segments[3].point6d[1].tag, Some(3));
+        assert!(segments[4].point.is_empty());
+    }
+
+    #[test]
+    fn prefixed_segments_read_the_same() {
+        check(&plain_layer("tp"));
+    }
+
+    #[test]
+    fn segments_left_to_the_generic_reader_read_the_same() {
+        let layer = plain_layer("")
+            // A `<sub>` child element.
+            .replace(
+                r#"<point x="-5" y="8000"/>"#,
+                r#"<point x="-5" y="8000"><sub t="0.5" h="0.1"/></point>"#,
+            )
+            // A foreign attribute.
+            .replace(
+                r#"<hatch x1="0" y1="0" x2="10000" y2="0" f="1"/>"#,
+                r#"<hatch x1="0" y1="0" x2="10000" y2="0" f="1" xmlns:v="http://example.com/v" v:a="1"/>"#,
+            )
+            // A comment.
+            .replace(
+                r#"<point3d x="0" y="0" z="0"/>"#,
+                r#"<point3d x="0" y="0" z="0"/><!-- c -->"#,
+            )
+            // Entries of two kinds in one segment.
+            .replace(
+                r#"<point6d x="0" y="0" z="0" i="0" j="0" k="0" w="1"/>"#,
+                r#"<point6d x="0" y="0" z="0" i="0" j="0" k="0" w="1"/><point x="1" y="1"/>"#,
+            );
+        let read = check(&layer);
+        let segments = read.segments.unwrap().segment;
+        assert_eq!(segments[0].point[2].sub.len(), 1);
+    }
+
+    #[test]
+    fn malformed_segments_fail_to_read() {
+        for entry in [
+            r#"<point x="abc" y="8000"/>"#,
+            r#"<point x="-5"/>"#,
+            r#"<point x="-5" y="8000" e="x"/>"#,
+        ] {
+            let layer = plain_layer("").replace(r#"<point x="-5" y="8000"/>"#, entry);
+            assert!(instant_xml::from_str::<Layer>(&layer).is_err(), "{entry}");
+            assert!(Layer::from_xml(&layer).is_err(), "{entry}");
+        }
+    }
+}
