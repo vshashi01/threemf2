@@ -195,6 +195,12 @@ This crate uses optional Cargo features to control functionality. Enable only wh
 
 - `uuid` — Enable UUID validation for Production extension data (requires the `uuid` crate)
 
+### Experimental Features
+
+These may change or be removed in a minor release.
+
+- `experimental-fast-read` — Read the numerous lists (mesh, slice, displacement and beam lattice entries, and the entries of toolpath layer segments) straight from the bytes before the text goes to instant-xml, about 3× faster for mesh, slice and toolpath layer files. Used by the package readers and `Layer::from_xml`; lists in any other form are read as before, and the models read are the same. Requires `read`. Not enabled by default.
+
 ### Default Features
 
 `package-write`, `package-read`, `package-lazy-read`, `write`, `read`

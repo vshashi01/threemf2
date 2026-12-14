@@ -81,7 +81,8 @@ macro_rules! xml_list {
                     match node {
                         Node::Attribute(attr) => {
                             // A list the fast path already read (see `fast_lists`).
-                            if attr.prefix.is_none()
+                            if rt::FAST_LISTS
+                                && attr.prefix.is_none()
                                 && attr.local == rt::FAST_LIST_MARKER
                                 && let Some(items) = rt::take_fast_list::<$ity>(&attr.value)
                             {

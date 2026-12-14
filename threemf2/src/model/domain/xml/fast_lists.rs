@@ -19,6 +19,12 @@
 //! the copy fails to parse, or a marked list was not taken by a list reader (because the element
 //! was not the list it looked like, for example inside foreign content or with its prefix bound to
 //! another namespace), the original text is read again.
+//!
+//! A part whose text already holds the marker name is read by the generic reader alone, so that a
+//! marker written in the file can never take the entries of another list.
+//!
+//! The fast path is compiled in with the `experimental-fast-read` feature; without it, the
+//! stand-in module in [`xml`](super) reads with instant-xml alone.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -36,6 +42,9 @@ use crate::model::domain::types::XmlValue;
 use crate::threemf_namespaces::{
     BEAM_LATTICE_BALLS_NS, BEAM_LATTICE_NS, CORE_NS, DISPLACEMENT_NS, SLICE_NS, TOOLPATH_NS,
 };
+
+/// Whether the fast path is compiled in.
+pub(crate) const ENABLED: bool = true;
 
 /// The attribute that marks a list read by the fast path; its value is the list's index.
 pub(crate) const MARKER: &str = "threemf2-fast-list";
@@ -184,6 +193,10 @@ struct Found {
 /// there are none.
 fn prepare(text: &str) -> Option<(String, Lists)> {
     let bytes = text.as_bytes();
+    // A part that already holds the marker name could hand one list's entries to another.
+    if memmem::find(bytes, MARKER.as_bytes()).is_some() {
+        return None;
+    }
     let mut found = Vec::new();
     let declarations = declarations(root_start_tag(text));
     for spec in SPECS {
@@ -929,6 +942,18 @@ mod tests {
                 "{content}"
             );
         }
+    }
+
+    #[test]
+    fn a_marker_in_the_text_leaves_the_part_to_the_generic_reader() {
+        let text = format!(
+            "<model xmlns=\"{CORE_NS}\"><resources><object id=\"1\"><mesh><vertices {MARKER}=\"0\"><vertex x=\"9\" y=\"9\" z=\"9\"/></vertices><triangles/></mesh></object><object id=\"2\"><mesh><vertices><vertex x=\"1\" y=\"1\" z=\"1\"/></vertices><triangles/></mesh></object></resources><build/></model>"
+        );
+        assert!(prepare(&text).is_none());
+        assert_eq!(
+            read_model(&text).0.unwrap(),
+            instant_xml::from_str::<Model>(&text).unwrap()
+        );
     }
 
     #[test]

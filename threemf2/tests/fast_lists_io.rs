@@ -1,8 +1,12 @@
-//! The package readers read the plain `<vertices>` and `<triangles>` lists with a fast path. Its
-//! result must be the same as reading the model text with instant-xml, for plain lists and for the
-//! lists it leaves to the generic reader.
+//! With the `experimental-fast-read` feature, the package readers and `Layer::from_xml` read the
+//! numerous lists with a fast path. Its result must be the same as reading the text with
+//! instant-xml, for plain lists and for the lists it leaves to the generic reader.
 
-#[cfg(all(feature = "package-read", feature = "package-lazy-read"))]
+#[cfg(all(
+    feature = "experimental-fast-read",
+    feature = "package-read",
+    feature = "package-lazy-read"
+))]
 mod tests {
     use pretty_assertions::assert_eq;
 
@@ -237,7 +241,7 @@ mod tests {
 }
 
 /// Layer parts read the entries of their segments with the same fast path.
-#[cfg(feature = "read")]
+#[cfg(feature = "experimental-fast-read")]
 mod layer_tests {
     use pretty_assertions::assert_eq;
 

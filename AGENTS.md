@@ -8,7 +8,7 @@
 - **Test foreign content**: `cargo test --features any` (and `--features any-unbounded-read` for the read-only unknown content)
 - **Test archive files that are not parts**: `cargo test --features package-any`
 - **Test feature combinations**: `cargo all-features test` (requires `cargo-all-features`)
-- **Run benchmarks**: `cargo bench --package threemf2-benches` (add `--features any` to measure with foreign content kept; data files are on Git LFS)
+- **Run benchmarks**: `cargo bench --package threemf2-benches` (add `--features any` to measure with foreign content kept, and `--features experimental-fast-read` to measure the fast list reading; data files are on Git LFS)
 - **Run examples**: `cargo run --example write --features package-write`
 - **Lint/Format check**: `cargo fmt --all -- --check && cargo clippy --all-targets --all-features -- -D warnings`
 - **Format code**: `cargo fmt --all`
@@ -29,7 +29,7 @@
   - `xml_list!` ([xml/list.rs](threemf2/src/model/domain/xml/list.rs)) for numerous list elements such as `<vertices>`
   - `fast_item!` / `xml_item!` ([xml/item.rs](threemf2/src/model/domain/xml/item.rs)) for their entries
   - The generated code only lists the fields and calls the functions in [xml/rt.rs](threemf2/src/model/domain/xml/rt.rs); put new reading or writing logic there, not in the macros
-- **Fast list reading**: the package readers and `Layer::from_xml` read the numerous lists (mesh, slice, displacement, beam lattice and toolpath segment entries) with a byte scanner before instant-xml ([xml/fast_lists.rs](threemf2/src/model/domain/xml/fast_lists.rs)), and fall back to the generic reader for anything else. For a new numerous list, add a `Spec` with an entry reader that builds the entry exactly as its `fast_item!` or `xml_item!` reader would (`fast_item!` entries read their values with `XmlValue`, as the macro does) and gives up on anything missing or invalid, so that the generic reader reports it; cover it in [fast_lists_io.rs](threemf2/tests/fast_lists_io.rs)
+- **Fast list reading** (`experimental-fast-read` feature): the package readers and `Layer::from_xml` read the numerous lists (mesh, slice, displacement, beam lattice and toolpath segment entries) with a byte scanner before instant-xml ([xml/fast_lists.rs](threemf2/src/model/domain/xml/fast_lists.rs)), and fall back to the generic reader for anything else. For a new numerous list, add a `Spec` with an entry reader that builds the entry exactly as its `fast_item!` or `xml_item!` reader would (`fast_item!` entries read their values with `XmlValue`, as the macro does) and gives up on anything missing or invalid, so that the generic reader reports it; cover it in [fast_lists_io.rs](threemf2/tests/fast_lists_io.rs)
 - **Foreign content (`any` feature)**: Wherever the 3MF schemas allow `xs:any` / `xs:anyAttribute`, the type has an `any_extensions` field (`AnyExtensions`, `AnyAttributeExtensions` or `AnyElementExtensions`) and list types keep per-entry content in an `ItemAttributeExtensions` or `ItemAnyExtensions` table. These fields always exist and stay empty without the `any` feature. When adding a slot:
   - Expose it in the builder ([builder.rs](threemf2/src/model/builder.rs)) and the query views ([query.rs](threemf2/src/model/query.rs)) with the macros in [foreign/any_extensions.rs](threemf2/src/model/domain/foreign/any_extensions.rs):
     - A builder or view of the element that owns an `AnyExtensions` slot gets `any_extensions_builder_methods!` (`any_attribute` / `any_element`) or `any_extensions_view_methods!` (the view needs an inherent `fn any_extensions(&self) -> &'a AnyExtensions`)
@@ -74,6 +74,7 @@ The workspace has the `threemf2` crate plus `threemf2-tests` (integration tests 
 - `any-unbounded-read`: With `any`, also keep while reading the unknown content outside the `##other` rule (no namespace, core or the element's own namespace) as read-only `UnboundedContent`; writing drops it (`Model::unwritten_content`, `package::query::get_unwritten_content`)
 - `package-any`: Keep the files of the archive that are not package parts (no relationship points to them) in `ThreemfPackage::unknown_unrelated_parts`, and write them back as bytes
 - `uuid`: UUID validation for Production extension data
+- `experimental-fast-read`: Read the numerous lists with the byte scanner in [xml/fast_lists.rs](threemf2/src/model/domain/xml/fast_lists.rs) before instant-xml (requires `read`); without it, a stand-in module in [xml/mod.rs](threemf2/src/model/domain/xml/mod.rs) reads with instant-xml alone. Experimental: may change or be removed in a minor release
 - Default: `package-write`, `package-read`, `package-lazy-read`, `write`, `read`
 - **Note**: 3MF extensions (beam lattice, production, etc.) are always available regardless of feature flags; `any` is about unknown extensions
 

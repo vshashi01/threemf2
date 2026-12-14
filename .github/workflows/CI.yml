@@ -46,6 +46,8 @@ jobs:
         run: cargo test -p threemf2 --features any
       - name: Check any alone
         run: cargo check -p threemf2 --no-default-features --features any
+      - name: Test the experimental fast read path
+        run: cargo test -p threemf2 --features experimental-fast-read
 
   msrv:
     runs-on: ubuntu-latest
