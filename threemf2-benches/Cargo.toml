@@ -27,6 +27,7 @@ uuid = ["threemf2/uuid"]
 enable-alloc-check = []
 benchmark-all = []
 any = ["threemf2/any"]
+experimental-fast-read = ["threemf2/experimental-fast-read"]
 
 [[bench]]
 name = "reader"

@@ -22,7 +22,8 @@ default = [
     "read",
 ]
 write = ["dep:instant-xml"]
-read = ["dep:instant-xml", "dep:memchr"]
+read = ["dep:instant-xml"]
+experimental-fast-read = ["read", "dep:memchr"]
 package-write = ["dep:zip", "write"]
 package-read = ["dep:zip", "read"]
 package-lazy-read = ["dep:once_cell", "package-read"]
