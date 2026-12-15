@@ -5,9 +5,15 @@
 //!
 //! Before the text of a model or layer part goes to instant-xml, [`read`] looks for these lists and scans
 //! their entries straight from the bytes. Each list it can read keeps its start tag, with its
-//! attributes, in a copy of the text, gets a marker attribute ([`MARKER`]) holding the list's
-//! index, and loses its entries; the list reader ([`xml_list!`](super::xml_list) or
-//! [`xml_struct!`](super::xml_struct)) takes the entries back with [`take`].
+//! attributes, in a copy of the text, gets a marker attribute ([`MARKER`]) holding the read's
+//! generation and the list's index, and loses its entries; the list reader
+//! ([`xml_list!`](super::xml_list) or [`xml_struct!`](super::xml_struct)) takes the entries back
+//! with [`take`].
+//!
+//! The scanned lists wait in a thread-local table, one entry per read in progress, keyed by a
+//! generation that is never reused on the thread. A read nested in another, or a marker left from
+//! a read that is over, can never take another read's lists, and a read's lists are dropped when
+//! it ends, also when it panics.
 //!
 //! The scanner only accepts the plain form of the entries: elements with the list's prefix whose
 //! attributes are known, appear once and hold a number in its plain form (see [`float`] and
@@ -27,7 +33,7 @@
 //! stand-in module in [`xml`](super) reads with instant-xml alone.
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use memchr::{memchr, memmem};
 
@@ -46,21 +52,57 @@ use crate::threemf_namespaces::{
 /// Whether the fast path is compiled in.
 pub(crate) const ENABLED: bool = true;
 
-/// The attribute that marks a list read by the fast path; its value is the list's index.
+/// The attribute that marks a list read by the fast path; its value is `<generation>:<index>`, the
+/// read the list belongs to and its index in that read.
 pub(crate) const MARKER: &str = "threemf2-fast-list";
 
 /// The lists read by the fast path, by index; `None` once taken.
 type Lists = Vec<Option<Box<dyn Any>>>;
 
 thread_local! {
-    /// The lists read by the fast path for the model being read.
-    static LISTS: RefCell<Lists> = const { RefCell::new(Vec::new()) };
+    /// The generation of the next read on this thread.
+    static NEXT_GENERATION: Cell<u64> = const { Cell::new(0) };
+    /// The lists of each read in progress on this thread, by generation. A read nested in another
+    /// adds its own entry, so that neither read takes the other's lists.
+    static READS: RefCell<Vec<(u64, Lists)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Takes the entries of the list marked with `index`, if the fast path read it as a list of `T`.
-pub(crate) fn take<T: 'static>(index: &str) -> Option<Vec<T>> {
+/// A new generation, never used before on this thread.
+fn next_generation() -> u64 {
+    NEXT_GENERATION.with(|next| next.replace(next.get() + 1))
+}
+
+/// Calls `f` with the lists of `generation` available to [take], and returns whether `f` took all
+/// of them. The lists are dropped afterwards, also when `f` panics.
+fn with_lists<R>(generation: u64, lists: Lists, f: impl FnOnce() -> R) -> (R, bool) {
+    /// Drops the lists of its generation.
+    struct Scope(u64);
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            READS.with_borrow_mut(|reads| reads.retain(|(generation, _)| *generation != self.0));
+        }
+    }
+
+    let _scope = Scope(generation);
+    READS.with_borrow_mut(|reads| reads.push((generation, lists)));
+    let result = f();
+    let all_taken = READS.with_borrow(|reads| {
+        reads
+            .iter()
+            .filter(|(read, _)| *read == generation)
+            .all(|(_, lists)| lists.iter().all(Option::is_none))
+    });
+    (result, all_taken)
+}
+
+/// Takes the entries of the list marked with `marker` (`<generation>:<index>`), if its read is in
+/// progress and the fast path read it as a list of `T`.
+pub(crate) fn take<T: 'static>(marker: &str) -> Option<Vec<T>> {
+    let (generation, index) = marker.split_once(':')?;
+    let generation: u64 = generation.parse().ok()?;
     let index: usize = index.parse().ok()?;
-    LISTS.with_borrow_mut(|lists| {
+    READS.with_borrow_mut(|reads| {
+        let (_, lists) = reads.iter_mut().find(|(read, _)| *read == generation)?;
         let slot = lists.get_mut(index)?;
         if !slot.as_ref()?.is::<Vec<T>>() {
             return None;
@@ -80,19 +122,11 @@ pub(crate) fn read<T>(text: &str) -> (Result<T, instant_xml::Error>, SkippedCont
 where
     T: for<'xml> instant_xml::FromXml<'xml>,
 {
-    if let Some((copy, lists)) = prepare(text) {
-        /// Clears the lists, also when reading panics.
-        struct Scope;
-        impl Drop for Scope {
-            fn drop(&mut self) {
-                LISTS.with_borrow_mut(Vec::clear);
-            }
-        }
-
-        let _scope = Scope;
-        LISTS.with_borrow_mut(|stash| *stash = lists);
-        let (model, skipped) = record_skipped(|| instant_xml::from_str::<T>(&copy));
-        let all_taken = LISTS.with_borrow(|lists| lists.iter().all(Option::is_none));
+    let generation = next_generation();
+    if let Some((copy, lists)) = prepare(text, generation) {
+        let ((model, skipped), all_taken) = with_lists(generation, lists, || {
+            record_skipped(|| instant_xml::from_str::<T>(&copy))
+        });
         if model.is_ok() && all_taken {
             return (model, skipped);
         }
@@ -191,7 +225,7 @@ struct Found {
 
 /// Reads the lists the fast path accepts and returns the text with them marked, or `None` if
 /// there are none.
-fn prepare(text: &str) -> Option<(String, Lists)> {
+fn prepare(text: &str, generation: u64) -> Option<(String, Lists)> {
     let bytes = text.as_bytes();
     // A part that already holds the marker name could hand one list's entries to another.
     if memmem::find(bytes, MARKER.as_bytes()).is_some() {
@@ -221,7 +255,7 @@ fn prepare(text: &str) -> Option<(String, Lists)> {
         let index = lists.len();
         // The start tag stays and gets the marker, the entries go, the end tag stays.
         copy.push_str(&text[position..list.start_end]);
-        copy.push_str(&format!(" {MARKER}=\"{index}\">"));
+        copy.push_str(&format!(" {MARKER}=\"{generation}:{index}\">"));
         position = list.close;
         lists.push(Some(list.items));
     }
@@ -962,12 +996,66 @@ mod tests {
         );
     }
 
+    fn lists(values: &[u32]) -> Lists {
+        values
+            .iter()
+            .map(|value| Some(Box::new(vec![*value]) as Box<dyn Any>))
+            .collect()
+    }
+
+    #[test]
+    fn a_nested_read_takes_only_its_own_lists() {
+        let (outer, inner) = (next_generation(), next_generation());
+        let ((), outer_all_taken) = with_lists(outer, lists(&[1, 2]), || {
+            let ((), inner_all_taken) = with_lists(inner, lists(&[3]), || {
+                assert_eq!(take::<u32>(&format!("{outer}:0")), Some(vec![1]));
+                assert_eq!(take::<u32>(&format!("{inner}:0")), Some(vec![3]));
+                // The inner read has no second list, and does not see the outer one.
+                assert_eq!(take::<u32>(&format!("{inner}:1")), None);
+            });
+            assert!(inner_all_taken);
+            // The inner read's lists are gone once it is done; the outer ones are still there.
+            assert_eq!(take::<u32>(&format!("{inner}:0")), None);
+            assert_eq!(take::<u32>(&format!("{outer}:1")), Some(vec![2]));
+        });
+        assert!(outer_all_taken);
+    }
+
+    #[test]
+    fn markers_of_other_reads_take_nothing() {
+        let done = next_generation();
+        with_lists(done, lists(&[1]), || ());
+        let current = next_generation();
+        let ((), all_taken) = with_lists(current, lists(&[2]), || {
+            // A read that is over, a read that never ran, and malformed markers.
+            assert_eq!(take::<u32>(&format!("{done}:0")), None);
+            assert_eq!(take::<u32>(&format!("{}:0", current + 100)), None);
+            for marker in ["0", "", ":", "x:0", &format!("{current}:x")] {
+                assert_eq!(take::<u32>(marker), None, "{marker}");
+            }
+            // The wrong type leaves the list in place.
+            assert_eq!(take::<f64>(&format!("{current}:0")), None);
+        });
+        assert!(!all_taken);
+    }
+
+    #[test]
+    fn the_lists_are_dropped_when_reading_panics() {
+        let generation = next_generation();
+        let result = std::panic::catch_unwind(|| {
+            with_lists(generation, lists(&[1]), || panic!("reading failed"))
+        });
+        assert!(result.is_err());
+        assert_eq!(take::<u32>(&format!("{generation}:0")), None);
+        assert!(READS.with_borrow(Vec::is_empty));
+    }
+
     #[test]
     fn a_marker_in_the_text_leaves_the_part_to_the_generic_reader() {
         let text = format!(
             "<model xmlns=\"{CORE_NS}\"><resources><object id=\"1\"><mesh><vertices {MARKER}=\"0\"><vertex x=\"9\" y=\"9\" z=\"9\"/></vertices><triangles/></mesh></object><object id=\"2\"><mesh><vertices><vertex x=\"1\" y=\"1\" z=\"1\"/></vertices><triangles/></mesh></object></resources><build/></model>"
         );
-        assert!(prepare(&text).is_none());
+        assert!(prepare(&text, 0).is_none());
         assert_eq!(
             read_model(&text).0.unwrap(),
             instant_xml::from_str::<Model>(&text).unwrap()
@@ -1004,17 +1092,17 @@ mod tests {
             <s:polygon startv=\"2\"><s:segment v2=\"1\"/></s:polygon><s:polygon/>\
             <mesh><vertices></vertices><triangles><triangle v1=\"0\" v2=\"1\" v3=\"2\"/></triangles></mesh></model>"
         );
-        let (copy, lists) = prepare(&text).unwrap();
+        let (copy, lists) = prepare(&text, 7).unwrap();
         assert_eq!(
             copy,
             format!(
-                "<model xmlns=\"{CORE_NS}\" xmlns:s=\"{SLICE_NS}\"><mesh><vertices {MARKER}=\"0\"></vertices>\
+                "<model xmlns=\"{CORE_NS}\" xmlns:s=\"{SLICE_NS}\"><mesh><vertices {MARKER}=\"7:0\"></vertices>\
                 <triangles><triangle v1=\"0\" foo=\"1\"/></triangles></mesh>\
-                <s:polygon startv=\"2\" {MARKER}=\"1\"></s:polygon><s:polygon/>\
-                <mesh><vertices {MARKER}=\"2\"></vertices><triangles {MARKER}=\"3\"></triangles></mesh></model>"
+                <s:polygon startv=\"2\" {MARKER}=\"7:1\"></s:polygon><s:polygon/>\
+                <mesh><vertices {MARKER}=\"7:2\"></vertices><triangles {MARKER}=\"7:3\"></triangles></mesh></model>"
             )
         );
         assert_eq!(lists.len(), 4);
-        assert_eq!(prepare("<model/>").map(|(copy, _)| copy), None);
+        assert_eq!(prepare("<model/>", 7).map(|(copy, _)| copy), None);
     }
 }
