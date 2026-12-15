@@ -14,6 +14,9 @@ threemf2 = { path = "../threemf2", features = [
 ] }
 lib3mf-core = { version = "0.4.0", features = ["parallel"] }
 lib3mf = { version = "0.1.6", default-features = false }
+quick-xml = "0.42"
+xmlparser = "0.13.3"
+zip = { version = "9.9.0", default-features = false }
 
 [dev-dependencies]
 criterion = { version = "0.8.2", features = ["html_reports"] }
@@ -28,6 +31,7 @@ enable-alloc-check = []
 benchmark-all = []
 any = ["threemf2/any"]
 experimental-fast-read = ["threemf2/experimental-fast-read"]
+spike-quick-xml = ["threemf2/spike-quick-xml"]
 
 [[bench]]
 name = "reader"

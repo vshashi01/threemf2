@@ -61,3 +61,10 @@ pub use foreign::skipped;
 pub(crate) mod xml;
 
 mod constants;
+
+/// Spike: reads a core model with quick-xml (see `xml/quick.rs`).
+#[cfg(feature = "spike-quick-xml")]
+pub use xml::quick::{
+    QuickError as SpikeQuickError, read_model as spike_quick_read_model,
+    read_model_fast as spike_quick_read_model_fast,
+};

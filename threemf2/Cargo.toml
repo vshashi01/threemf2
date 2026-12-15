@@ -24,6 +24,8 @@ default = [
 write = ["dep:instant-xml"]
 read = ["dep:instant-xml"]
 experimental-fast-read = ["read", "dep:memchr"]
+# Spike only: a quick-xml reader for core models (`model::domain::spike_quick_read_model`).
+spike-quick-xml = ["read", "dep:quick-xml", "dep:memchr"]
 package-write = ["dep:zip", "write"]
 package-read = ["dep:zip", "read"]
 package-lazy-read = ["dep:once_cell", "package-read"]
@@ -41,6 +43,7 @@ zip = { version = "9.9.0", default-features = false, features = [
 once_cell = { version = "1.21.4", optional = true }
 lexical-core = { version = "1.0.6" }
 memchr = { version = "2.8.4", optional = true }
+quick-xml = { version = "0.42", optional = true }
 uuid = { version = "1.24.1", optional = true }
 compact_str = { version = "0.10.0", features = ["serde"] }
 

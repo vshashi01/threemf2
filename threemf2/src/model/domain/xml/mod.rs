@@ -45,6 +45,8 @@ pub(crate) mod fast_lists {
 pub(crate) mod helpers;
 pub(crate) mod item;
 pub(crate) mod list;
+#[cfg(feature = "spike-quick-xml")]
+pub(crate) mod quick;
 pub(crate) mod rt;
 pub(crate) mod struct_macro;
 

@@ -138,7 +138,7 @@ impl From<String> for Unit {
 /// A collection of [`ThreemfNamespace`] specified in the 3mf model file
 /// Only Extension namespaces are allowed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ThreemfExtensions(Vec<ThreemfNamespace>);
+pub struct ThreemfExtensions(pub(crate) Vec<ThreemfNamespace>);
 
 impl ThreemfExtensions {
     /// Creates a new [ThreemfExtensions] collection without duplicate
