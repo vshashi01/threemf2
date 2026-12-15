@@ -6,7 +6,7 @@ use crate::model::domain::xml::xml_item;
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
 use crate::model::domain::xml::xml_struct;
 use crate::{
-    model::{OptionalResourceId, OptionalResourceIndex, ResourceIndex, StrResource},
+    model::{Double, OptionalResourceId, OptionalResourceIndex, ResourceIndex, StrResource},
     threemf_namespaces::{BEAM_LATTICE_BALLS_NS, BEAM_LATTICE_NS},
 };
 
@@ -24,16 +24,16 @@ pub struct BeamLattice {
     /// A producer MUST specify the minimal length of all beams in the lattice.
     /// The producer SHOULD NOT produce zero length beams (i.e. shorter than minlength).
     /// The consumer MUST ignore all beams with length shorter than minlength.
-    pub minlength: f64,
+    pub minlength: Double,
 
     /// Default uniform radius value for the beams.
-    pub radius: f64,
+    pub radius: Double,
 
     /// Specifies whether balls are created at beam vertices
     pub ballmode: Option<BallMode>,
 
     /// Default uniform radius value for the balls. Required if ballmode is different to "none".
-    pub ballradius: Option<f64>,
+    pub ballradius: Option<Double>,
 
     /// Specifies the clipping mode of the beam lattice
     pub clippingmode: Option<ClippingMode>,
@@ -78,10 +78,10 @@ xml_struct! {
         prefixes: [(BEAM_LATTICE_BALLS_PREFIX, BEAM_LATTICE_BALLS_NS)],
         force_prefix: false,
         attributes: {
-            minlength: f64,
-            radius: f64,
+            minlength: Double,
+            radius: Double,
             ballmode: Option<BallMode> => (BEAM_LATTICE_BALLS_NS),
-            ballradius: Option<f64> => (BEAM_LATTICE_BALLS_NS),
+            ballradius: Option<Double> => (BEAM_LATTICE_BALLS_NS),
             clippingmode: Option<ClippingMode> => (BEAM_LATTICE_NS),
             clippingmesh: OptionalResourceId,
             representationmesh: OptionalResourceId,
@@ -244,11 +244,11 @@ pub struct Beam {
 
     /// Defines the radius of the first vertex of beam. If not given, defaults to beamlattice radius.
     #[cfg_attr(feature = "write", xml(attribute))]
-    pub r1: Option<f64>,
+    pub r1: Option<Double>,
 
     /// Defines the radius of the second vertex of the beam. If not given, defaults to r1.
     #[cfg_attr(feature = "write", xml(attribute))]
-    pub r2: Option<f64>,
+    pub r2: Option<Double>,
 
     /// Overrides the beamlattice-level pindex for the first vertex of the beam
     #[cfg_attr(feature = "write", xml(attribute))]
@@ -280,8 +280,8 @@ xml_item! {
         attributes: {
             v1: ResourceIndex,
             v2: ResourceIndex,
-            r1: Option<f64>,
-            r2: Option<f64>,
+            r1: Option<Double>,
+            r2: Option<Double>,
             p1: OptionalResourceIndex,
             p2: OptionalResourceIndex,
             pid: OptionalResourceId,
@@ -336,7 +336,7 @@ pub struct Ball {
 
     /// The radius of this ball. If not given, uses default ballradius of the enclosing beamlattice.
     #[cfg_attr(feature = "write", xml(attribute))]
-    pub r: Option<f64>,
+    pub r: Option<Double>,
 
     /// Overrides the beamlattice-level pindex for this ball
     #[cfg_attr(feature = "write", xml(attribute))]
@@ -354,7 +354,7 @@ xml_item! {
         ns: BEAM_LATTICE_BALLS_NS,
         attributes: {
             vindex: ResourceIndex,
-            r: Option<f64>,
+            r: Option<Double>,
             p: OptionalResourceIndex,
             pid: OptionalResourceId,
         },
@@ -502,8 +502,8 @@ mod write_tests {
         let beam = Beam {
             v1: 0,
             v2: 1,
-            r1: Some(1.5),
-            r2: Some(1.6),
+            r1: Some(Double::new(1.5)),
+            r2: Some(Double::new(1.6)),
             p1: OptionalResourceIndex::none(),
             p2: OptionalResourceIndex::none(),
             pid: OptionalResourceId::none(),
@@ -523,7 +523,7 @@ mod write_tests {
         );
         let ball = Ball {
             vindex: 0,
-            r: Some(0.5),
+            r: Some(Double::new(0.5)),
             p: OptionalResourceIndex::none(),
             pid: OptionalResourceId::none(),
         };
@@ -539,8 +539,8 @@ mod write_tests {
             BEAM_LATTICE_NS, BEAM_LATTICE_BALLS_PREFIX, BEAM_LATTICE_BALLS_NS
         );
         let beamlattice = BeamLattice {
-            minlength: 0.0001,
-            radius: 1.0,
+            minlength: Double::new(0.0001),
+            radius: Double::new(1.0),
             ballmode: None,
             ballradius: None,
             clippingmode: None,
@@ -553,8 +553,8 @@ mod write_tests {
                 beam: vec![Beam {
                     v1: 0,
                     v2: 1,
-                    r1: Some(1.5),
-                    r2: Some(1.6),
+                    r1: Some(Double::new(1.5)),
+                    r2: Some(Double::new(1.6)),
                     p1: OptionalResourceIndex::none(),
                     p2: OptionalResourceIndex::none(),
                     pid: OptionalResourceId::none(),
@@ -587,10 +587,10 @@ mod write_tests {
             BEAM_LATTICE_BALLS_PREFIX,
         );
         let beamlattice = BeamLattice {
-            minlength: 0.0001,
-            radius: 1.0,
+            minlength: Double::new(0.0001),
+            radius: Double::new(1.0),
             ballmode: Some(BallMode::Mixed),
-            ballradius: Some(0.25),
+            ballradius: Some(Double::new(0.25)),
             clippingmode: None,
             clippingmesh: OptionalResourceId::none(),
             representationmesh: OptionalResourceId::none(),
@@ -601,8 +601,8 @@ mod write_tests {
                 beam: vec![Beam {
                     v1: 0,
                     v2: 1,
-                    r1: Some(1.5),
-                    r2: Some(1.6),
+                    r1: Some(Double::new(1.5)),
+                    r2: Some(Double::new(1.6)),
                     p1: OptionalResourceIndex::none(),
                     p2: OptionalResourceIndex::none(),
                     pid: OptionalResourceId::none(),
@@ -615,7 +615,7 @@ mod write_tests {
             balls: Some(Balls {
                 ball: vec![Ball {
                     vindex: 0,
-                    r: Some(0.5),
+                    r: Some(Double::new(0.5)),
                     p: OptionalResourceIndex::none(),
                     pid: OptionalResourceId::none(),
                 }],
@@ -696,8 +696,8 @@ mod memory_optimized_read_tests {
             Beam {
                 v1: 0,
                 v2: 1,
-                r1: Some(1.5),
-                r2: Some(1.6),
+                r1: Some(Double::new(1.5)),
+                r2: Some(Double::new(1.6)),
                 p1: OptionalResourceIndex::none(),
                 p2: OptionalResourceIndex::none(),
                 pid: OptionalResourceId::none(),
@@ -719,11 +719,56 @@ mod memory_optimized_read_tests {
             ball,
             Ball {
                 vindex: 0,
-                r: Some(0.5),
+                r: Some(Double::new(0.5)),
                 p: OptionalResourceIndex::none(),
                 pid: OptionalResourceId::none(),
             }
         );
+    }
+
+    #[test]
+    pub fn fromxml_beam_and_ball_numbers_test() {
+        // Numbers are read as everywhere else (`Double`): whitespace around them is accepted.
+        let beam = from_str::<Beam>(&format!(
+            r#"<beam xmlns="{BEAM_LATTICE_NS}" v1="0" v2="1" r1=" 1.5 " r2="2e-1" />"#
+        ))
+        .unwrap();
+        assert_eq!(beam.r1, Some(Double::new(1.5)));
+        assert_eq!(beam.r2, Some(Double::new(0.2)));
+
+        let ball = from_str::<Ball>(&format!(
+            r#"<ball xmlns="{BEAM_LATTICE_BALLS_NS}" vindex="0" r="&#x9;0.5" />"#
+        ))
+        .unwrap();
+        assert_eq!(ball.r, Some(Double::new(0.5)));
+    }
+
+    #[test]
+    pub fn fromxml_beam_and_ball_invalid_numbers_test() {
+        let error = from_str::<Beam>(&format!(
+            r#"<beam xmlns="{BEAM_LATTICE_NS}" v1="0" v2="1" r1="abc" />"#
+        ))
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            r#"unexpected value: 'invalid number for r1: "abc"'"#
+        );
+
+        let error = from_str::<Ball>(&format!(
+            r#"<ball xmlns="{BEAM_LATTICE_BALLS_NS}" vindex="0" r="1,5" />"#
+        ))
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            r#"unexpected value: 'invalid number for r: "1,5"'"#
+        );
+
+        for attributes in [r#"minlength="x" radius="1""#, r#"minlength="1" radius="""#] {
+            let xml = format!(
+                r#"<beamlattice xmlns="{BEAM_LATTICE_NS}" {attributes}><beams/></beamlattice>"#
+            );
+            assert!(from_str::<BeamLattice>(&xml).is_err(), "{attributes}");
+        }
     }
 
     #[test]
@@ -737,8 +782,8 @@ mod memory_optimized_read_tests {
         assert_eq!(
             beamlattice,
             BeamLattice {
-                minlength: 0.0001,
-                radius: 1.0,
+                minlength: Double::new(0.0001),
+                radius: Double::new(1.0),
                 ballmode: None,
                 ballradius: None,
                 clippingmode: None,
@@ -751,8 +796,8 @@ mod memory_optimized_read_tests {
                     beam: vec![Beam {
                         v1: 0,
                         v2: 1,
-                        r1: Some(1.5),
-                        r2: Some(1.6),
+                        r1: Some(Double::new(1.5)),
+                        r2: Some(Double::new(1.6)),
                         p1: OptionalResourceIndex::none(),
                         p2: OptionalResourceIndex::none(),
                         pid: OptionalResourceId::none(),
@@ -782,10 +827,10 @@ mod memory_optimized_read_tests {
         assert_eq!(
             beamlattice,
             BeamLattice {
-                minlength: 0.0001,
-                radius: 1.0,
+                minlength: Double::new(0.0001),
+                radius: Double::new(1.0),
                 ballmode: Some(BallMode::Mixed),
-                ballradius: Some(0.25),
+                ballradius: Some(Double::new(0.25)),
                 clippingmode: None,
                 clippingmesh: OptionalResourceId::none(),
                 representationmesh: OptionalResourceId::none(),
@@ -796,8 +841,8 @@ mod memory_optimized_read_tests {
                     beam: vec![Beam {
                         v1: 0,
                         v2: 1,
-                        r1: Some(1.5),
-                        r2: Some(1.6),
+                        r1: Some(Double::new(1.5)),
+                        r2: Some(Double::new(1.6)),
                         p1: OptionalResourceIndex::none(),
                         p2: OptionalResourceIndex::none(),
                         pid: OptionalResourceId::none(),
@@ -810,7 +855,7 @@ mod memory_optimized_read_tests {
                 balls: Some(Balls {
                     ball: vec![Ball {
                         vindex: 0,
-                        r: Some(0.5),
+                        r: Some(Double::new(0.5)),
                         p: OptionalResourceIndex::none(),
                         pid: OptionalResourceId::none(),
                     }],
@@ -881,8 +926,8 @@ mod memory_optimized_read_tests {
                 },
                 trianglesets: None,
                 beamlattice: Some(BeamLattice {
-                    minlength: 0.0001,
-                    radius: 0.25,
+                    minlength: Double::new(0.0001),
+                    radius: Double::new(0.25),
                     ballmode: None,
                     ballradius: None,
                     clippingmode: None,
@@ -994,10 +1039,10 @@ mod memory_optimized_read_tests {
                             },
                             trianglesets: None,
                             beamlattice: Some(BeamLattice {
-                                minlength: 0.0001,
-                                radius: 0.25,
+                                minlength: Double::new(0.0001),
+                                radius: Double::new(0.25),
                                 ballmode: Some(BallMode::Mixed),
-                                ballradius: Some(0.25),
+                                ballradius: Some(Double::new(0.25)),
                                 clippingmode: None,
                                 clippingmesh: OptionalResourceId::none(),
                                 representationmesh: OptionalResourceId::none(),
@@ -1046,7 +1091,7 @@ mod memory_optimized_read_tests {
                                 balls: Some(Balls {
                                     ball: vec![Ball {
                                         vindex: 0,
-                                        r: Some(0.5),
+                                        r: Some(Double::new(0.5)),
                                         p: OptionalResourceIndex::none(),
                                         pid: OptionalResourceId::none()
                                     }],

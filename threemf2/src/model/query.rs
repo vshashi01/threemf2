@@ -439,8 +439,8 @@ impl<'a> LatticeView<'a> {
                 .balls
                 .as_ref()
                 .map_or_else(|| 0, |b| b.ball.len()) as u32,
-            minlength: self.lattice.minlength,
-            radius: self.lattice.radius,
+            minlength: self.lattice.minlength.into(),
+            radius: self.lattice.radius.into(),
             clipping_mesh_id: self.lattice.clippingmesh.into(),
             clippingmode: self
                 .lattice
@@ -450,7 +450,7 @@ impl<'a> LatticeView<'a> {
             representation_mesh_id: self.lattice.representationmesh.into(),
             pid: self.lattice.pid.into(),
             pindex: self.lattice.pindex.into(),
-            ball_radius: self.lattice.ballradius,
+            ball_radius: self.lattice.ballradius.map(f64::from),
             ball_mode: self
                 .lattice
                 .ballmode
@@ -475,8 +475,8 @@ impl<'a> LatticeView<'a> {
         self.lattice.beams.beam.iter().map(move |beam| BeamView {
             v1: beam.v1,
             v2: beam.v2,
-            r1: beam.r1.unwrap_or(default_radius),
-            r2: beam.r2.unwrap_or(default_radius),
+            r1: beam.r1.unwrap_or(default_radius).into(),
+            r2: beam.r2.unwrap_or(default_radius).into(),
             cap1: beam.cap1.clone().unwrap_or(default_cap_mode.clone()),
             cap2: beam.cap2.clone().unwrap_or(default_cap_mode.clone()),
         })
@@ -492,11 +492,11 @@ impl<'a> LatticeView<'a> {
 
     /// Returns an iterator over the balls in the lattice, if any.
     pub fn balls(&self) -> Option<impl Iterator<Item = BallView>> {
-        let default_ball_radius = self.lattice.ballradius.unwrap_or(0.0);
+        let default_ball_radius = self.lattice.ballradius.map_or(0.0, f64::from);
         self.lattice.balls.as_ref().map(|b| {
             b.ball.iter().map(move |ball| BallView {
                 vindex: ball.vindex,
-                radius: ball.r.unwrap_or(default_ball_radius),
+                radius: ball.r.map_or(default_ball_radius, f64::from),
                 pindex: ball.p.into(),
                 pid: ball.pid.into(),
             })

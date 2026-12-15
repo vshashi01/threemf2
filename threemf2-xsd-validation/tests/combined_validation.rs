@@ -112,15 +112,15 @@ fn validate_beamlattice_with_trianglesets() {
     };
 
     let beamlattice = BeamLattice {
-        minlength: 0.0001,
-        radius: 1.0,
+        minlength: 0.0001.into(),
+        radius: 1.0.into(),
         cap: Some(CapMode::Sphere),
         beams: Beams {
             beam: vec![Beam {
                 v1: 0,
                 v2: 1,
-                r1: Some(0.5),
-                r2: Some(0.8),
+                r1: Some(0.5.into()),
+                r2: Some(0.8.into()),
                 cap1: None,
                 cap2: None,
                 p1: OptionalResourceIndex::none(),
@@ -131,11 +131,11 @@ fn validate_beamlattice_with_trianglesets() {
             beam_any_extensions: Default::default(),
         },
         ballmode: Some(BallMode::Mixed),
-        ballradius: Some(0.3),
+        ballradius: Some(0.3.into()),
         balls: Some(Balls {
             ball: vec![Ball {
                 vindex: 0,
-                r: Some(0.5),
+                r: Some(0.5.into()),
                 p: OptionalResourceIndex::none(),
                 pid: OptionalResourceId::none(),
             }],
