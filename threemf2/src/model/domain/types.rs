@@ -577,18 +577,10 @@ impl<'xml> FromXml<'xml> for OptionalResourceId {
         }
 
         let value = match deserializer.take_str()? {
-            Some(value) => {
-                let value: u32 = lexical_core::parse(value.trim().as_bytes())
-                    .map_err(|_| Error::MissingValue("Failed to parse OptionalResourceId"))?;
-
-                if value == 0 {
-                    return Err(Error::MissingValue("ResourceId cannot be 0"));
-                }
-                if value > 2_147_483_647 {
-                    return Err(Error::MissingValue("ResourceId exceeds spec limit"));
-                }
-                Self(Some(NonZeroU32::new(value).unwrap()))
-            }
+            // The same rule as the list entries: `0` and an id above the 3MF limit are invalid.
+            Some(value) => Self::from_xml_bytes(value.as_bytes()).ok_or_else(|| {
+                Error::UnexpectedValue(format!("invalid value for {field}: {value:?}"))
+            })?,
             None => Self::none(),
         };
 
@@ -714,12 +706,11 @@ impl<'xml> FromXml<'xml> for OptionalResourceIndex {
         }
 
         let value = match deserializer.take_str()? {
-            Some(value) => {
-                let value: u32 = lexical_core::parse(value.trim().as_bytes())
-                    .map_err(|_| Error::MissingValue("Failed to parse OptionalResourceIndex"))?;
-
-                Self::new(value)
-            }
+            // The same rule as the list entries: an index above the 3MF limit is invalid (it
+            // would make `new` panic).
+            Some(value) => Self::from_xml_bytes(value.as_bytes()).ok_or_else(|| {
+                Error::UnexpectedValue(format!("invalid value for {field}: {value:?}"))
+            })?,
             None => Self::none(),
         };
 
@@ -1647,5 +1638,108 @@ mod types_tests {
     fn uuid_resource_as_str() {
         let uuid = UuidResource::from("some-uuid");
         assert_eq!(uuid.as_str(), Some("some-uuid"));
+    }
+}
+
+#[cfg(feature = "read")]
+#[cfg(test)]
+mod optional_resource_index_read_tests {
+    use instant_xml::{FromXml, from_str};
+    use pretty_assertions::assert_eq;
+
+    use super::OptionalResourceIndex;
+
+    #[derive(FromXml, Debug, PartialEq)]
+    struct Holder {
+        #[xml(attribute)]
+        index: OptionalResourceIndex,
+    }
+
+    fn read(value: &str) -> Result<OptionalResourceIndex, String> {
+        from_str::<Holder>(&format!(r#"<Holder index="{value}"/>"#))
+            .map(|holder| holder.index)
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn reads_indices_up_to_the_limit() {
+        assert_eq!(read("0"), Ok(OptionalResourceIndex::new(0)));
+        assert_eq!(read(" 5\t"), Ok(OptionalResourceIndex::new(5)));
+        assert_eq!(
+            read("2147483647"),
+            Ok(OptionalResourceIndex::new(2_147_483_647))
+        );
+        assert_eq!(
+            from_str::<Holder>("<Holder/>").unwrap().index,
+            OptionalResourceIndex::none()
+        );
+    }
+
+    #[test]
+    fn rejects_indices_above_the_limit_instead_of_panicking() {
+        for value in ["2147483648", "3000000000", "4294967295", "4294967296"] {
+            assert_eq!(
+                read(value),
+                Err(format!(
+                    "unexpected value: 'invalid value for Holder::index: \"{value}\"'"
+                )),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_numbers() {
+        for value in ["", "-1", "x", "1.5", "\u{a0}5"] {
+            assert!(read(value).is_err(), "{value:?}");
+        }
+    }
+}
+
+#[cfg(feature = "read")]
+#[cfg(test)]
+mod optional_resource_id_read_tests {
+    use instant_xml::{FromXml, from_str};
+    use pretty_assertions::assert_eq;
+
+    use super::OptionalResourceId;
+
+    #[derive(FromXml, Debug, PartialEq)]
+    struct Holder {
+        #[xml(attribute)]
+        id: OptionalResourceId,
+    }
+
+    fn read(value: &str) -> Result<OptionalResourceId, String> {
+        from_str::<Holder>(&format!(r#"<Holder id="{value}"/>"#))
+            .map(|holder| holder.id)
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn reads_ids_up_to_the_limit() {
+        assert_eq!(read("1"), Ok(OptionalResourceId::new(1)));
+        assert_eq!(read("\n7 "), Ok(OptionalResourceId::new(7)));
+        assert_eq!(
+            read("2147483647"),
+            Ok(OptionalResourceId::new(2_147_483_647))
+        );
+        assert_eq!(
+            from_str::<Holder>("<Holder/>").unwrap().id,
+            OptionalResourceId::none()
+        );
+    }
+
+    #[test]
+    fn rejects_zero_ids_above_the_limit_and_invalid_numbers() {
+        for value in ["0", "2147483648", "4294967296", "", "-1", "x", "\u{a0}5"] {
+            assert_eq!(
+                read(value),
+                Err(format!(
+                    "unexpected value: 'invalid value for Holder::id: {value:?}'"
+                )),
+                "{value:?}"
+            );
+        }
     }
 }

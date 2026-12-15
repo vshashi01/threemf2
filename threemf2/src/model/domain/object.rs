@@ -552,6 +552,25 @@ mod memory_optimized_read_tests {
     }
 
     #[test]
+    pub fn fromxml_object_pindex_above_the_limit_test() {
+        // An index above the 3MF limit fails to read; it used to panic.
+        let xml_string =
+            format!(r#"<object xmlns="{CORE_NS}" id="1" pid="2" pindex="3000000000"></object>"#);
+        let error = from_str::<Object>(&xml_string).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            r#"unexpected value: 'invalid value for pindex: "3000000000"'"#
+        );
+
+        let xml_string =
+            format!(r#"<object xmlns="{CORE_NS}" id="1" pid="2" pindex="2147483647"></object>"#);
+        assert_eq!(
+            from_str::<Object>(&xml_string).unwrap().pindex,
+            OptionalResourceIndex::new(2_147_483_647)
+        );
+    }
+
+    #[test]
     pub fn fromxml_production_object_test() {
         const CUSTOM_PROD_PREFIX: &str = "custom";
         let xml_string = format!(
