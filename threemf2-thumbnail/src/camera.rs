@@ -62,8 +62,8 @@ impl OrthographicCamera {
 
     pub fn view_projection_matrix(&self) -> Mat4 {
         let pos = self.position();
-        let view = Mat4::look_at_rh(pos, self.target, self.up);
-        let proj = Mat4::orthographic_rh(
+        let view = glam::camera::rh::view::look_at_mat4(pos, self.target, self.up);
+        let proj = glam::camera::rh::proj::directx::orthographic(
             -self.view_width * 0.5,
             self.view_width * 0.5,
             -self.view_height * 0.5,
@@ -105,7 +105,8 @@ impl OrthographicCamera {
 
         let light_dir = (self.target - light_pos).normalize(); // Direction from light to center
 
-        let light_view = glam::Mat4::look_at_rh(light_pos, self.target, glam::Vec3::NEG_Z);
+        let light_view =
+            glam::camera::rh::view::look_at_mat4(light_pos, self.target, glam::Vec3::NEG_Z);
 
         // Use orthographic projection for the shadow map
         // 2. Transform the scene bounding box corners to light space
@@ -118,7 +119,7 @@ impl OrthographicCamera {
         }
 
         // 3. Create orthographic projection covering the bounds
-        let light_proj = glam::Mat4::orthographic_rh(
+        let light_proj = glam::camera::rh::proj::directx::orthographic(
             min.x,
             max.x,
             min.y,

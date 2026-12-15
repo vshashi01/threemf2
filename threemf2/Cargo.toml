@@ -32,14 +32,14 @@ any-unbounded-read = ["any", "read"]
 package-any = []
 
 [dependencies]
-instant-xml = { version = "0.7.6", optional = true }
-thiserror = { version = "2.0.20" }
+instant-xml = { version = "0.7.9", optional = true }
+thiserror = { version = "2.0.21" }
 zip = { version = "9.9.0", default-features = false, features = [
     "deflate",
 ], optional = true }
 once_cell = { version = "1.21.4", optional = true }
 lexical-core = { version = "1.0.6" }
-uuid = { version = "1.24.1", optional = true }
+uuid = { version = "1.29.3", optional = true }
 compact_str = { version = "0.10.0", features = ["serde"] }
 
 

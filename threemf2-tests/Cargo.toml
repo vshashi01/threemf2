@@ -15,9 +15,9 @@ threemf2 = { path = "../threemf2", features = [
 
 [dev-dependencies]
 pretty_assertions = { version = "1.4.1" }
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = { version = "1.0.140" }
-instant-xml = { version = "0.7.6" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157" }
+instant-xml = { version = "0.7.9" }
 
 [features]
 default = []
