@@ -212,7 +212,13 @@ fn prepare(text: &str) -> Option<(String, Lists)> {
     let mut copy = String::with_capacity(text.len() / 8 + found.len() * 32);
     let mut lists = Vec::with_capacity(found.len());
     let mut position = 0;
-    for (index, list) in found.into_iter().enumerate() {
+    for list in found {
+        // A list found again for another namespace bound to the same prefix (or otherwise inside
+        // one already taken) is left out; the generic reader decides what it is.
+        if list.start_end < position {
+            continue;
+        }
+        let index = lists.len();
         // The start tag stays and gets the marker, the entries go, the end tag stays.
         copy.push_str(&text[position..list.start_end]);
         copy.push_str(&format!(" {MARKER}=\"{index}\">"));
@@ -942,6 +948,18 @@ mod tests {
                 "{content}"
             );
         }
+    }
+
+    #[test]
+    fn overlapping_lists_do_not_panic() {
+        // The default prefix is bound to two list namespaces, so two specs find the same list.
+        let text = format!(
+            "<model xmlns=\"{CORE_NS}\" xmlns=\"{DISPLACEMENT_NS}\"><resources><object id=\"1\"><mesh><vertices><vertex x=\"1\" y=\"2\" z=\"3\"/></vertices><triangles/></mesh></object></resources><build/></model>"
+        );
+        assert_eq!(
+            read_model(&text).0.is_ok(),
+            instant_xml::from_str::<Model>(&text).is_ok()
+        );
     }
 
     #[test]
