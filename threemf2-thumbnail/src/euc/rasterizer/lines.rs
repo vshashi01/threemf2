@@ -81,10 +81,20 @@ impl Rasterizer for Lines {
                     verts_screen[1][1] - verts_screen[0][1]
                 };
 
-            clipline::clipline(
-                ((x1, y1), (x2, y2)),
-                ((wx1, wy1), (wx2 - 1, wy2 - 1)),
-                |x, y| {
+            // The clipping region is closed. clipline draws half-open lines, so the end point is
+            // added back to draw the same pixels as before.
+            let Some(viewport) =
+                clipline::Viewport::<isize>::from_min_max(wx1, wy1, wx2 - 1, wy2 - 1)
+            else {
+                return;
+            };
+            let end = viewport.point(x2, y2).then_some((x2, y2));
+            viewport
+                .line_b(x1, y1, x2, y2)
+                .into_iter()
+                .flatten()
+                .chain(end)
+                .for_each(|(x, y)| {
                     let (x, y) = (x as usize, y as usize);
 
                     let frac = if use_x {
@@ -114,8 +124,7 @@ impl Rasterizer for Lines {
 
                         blitter.emit_fragment(x, y, get_v_data, z);
                     }
-                },
-            );
+                });
         });
     }
 }
