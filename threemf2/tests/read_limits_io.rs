@@ -156,6 +156,114 @@ mod tests {
             );
         }
 
+        /// A package with a sub-model, a thumbnail and an attachment of `size` unpacked bytes each.
+        fn parts_package(size: usize) -> Vec<u8> {
+            const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Default Extension="bin" ContentType="application/octet-stream"/>
+</Types>"#;
+            const ROOT_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+  <Relationship Target="/Metadata/thumbnail.png" Id="rel1" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/>
+  <Relationship Target="/Attachments/data.bin" Id="rel2" Type="http://example.com/attachment"/>
+</Relationships>"#;
+            const MODEL_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Target="/3D/sub.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+</Relationships>"#;
+
+            // The sub-model is padded to `size` bytes with a comment.
+            let sub_model = MODEL.replace(
+                "<resources>",
+                &format!("<!--{}--><resources>", " ".repeat(size - MODEL.len() - 7)),
+            );
+            assert_eq!(sub_model.len(), size);
+            let filler = vec![0u8; size];
+
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            let files: [(&str, &[u8]); 7] = [
+                ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+                ("_rels/.rels", ROOT_RELS.as_bytes()),
+                ("3D/_rels/3dmodel.model.rels", MODEL_RELS.as_bytes()),
+                ("3D/3dmodel.model", MODEL.as_bytes()),
+                ("3D/sub.model", sub_model.as_bytes()),
+                ("Metadata/thumbnail.png", &filler),
+                ("Attachments/data.bin", &filler),
+            ];
+            for (name, content) in files {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(content).unwrap();
+            }
+            zip.finish().unwrap().into_inner()
+        }
+
+        /// Reads the sub-model, the thumbnail and the attachment `times` times each.
+        fn read_parts(
+            package: &ThreemfPackageLazyReader<Cursor<Vec<u8>>>,
+            times: usize,
+        ) -> Result<(), Error> {
+            let sub_model = PathResource::try_from("/3D/sub.model").unwrap();
+            let thumbnail = PathResource::try_from("/Metadata/thumbnail.png").unwrap();
+            let attachment = PathResource::try_from("/Attachments/data.bin").unwrap();
+            for _ in 0..times {
+                package.with_model(&sub_model, |model| {
+                    assert_eq!(model.resources.object.len(), 1)
+                })?;
+                package.with_thumbnail(&thumbnail, |image| {
+                    assert_eq!(image.data.len() as u64, 2 * MIB)
+                })?;
+                package.with_unknown_part(&attachment, |bytes| {
+                    assert_eq!(bytes.len() as u64, 2 * MIB)
+                })?;
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn no_cache_reads_count_only_against_the_part_limit() {
+            // The package limit fits one 2 MiB part, but not two: with `NoCache` nothing is kept, so
+            // every part can be read again and again.
+            let limits = ReadLimits::new(3 * MIB, 4 * MIB);
+            let package = ThreemfPackageLazyReader::from_reader_with_limits(
+                Cursor::new(parts_package(2 * MIB as usize)),
+                CachePolicy::NoCache,
+                limits,
+            )
+            .unwrap();
+            package.root_model().unwrap();
+            read_parts(&package, 3).unwrap();
+
+            // The dropped foreign content of the sub-model is still reported.
+            let sub_model = PathResource::try_from("/3D/sub.model").unwrap();
+            package.skipped_content(&sub_model).unwrap();
+        }
+
+        #[test]
+        fn cache_all_keeps_the_parts_it_reads() {
+            let package = ThreemfPackageLazyReader::from_reader_with_limits(
+                Cursor::new(parts_package(2 * MIB as usize)),
+                CachePolicy::CacheAll,
+                ReadLimits::new(3 * MIB, 4 * MIB),
+            )
+            .unwrap();
+            assert!(limit_message(read_parts(&package, 1)).contains("passes the package limit of"));
+
+            // With room for all three, they are read once and then come from the cache.
+            let package = ThreemfPackageLazyReader::from_reader_with_limits(
+                Cursor::new(parts_package(2 * MIB as usize)),
+                CachePolicy::CacheAll,
+                ReadLimits::new(3 * MIB, 7 * MIB),
+            )
+            .unwrap();
+            read_parts(&package, 3).unwrap();
+        }
+
         #[test]
         fn each_read_stops_past_the_part_limit() {
             let package = ThreemfPackageLazyReader::from_reader_with_limits(
