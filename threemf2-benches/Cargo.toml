@@ -48,3 +48,7 @@ harness = false
 [[bench]]
 name = "toolpath_layer"
 harness = false
+
+[[bench]]
+name = "beam_lattice"
+harness = false

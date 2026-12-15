@@ -1,8 +1,6 @@
 use crate::model::domain::any_extensions::{
     AnyElementExtensions, AnyExtensions, ItemAnyExtensions,
 };
-#[cfg(any(feature = "read", feature = "write"))]
-use crate::model::domain::xml::xml_item;
 #[cfg(any(feature = "read", feature = "write", feature = "any"))]
 use crate::model::domain::xml::xml_struct;
 use crate::{
@@ -183,6 +181,20 @@ pub enum CapMode {
     Butt,
 }
 
+/// The names of the schema (`ST_CapMode`), exactly as written: an enumeration of `xs:string` keeps
+/// its whitespace, so a name with whitespace around it is invalid, as with the derived reader.
+#[cfg(feature = "read")]
+impl crate::model::domain::types::XmlValue for CapMode {
+    fn from_xml_bytes(bytes: &[u8]) -> Option<Self> {
+        match bytes {
+            b"sphere" => Some(Self::Sphere),
+            b"hemisphere" => Some(Self::Hemisphere),
+            b"butt" => Some(Self::Butt),
+            _ => None,
+        }
+    }
+}
+
 impl From<String> for CapMode {
     fn from(value: String) -> Self {
         match value.to_ascii_lowercase().as_str() {
@@ -272,21 +284,21 @@ pub struct Beam {
 }
 
 #[cfg(any(feature = "read", feature = "write"))]
-xml_item! {
+crate::model::domain::xml::fast_item! {
     Beam {
         tag: "beam",
         ns: BEAM_LATTICE_NS,
         force_prefix: false,
         attributes: {
-            v1: ResourceIndex,
-            v2: ResourceIndex,
-            r1: Option<Double>,
-            r2: Option<Double>,
-            p1: OptionalResourceIndex,
-            p2: OptionalResourceIndex,
-            pid: OptionalResourceId,
-            cap1: Option<CapMode>,
-            cap2: Option<CapMode>,
+            v1: ResourceIndex = required,
+            v2: ResourceIndex = required,
+            r1: Option<Double> = optional,
+            r2: Option<Double> = optional,
+            p1: OptionalResourceIndex = optional,
+            p2: OptionalResourceIndex = optional,
+            pid: OptionalResourceId = optional,
+            cap1: Option<CapMode> = optional,
+            cap2: Option<CapMode> = optional,
         },
     }
 }
@@ -348,15 +360,15 @@ pub struct Ball {
 }
 
 #[cfg(any(feature = "read", feature = "write"))]
-xml_item! {
+crate::model::domain::xml::fast_item! {
     Ball {
         tag: "ball",
         ns: BEAM_LATTICE_BALLS_NS,
         attributes: {
-            vindex: ResourceIndex,
-            r: Option<Double>,
-            p: OptionalResourceIndex,
-            pid: OptionalResourceId,
+            vindex: ResourceIndex = required,
+            r: Option<Double> = optional,
+            p: OptionalResourceIndex = optional,
+            pid: OptionalResourceId = optional,
         },
     }
 }
@@ -448,13 +460,13 @@ pub struct BeamRef {
 }
 
 #[cfg(any(feature = "read", feature = "write"))]
-xml_item! {
+crate::model::domain::xml::fast_item! {
     BeamRef {
         tag: "ref",
         ns: BEAM_LATTICE_NS,
         force_prefix: false,
         attributes: {
-            index: ResourceIndex,
+            index: ResourceIndex = required,
         },
     }
 }
@@ -470,13 +482,13 @@ pub struct BallRef {
 }
 
 #[cfg(any(feature = "read", feature = "write"))]
-xml_item! {
+crate::model::domain::xml::fast_item! {
     BallRef {
         tag: "ballref",
         ns: BEAM_LATTICE_BALLS_NS,
         force_prefix: false,
         attributes: {
-            index: ResourceIndex,
+            index: ResourceIndex = required,
         },
     }
 }
@@ -727,6 +739,88 @@ mod memory_optimized_read_tests {
     }
 
     #[test]
+    pub fn fromxml_beam_all_attributes_test() {
+        let beam = from_str::<Beam>(&format!(
+            r#"<beam xmlns="{BEAM_LATTICE_NS}" v1="3" v2="4" r1="1" r2="2" p1="5" p2="6" pid="7" cap1="hemisphere" cap2="butt" />"#
+        ))
+        .unwrap();
+        assert_eq!(
+            beam,
+            Beam {
+                v1: 3,
+                v2: 4,
+                r1: Some(Double::new(1.0)),
+                r2: Some(Double::new(2.0)),
+                p1: OptionalResourceIndex::new(5),
+                p2: OptionalResourceIndex::new(6),
+                pid: OptionalResourceId::new(7),
+                cap1: Some(CapMode::Hemisphere),
+                cap2: Some(CapMode::Butt),
+            }
+        );
+    }
+
+    #[test]
+    pub fn fromxml_beam_cap_modes_test() {
+        for (value, cap) in [
+            ("sphere", CapMode::Sphere),
+            ("hemisphere", CapMode::Hemisphere),
+            ("butt", CapMode::Butt),
+        ] {
+            let beam = from_str::<Beam>(&format!(
+                r#"<beam xmlns="{BEAM_LATTICE_NS}" v1="0" v2="1" cap1="{value}" />"#
+            ))
+            .unwrap();
+            assert_eq!(beam.cap1, Some(cap));
+            assert_eq!(beam.cap2, None);
+        }
+        // Unknown names and names with whitespace around them are invalid, as in the schema.
+        for value in ["round", "Sphere", " sphere", ""] {
+            let xml = format!(r#"<beam xmlns="{BEAM_LATTICE_NS}" v1="0" v2="1" cap2="{value}" />"#);
+            assert!(from_str::<Beam>(&xml).is_err(), "{value:?}");
+        }
+    }
+
+    #[test]
+    pub fn fromxml_entries_missing_required_attributes_test() {
+        for xml in [
+            format!(r#"<beam xmlns="{BEAM_LATTICE_NS}" v2="1" />"#),
+            format!(r#"<beam xmlns="{BEAM_LATTICE_NS}" v1="0" />"#),
+            format!(r#"<beam xmlns="{BEAM_LATTICE_NS}" v1="0" v2="x" />"#),
+            format!(r#"<beam xmlns="{BEAM_LATTICE_NS}" v1="0" v2="1" p1="3000000000" />"#),
+        ] {
+            assert!(from_str::<Beam>(&xml).is_err(), "{xml}");
+        }
+        for xml in [
+            format!(r#"<ball xmlns="{BEAM_LATTICE_BALLS_NS}" r="1" />"#),
+            format!(r#"<ball xmlns="{BEAM_LATTICE_BALLS_NS}" vindex="-1" />"#),
+        ] {
+            assert!(from_str::<Ball>(&xml).is_err(), "{xml}");
+        }
+        assert!(from_str::<BeamRef>(&format!(r#"<ref xmlns="{BEAM_LATTICE_NS}" />"#)).is_err());
+        assert!(
+            from_str::<BallRef>(&format!(r#"<ballref xmlns="{BEAM_LATTICE_BALLS_NS}" />"#))
+                .is_err()
+        );
+    }
+
+    #[test]
+    pub fn fromxml_refs_test() {
+        assert_eq!(
+            from_str::<BeamRef>(&format!(r#"<ref xmlns="{BEAM_LATTICE_NS}" index=" 4 " />"#))
+                .unwrap(),
+            BeamRef { index: 4 }
+        );
+        assert_eq!(
+            from_str::<BallRef>(&format!(
+                r#"<ballref xmlns="{BEAM_LATTICE_BALLS_NS}" index="2" />"#
+            ))
+            .unwrap(),
+            BallRef { index: 2 }
+        );
+    }
+
+    #[test]
     pub fn fromxml_beam_and_ball_numbers_test() {
         // Numbers are read as everywhere else (`Double`): whitespace around them is accepted.
         let beam = from_str::<Beam>(&format!(
@@ -751,7 +845,7 @@ mod memory_optimized_read_tests {
         .unwrap_err();
         assert_eq!(
             error.to_string(),
-            r#"unexpected value: 'invalid number for r1: "abc"'"#
+            r#"unexpected value: 'invalid value for r1: "abc"'"#
         );
 
         let error = from_str::<Ball>(&format!(
@@ -760,7 +854,7 @@ mod memory_optimized_read_tests {
         .unwrap_err();
         assert_eq!(
             error.to_string(),
-            r#"unexpected value: 'invalid number for r: "1,5"'"#
+            r#"unexpected value: 'invalid value for r: "1,5"'"#
         );
 
         for attributes in [r#"minlength="x" radius="1""#, r#"minlength="1" radius="""#] {

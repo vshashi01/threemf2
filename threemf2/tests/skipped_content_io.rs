@@ -21,7 +21,8 @@ mod tests {
     /// - `b`: an attribute on `<metadata>`, kept with `any`
     /// - `c`: an element in `<metadata>`, which keeps only attributes (kept read-only with
     ///   `any-unbounded-read`)
-    /// - `d`: an element in `<vertex>`, which keeps no elements
+    /// - `d`: an element in `<vertex>`, whose list keeps only attributes (kept read-only with
+    ///   `any-unbounded-read`)
     const FOREIGN_MODEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
     xmlns:a="http://example.com/a" xmlns:b="http://example.com/b"
@@ -91,7 +92,7 @@ mod tests {
     /// The namespaces the foreign model is expected to report.
     fn expected_namespaces() -> Vec<&'static str> {
         if cfg!(feature = "any-unbounded-read") {
-            vec!["http://example.com/d"]
+            vec![]
         } else if cfg!(feature = "any") {
             vec!["http://example.com/c", "http://example.com/d"]
         } else {
@@ -109,12 +110,25 @@ mod tests {
         let package = ThreemfPackage::from_reader(package(FOREIGN_MODEL), true).unwrap();
 
         let skipped = get_skipped_content(&package).collect::<Vec<_>>();
-        assert_eq!(skipped.len(), 1);
-        let (path, content) = skipped[0];
-        assert_eq!(path, MODEL_PATH);
-        assert_eq!(
-            content.namespaces().collect::<Vec<_>>(),
-            expected_namespaces()
+        if expected_namespaces().is_empty() {
+            assert!(skipped.is_empty());
+        } else {
+            assert_eq!(skipped.len(), 1);
+            let (path, content) = skipped[0];
+            assert_eq!(path, MODEL_PATH);
+            assert_eq!(
+                content.namespaces().collect::<Vec<_>>(),
+                expected_namespaces()
+            );
+        }
+
+        // With `any-unbounded-read`, the vertex's element is kept read-only instead.
+        #[cfg(feature = "any-unbounded-read")]
+        assert!(
+            package
+                .root
+                .unwritten_content()
+                .contains("http://example.com/d")
         );
 
         // The model itself is still read.
@@ -141,7 +155,10 @@ mod tests {
                 skipped.namespaces().collect::<Vec<_>>(),
                 expected_namespaces()
             );
-            assert!(skipped.contains("http://example.com/d"));
+            assert_eq!(
+                skipped.contains("http://example.com/d"),
+                !cfg!(feature = "any-unbounded-read")
+            );
         }
 
         let package =
