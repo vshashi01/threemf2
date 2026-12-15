@@ -254,6 +254,7 @@ Benchmarks are located in the `threemf2-benches` crate. To run them, use `cargo 
 - **threemf_reader_multi** — Benchmarks reading mesh packages of different sizes with `ThreemfPackage`.
 - **threemf_reader_slices** — Benchmarks reading packages with slice data.
 - **threemf_writer** — Benchmarks the writer method on a full 3MF package.
+- **beam_lattice** — Benchmarks reading a generated model with a large beam lattice (100,000 beams and 100,000 balls).
 
 Enable the `any` feature of `threemf2-benches` (`--features any`) to measure reading with foreign content kept.
 

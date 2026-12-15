@@ -227,7 +227,9 @@ pub(crate) use xml_item;
 /// `elements` (optional) lists child element fields of the entry as `field: Vec<Type>`, read with
 /// `Type`'s `FromXml` (such as the `<sub>` points of a toolpath hatch). With them, the macro also
 /// implements `ToXml`, which writes an empty element when every list is empty; without them,
-/// `ToXml` stays derived. Other child elements are dropped and reported as skipped.
+/// `ToXml` stays derived. Other child elements go to the capture, like attributes from other
+/// namespaces: the list's table keeps them if it stores elements (`ItemAnyExtensions`), and
+/// reports them as skipped otherwise.
 ///
 /// ```ignore
 /// fast_item! {
@@ -345,7 +347,7 @@ macro_rules! fast_item {
                             }
                         }
                         Node::Open(data) => {
-                            // The entries keep no foreign elements, only their own children.
+                            // The entry's own child elements first (such as `<sub>`).
                             let id = deserializer.element_id(&data)?;
                             let mut nested = deserializer.nested(data);
                             $($(
@@ -358,7 +360,9 @@ macro_rules! fast_item {
                                     continue;
                                 }
                             )*)?
-                            rt::keep_foreign_element(&mut (), &mut nested, id, $ns)?;
+                            // Other child elements go to the capture: a table with element storage keeps
+                            // them, any other reports them as skipped.
+                            rt::keep_foreign_element(&mut *capture, &mut nested, id, $ns)?;
                         }
                         Node::Text(_) => {}
                         _ => {
