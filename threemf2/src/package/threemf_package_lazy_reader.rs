@@ -19,12 +19,21 @@ use crate::package::{
     error::Error,
 };
 
-/// Cache policy for lazy-loaded data
+/// Cache policy for lazy-loaded data.
+///
+/// Under both policies, the root model is kept once read, because
+/// [ThreemfPackageLazyReader::root_model] returns a reference to it, and so is the report of the
+/// foreign content dropped while reading each model
+/// ([ThreemfPackageLazyReader::skipped_content]). Toolpath layers are never kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CachePolicy {
-    /// Cache everything after first access (best for typical usage where data is accessed multiple times)
+    /// Keep the sub-models, thumbnails and unknown parts after they are first read (best when
+    /// data is accessed several times). What is kept counts against
+    /// [ReadLimits::max_package_size].
     CacheAll,
-    /// Never cache, always re-read from zip (best for memory-constrained environments, read-once patterns)
+    /// Read the sub-models, thumbnails and unknown parts from the archive on every access and drop
+    /// them after the closure returns (best for memory-constrained environments and read-once
+    /// patterns). Each read only counts against [ReadLimits::max_part_size].
     #[default]
     NoCache,
 }
@@ -221,7 +230,7 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
     /// Returns the root model, loading it lazily if needed.
     pub fn root_model(&self) -> Result<&Model, Error> {
         self.root_model
-            .get_or_try_init(|| self.load_model_from_archive(&self.root_model_path))
+            .get_or_try_init(|| self.load_model_from_archive(&self.root_model_path, true))
     }
 
     /// Executes a function against a model loaded lazily from the given path.
@@ -248,20 +257,9 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
 
         match self.cache_policy {
             CachePolicy::NoCache => {
-                // Always load fresh, don't cache
-                // We can't return a reference to temporary data, so we must cache at least temporarily
-                // Check if already in cache from a previous call
-                if self.sub_models.borrow().contains_key(path) {
-                    let cache = self.sub_models.borrow();
-                    let model = cache.get(path).unwrap();
-                    Ok(f(model))
-                } else {
-                    let model = self.load_model_from_archive(path)?;
-                    self.sub_models.borrow_mut().insert(path.clone(), model);
-                    let cache = self.sub_models.borrow();
-                    let model = cache.get(path).unwrap();
-                    Ok(f(model))
-                }
+                // Read the model, call `f` and drop it.
+                let model = self.load_model_from_archive(path, false)?;
+                Ok(f(&model))
             }
             CachePolicy::CacheAll => {
                 // Check cache first
@@ -271,7 +269,7 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
                     Ok(f(model))
                 } else {
                     // Load and cache
-                    let model = self.load_model_from_archive(path)?;
+                    let model = self.load_model_from_archive(path, true)?;
                     self.sub_models.borrow_mut().insert(path.clone(), model);
                     let cache = self.sub_models.borrow();
                     let model = cache.get(path).unwrap();
@@ -318,12 +316,17 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
             return Err(Error::ResourceNotFound(path.to_string()));
         }
 
+        if self.cache_policy == CachePolicy::NoCache {
+            let image = self.load_thumbnail_from_archive(path, false)?;
+            return Ok(f(&image));
+        }
+
         if self.thumbnails.borrow().contains_key(path) {
             let cache = self.thumbnails.borrow();
             let image = cache.get(path).unwrap();
             Ok(f(image))
         } else {
-            let image = self.load_thumbnail_from_archive(path)?;
+            let image = self.load_thumbnail_from_archive(path, true)?;
             self.thumbnails.borrow_mut().insert(path.clone(), image);
             let cache = self.thumbnails.borrow();
             let image = cache.get(path).unwrap();
@@ -381,7 +384,11 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
             return Err(Error::ResourceNotFound(path.to_string()));
         }
 
-        // Check cache (works for both policies since we need to return a reference)
+        if self.cache_policy == CachePolicy::NoCache {
+            let bytes = self.load_unknown_part_from_archive(path, false)?;
+            return Ok(f(&bytes));
+        }
+
         if self.unknown_parts.borrow().contains_key(path) {
             let cache = self.unknown_parts.borrow();
             let bytes = cache.get(path).unwrap();
@@ -512,28 +519,47 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
         ReadBudget::with_package_left(self.limits, self.package_left.get())
     }
 
+    /// The budget for reading one file: [Self::kept_budget] if it is kept, else [Self::part_budget].
+    fn budget(&self, kept: bool) -> ReadBudget {
+        if kept {
+            self.kept_budget()
+        } else {
+            self.part_budget()
+        }
+    }
+
     /// Counts the bytes read with `budget` against the package limit.
     fn keep(&self, budget: ReadBudget) {
         self.package_left.set(budget.package_left());
     }
 
-    fn load_model_from_archive(&self, path: &PathResource) -> Result<Model, Error> {
+    /// Reads the model at `path`; `kept` says whether the model is kept, so that its bytes count
+    /// against the package limit. The foreign content dropped while reading it is always kept.
+    fn load_model_from_archive(&self, path: &PathResource, kept: bool) -> Result<Model, Error> {
         let mut archive = self.archive.borrow_mut();
         let mut file = archive.by_name(path.as_str_without_leading_slash())?;
-        let mut budget = self.kept_budget();
+        let mut budget = self.budget(kept);
         let model_string = zip_utils::read_zipfile_to_string(&mut file, &mut budget)?;
         let (model, skipped) = self.deserializer.deserialize_model(&model_string)?;
-        self.keep(budget);
+        if kept {
+            self.keep(budget);
+        }
         self.skipped_content
             .borrow_mut()
             .insert(path.clone(), skipped);
         Ok(model)
     }
 
-    fn load_thumbnail_from_archive(&self, path: &PathResource) -> Result<ThumbnailHandle, Error> {
+    /// Reads the thumbnail at `path`; `kept` says whether it is kept, so that its bytes count
+    /// against the package limit.
+    fn load_thumbnail_from_archive(
+        &self,
+        path: &PathResource,
+        kept: bool,
+    ) -> Result<ThumbnailHandle, Error> {
         let mut archive = self.archive.borrow_mut();
         let mut file = archive.by_name(path.as_str_without_leading_slash())?;
-        let mut budget = self.kept_budget();
+        let mut budget = self.budget(kept);
         let bytes = zip_utils::read_zipfile_to_bytes(&mut file, &mut budget)?;
 
         let format = {
@@ -549,7 +575,9 @@ impl<R: Read + Seek> ThreemfPackageLazyReader<R> {
             }
         };
 
-        self.keep(budget);
+        if kept {
+            self.keep(budget);
+        }
         let thumbnail_rep = ThumbnailHandle {
             data: bytes,
             format,

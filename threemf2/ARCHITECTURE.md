@@ -136,11 +136,12 @@ The `package` module handles the physical ZIP archive format that 3MF files use.
 **How it works**:
 
 - On construction, it only parses `[Content_Types].xml` and relationship files.
-- Its `ReadLimits` apply `max_part_size` to each file read and `max_package_size` to everything the reader keeps over its life: what is read on construction and each file kept afterwards (models, thumbnails, unknown parts, and with `CacheAll` the files that are not package parts). Reads that are not kept (`with_model_xml`, `toolpath_layer`, uncached unrelated parts) get a fresh per-file budget.
+- Its `ReadLimits` apply `max_part_size` to each file read and `max_package_size` to everything the reader keeps over its life: what is read on construction and each file kept afterwards (the root model, and with `CacheAll` the sub-models, thumbnails, unknown parts and files that are not package parts). Reads that are not kept (everything read with `NoCache`, `with_model_xml`, `toolpath_layer`) get a fresh per-file budget.
 - Models, thumbnails, and unknown parts are loaded **on-demand** via `with_model()`, `with_thumbnail()`, and `with_unknown_part()` callbacks. With `package-any`, the paths of the files that are not package parts are found on construction (`unknown_unrelated_part_paths()`) and their bytes are read with `with_unknown_unrelated_part()`.
 - The `CachePolicy` controls whether loaded data is cached:
-  - `CacheAll` — caches after first access (good for repeated access).
-  - `NoCache` — re-reads from ZIP each time (best for memory-constrained, one-pass patterns).
+  - `CacheAll` — keeps sub-models, thumbnails and unknown parts after first access (good for repeated access).
+  - `NoCache` — reads them from the ZIP on every access and drops them once the callback returns (best for memory-constrained, one-pass patterns).
+  - Under both, the root model is kept once read (`root_model()` returns a reference), and so are the skipped-content reports of the models read.
 - Raw XML access is also available via `with_model_xml()`, `with_relationships_xml()`, and `with_content_types_xml()` for string extraction without deserialization.
 
 ### 4.3. Package query API (`package/query.rs`)
