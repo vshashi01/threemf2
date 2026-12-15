@@ -3706,10 +3706,10 @@ impl BeamLatticeBuilder {
         };
 
         beamlattice::BeamLattice {
-            minlength: self.minlength.unwrap_or(0.0001),
-            radius: self.radius.unwrap_or(0.0001),
+            minlength: self.minlength.unwrap_or(0.0001).into(),
+            radius: self.radius.unwrap_or(0.0001).into(),
             ballmode: self.ballmode,
-            ballradius: self.ballradius,
+            ballradius: self.ballradius.map(Double::from),
             clippingmode: self.clippingmode,
             clippingmesh: self.clippingmesh,
             representationmesh: self.representationmesh,
@@ -3825,8 +3825,8 @@ impl BeamBuilder {
         beamlattice::Beam {
             v1: self.v1,
             v2: self.v2,
-            r1: self.r1,
-            r2: self.r2,
+            r1: self.r1.map(Double::from),
+            r2: self.r2.map(Double::from),
             p1: self.p1,
             p2: self.p2,
             pid: self.pid,
@@ -3876,7 +3876,7 @@ impl BallBuilder {
     fn build(self) -> beamlattice::Ball {
         beamlattice::Ball {
             vindex: self.vindex,
-            r: self.r,
+            r: self.r.map(Double::from),
             p: self.p,
             pid: self.pid,
         }
@@ -6456,8 +6456,8 @@ mod tests {
 
         assert_eq!(beam.v1, 0);
         assert_eq!(beam.v2, 1);
-        assert_eq!(beam.r1, Some(1.5));
-        assert_eq!(beam.r2, Some(2.0));
+        assert_eq!(beam.r1, Some(Double::new(1.5)));
+        assert_eq!(beam.r2, Some(Double::new(2.0)));
         assert_eq!(beam.p1, OptionalResourceIndex::new(10));
         assert_eq!(beam.p2, OptionalResourceIndex::new(20));
         assert_eq!(beam.pid, OptionalResourceId::new(5));
@@ -6486,7 +6486,7 @@ mod tests {
             .build();
 
         assert_eq!(ball.vindex, 5);
-        assert_eq!(ball.r, Some(0.75));
+        assert_eq!(ball.r, Some(Double::new(0.75)));
         assert_eq!(ball.p, OptionalResourceIndex::new(15));
         assert_eq!(ball.pid, OptionalResourceId::new(3));
     }
@@ -6525,8 +6525,8 @@ mod tests {
         let beamlattice = builder.build();
 
         // Should use default values
-        assert_eq!(beamlattice.minlength, 0.0001);
-        assert_eq!(beamlattice.radius, 0.0001);
+        assert_eq!(beamlattice.minlength, Double::new(0.0001));
+        assert_eq!(beamlattice.radius, Double::new(0.0001));
         assert_eq!(beamlattice.beams.beam.len(), 1);
         assert_eq!(beamlattice.beams.beam[0].v1, 0);
         assert_eq!(beamlattice.beams.beam[0].v2, 1);
@@ -6542,8 +6542,8 @@ mod tests {
 
         let beamlattice = builder.build();
 
-        assert_eq!(beamlattice.minlength, 0.0001);
-        assert_eq!(beamlattice.radius, 0.0001);
+        assert_eq!(beamlattice.minlength, Double::new(0.0001));
+        assert_eq!(beamlattice.radius, Double::new(0.0001));
     }
 
     #[test]
@@ -6557,8 +6557,8 @@ mod tests {
 
         let beamlattice = builder.build();
 
-        assert_eq!(beamlattice.minlength, 0.001);
-        assert_eq!(beamlattice.radius, 1.0);
+        assert_eq!(beamlattice.minlength, Double::new(0.001));
+        assert_eq!(beamlattice.radius, Double::new(1.0));
         assert_eq!(beamlattice.beams.beam.len(), 2);
     }
 
@@ -6577,7 +6577,7 @@ mod tests {
         let beamlattice = builder.build();
 
         assert_eq!(beamlattice.ballmode, Some(beamlattice::BallMode::Mixed));
-        assert_eq!(beamlattice.ballradius, Some(0.5));
+        assert_eq!(beamlattice.ballradius, Some(Double::new(0.5)));
         assert!(beamlattice.balls.is_some());
 
         let balls = beamlattice.balls.as_ref().unwrap();
@@ -6585,7 +6585,7 @@ mod tests {
         assert_eq!(balls.ball[0].vindex, 0);
         assert_eq!(balls.ball[0].r, None); // Uses default
         assert_eq!(balls.ball[1].vindex, 1);
-        assert_eq!(balls.ball[1].r, Some(0.75)); // Custom radius
+        assert_eq!(balls.ball[1].r, Some(Double::new(0.75))); // Custom radius
     }
 
     #[test]
@@ -6609,10 +6609,10 @@ mod tests {
 
         let beamlattice = builder.build();
 
-        assert_eq!(beamlattice.minlength, 0.002);
-        assert_eq!(beamlattice.radius, 2.0);
+        assert_eq!(beamlattice.minlength, Double::new(0.002));
+        assert_eq!(beamlattice.radius, Double::new(2.0));
         assert_eq!(beamlattice.ballmode, Some(beamlattice::BallMode::All));
-        assert_eq!(beamlattice.ballradius, Some(1.0));
+        assert_eq!(beamlattice.ballradius, Some(Double::new(1.0)));
         assert_eq!(
             beamlattice.clippingmode,
             Some(beamlattice::ClippingMode::Inside)
@@ -6703,8 +6703,8 @@ mod tests {
         assert!(mesh.beamlattice.is_some());
 
         let bl = mesh.beamlattice.as_ref().unwrap();
-        assert_eq!(bl.minlength, 0.001);
-        assert_eq!(bl.radius, 1.0);
+        assert_eq!(bl.minlength, Double::new(0.001));
+        assert_eq!(bl.radius, Double::new(1.0));
         assert_eq!(bl.beams.beam.len(), 2);
     }
 
