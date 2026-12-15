@@ -16,8 +16,9 @@
 //! it ends, also when it panics.
 //!
 //! The scanner only accepts the plain form of the entries: elements with the list's prefix whose
-//! attributes are known, appear once and hold a number in its plain form (see [`float`] and
-//! [`uint`]), with nothing but whitespace between them. Anything else leaves the list to the
+//! attributes are known and appear once, with nothing but whitespace between them. Their values
+//! are read with `XmlValue` (see [`required`] and [`optional`]), as `fast_item!` reads them; the
+//! `n` of a `<disp2dcoord>`, still read by `xml_item!`, only in its plain form ([`uint`]). Anything else leaves the list to the
 //! generic reader, so foreign content and invalid values are read, kept and reported exactly as
 //! before.
 //!
@@ -37,7 +38,7 @@ use std::cell::{Cell, RefCell};
 
 use memchr::{memchr, memmem};
 
-use crate::model::domain::beamlattice::{Ball, Beam, CapMode};
+use crate::model::domain::beamlattice::{Ball, Beam};
 use crate::model::domain::displacement;
 use crate::model::domain::mesh;
 use crate::model::domain::model::Model;
@@ -425,34 +426,6 @@ fn skip_space(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// A number in the plain form `-?digits(.digits)?([eE][+-]?digits)?`, which `str::parse` (used by
-/// instant-xml for `f64` attributes) and `lexical-core` read to the same value.
-fn float(value: &[u8]) -> Option<f64> {
-    let digits = |i: usize| {
-        let mut j = i;
-        while j < value.len() && value[j].is_ascii_digit() {
-            j += 1;
-        }
-        (j > i).then_some(j)
-    };
-    let mut i = usize::from(value.first() == Some(&b'-'));
-    i = digits(i)?;
-    if value.get(i) == Some(&b'.') {
-        i = digits(i + 1)?;
-    }
-    if matches!(value.get(i), Some(b'e' | b'E')) {
-        i += 1;
-        if matches!(value.get(i), Some(b'+' | b'-')) {
-            i += 1;
-        }
-        i = digits(i)?;
-    }
-    if i != value.len() {
-        return None;
-    }
-    lexical_core::parse(value).ok()
-}
-
 /// An unsigned integer in the plain form `digits`, which `str::parse` (used by instant-xml for
 /// integer attributes) and `lexical-core` read to the same value.
 fn uint(value: &[u8]) -> Option<u32> {
@@ -654,21 +627,6 @@ fn disp2d_coords(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
 }
 
 fn beams(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
-    let cap = |value: Option<&[u8]>| -> Option<Option<CapMode>> {
-        match value {
-            None => Some(None),
-            Some(b"hemisphere") => Some(Some(CapMode::Hemisphere)),
-            Some(b"sphere") => Some(Some(CapMode::Sphere)),
-            Some(b"butt") => Some(Some(CapMode::Butt)),
-            Some(_) => None,
-        }
-    };
-    let radius = |value: Option<&[u8]>| -> Option<Option<f64>> {
-        match value {
-            None => Some(None),
-            Some(value) => float(value).map(Some),
-        }
-    };
     entries(
         content,
         tag,
@@ -677,15 +635,15 @@ fn beams(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
         ],
         |[v1, v2, r1, r2, p1, p2, pid, cap1, cap2]| {
             Some(Beam {
-                v1: uint(v1?)?,
-                v2: uint(v2?)?,
-                r1: radius(r1)?,
-                r2: radius(r2)?,
+                v1: required(v1)?,
+                v2: required(v2)?,
+                r1: optional(r1)?,
+                r2: optional(r2)?,
                 p1: optional(p1)?,
                 p2: optional(p2)?,
                 pid: optional(pid)?,
-                cap1: cap(cap1)?,
-                cap2: cap(cap2)?,
+                cap1: optional(cap1)?,
+                cap2: optional(cap2)?,
             })
         },
     )
@@ -698,11 +656,8 @@ fn balls(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
         [b"vindex", b"r", b"p", b"pid"],
         |[vindex, r, p, pid]| {
             Some(Ball {
-                vindex: uint(vindex?)?,
-                r: match r {
-                    None => None,
-                    Some(r) => Some(float(r)?),
-                },
+                vindex: required(vindex)?,
+                r: optional(r)?,
                 p: optional(p)?,
                 pid: optional(pid)?,
             })
@@ -863,21 +818,63 @@ mod tests {
         let read_beams = |content: &str| read::<Beam>(beams, "beam", content);
         assert_eq!(
             read_beams(beam).map(|beams| beams[0].cap1.clone()),
-            Some(Some(CapMode::Butt))
+            Some(Some(crate::model::domain::beamlattice::CapMode::Butt))
         );
         for content in [
             "<beam v1=\"1\"/>",
             "<beam v1=\"1\" v2=\"2\" cap1=\"Butt\"/>",
+            "<beam v1=\"1\" v2=\"2\" cap1=\" butt\"/>",
             "<beam v1=\"1\" v2=\"2\" pid=\"0\"/>",
             "<beam v1=\"1\" v2=\"2\" pid=\"2147483648\"/>",
-            "<beam v1=\"+1\" v2=\"2\"/>",
-            "<beam v1=\"1\" v2=\"2\" r1=\"+1\"/>",
-            "<beam v1=\"1\" v2=\"2\" r1=\"1.\"/>",
-            "<beam v1=\"1\" v2=\"2\" r1=\".5\"/>",
+            "<beam v1=\"1\" v2=\"2\" p1=\"3000000000\"/>",
+            "<beam v1=\"x\" v2=\"2\"/>",
             "<beam v1=\"1\" v2=\"2\" r1=\"1e\"/>",
-            "<beam v1=\"1\" v2=\"2\" r1=\"inf\"/>",
         ] {
             assert_eq!(read_beams(content), None, "{content}");
+        }
+    }
+
+    #[test]
+    fn beams_and_balls_read_like_fast_item() {
+        // The scanner reads beam and ball values with `XmlValue`, as `fast_item!` does, so every
+        // form gives the same entry, or no entry, in both readers.
+        for (attributes, ball) in [
+            ("v1=\"+1\" v2=\"2\"", "vindex=\"+1\""),
+            ("v1=\"1\" v2=\"2\" r1=\"+1\"", "vindex=\"1\" r=\"+1\""),
+            ("v1=\"1\" v2=\"2\" r1=\"1.\"", "vindex=\"1\" r=\"1.\""),
+            ("v1=\"1\" v2=\"2\" r1=\".5\"", "vindex=\"1\" r=\".5\""),
+            (
+                "v1=\"1\" v2=\"2\" r1=\" 2e-1 \"",
+                "vindex=\" 1 \" r=\"\t0.5\"",
+            ),
+            ("v1=\"1\" v2=\"2\" r1=\"inf\"", "vindex=\"1\" r=\"NaN\""),
+            (
+                "v1=\"1\" v2=\"2\" cap2=\"hemisphere\"",
+                "vindex=\"1\" p=\"4\"",
+            ),
+        ] {
+            let scanned = read::<Beam>(beams, "beam", &format!("<beam {attributes}/>"));
+            let generic = instant_xml::from_str::<Beam>(&format!(
+                "<beam xmlns=\"{BEAM_LATTICE_NS}\" {attributes}/>"
+            ))
+            .ok();
+            assert_eq!(
+                scanned.map(|beams| beams[0].clone()),
+                generic,
+                "{attributes}"
+            );
+
+            let scanned = read::<Ball>(balls, "ball", &format!("<ball {ball}/>"));
+            let generic = instant_xml::from_str::<Ball>(&format!(
+                "<ball xmlns=\"{BEAM_LATTICE_BALLS_NS}\" {ball}/>"
+            ))
+            .ok();
+            // `NaN` is not equal to itself, so compare the debug output.
+            assert_eq!(
+                format!("{:?}", scanned.map(|balls| balls[0].clone())),
+                format!("{generic:?}"),
+                "{ball}"
+            );
         }
     }
 
