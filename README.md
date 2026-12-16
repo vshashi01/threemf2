@@ -88,6 +88,8 @@ let package = ThreemfPackage::from_reader_with_limits(file, true, limits)?;
 
 `ThreemfPackageLazyReader::from_reader_with_limits` applies the file limit to each file it reads and the package limit to everything it keeps: what it reads when opening the package and each file it keeps afterwards.
 
+Leave the `experimental-fast-read` feature off when reading untrusted input (see [its caveats](#caveats-of-experimental-fast-read)).
+
 ### Building a 3MF file
 
 ```rust
@@ -199,7 +201,21 @@ This crate uses optional Cargo features to control functionality. Enable only wh
 
 These may change or be removed in a minor release.
 
-- `experimental-fast-read` — Read the numerous lists (mesh, slice, displacement and beam lattice entries, and the entries of toolpath layer segments) straight from the bytes before the text goes to instant-xml, about 3× faster for mesh, slice and toolpath layer files. Used by the package readers and `Layer::from_xml`; lists in any other form are read as before, and the models read are the same. Requires `read`. Not enabled by default.
+- `experimental-fast-read` — Read the numerous lists (mesh, slice, displacement and beam lattice entries, and the entries of toolpath layer segments) straight from the bytes before the text goes to instant-xml, about 3× faster for mesh, slice and toolpath layer files. Used by the package readers and `Layer::from_xml`; lists in any other form are read as before, and the models read are the same. Requires `read`. Not enabled by default. See the caveats below.
+
+#### Caveats of `experimental-fast-read`
+
+**Use it only for files you trust.** The byte scanner is new code. It is fuzzed, and it gives up on anything it does not fully understand, but it has not had the testing that instant-xml has. Its worst case also costs more than reading without it: when a list it marked is not taken by the reader (for example a list inside foreign content, or a prefix bound to another namespace in a child element), or when the marked copy fails to parse, the whole part is read again from the original text. Such a file takes up to about twice as long to read, and holds a copy of the part's text next to the original while it is read. [`ReadLimits`](#reading-files-you-do-not-trust) bounds the unpacked bytes, not this extra work. For uploads and other untrusted input, read without this feature.
+
+**Unmodelled content loses the speed-up.** The scanner reads a list only if every entry has nothing but the attributes the library models. One unknown attribute or child element on any entry, such as PrusaSlicer's painting data (`slic3rpe:mmu_segmentation` on `<triangle>`) or other foreign content, leaves the whole list to the generic reader. The time spent scanning the list up to that entry is lost, and the list's text stays in the copy, so reading needs more memory. Reading `prusa-iron_giant.3mf` (2.4 million triangles, a 197 MB model part):
+
+| Model part | Without the feature | With the feature |
+|---|---|---|
+| As exported, no painting | 1990 ms | 650 ms |
+| Every triangle painted | 2379 ms | 1958 ms (only the vertices are scanned) |
+| Only the last triangle painted | 1869 ms | 1172 ms |
+
+In these files, painting takes away most of the gain without making reading slower than without the feature.
 
 ### Default Features
 
