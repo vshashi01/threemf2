@@ -5,9 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.6.0 (2026-12-16)
 
 <csr-id-86cb036432da78842b5ec5b1accb1236855e538b/>
+
+
+
+### Chore
+
+ - <csr-id-66a6cc364bdc8743acb037f3f19b697da7c603c0/> Prepare threemf2 0.6.0
 
 ### Chore
 
@@ -60,10 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <csr-read-only-do-not-edit/>
 
- - 10 commits contributed to the release over the course of 2 calendar days.
+ - 11 commits contributed to the release over the course of 2 calendar days.
  - 3 days passed between releases.
- - 10 commits were understood as [conventional](https://www.conventionalcommits.org).
- - 10 unique issues were worked on: [#71](https://github.com/vshashi01/threemf2/issues/71), [#72](https://github.com/vshashi01/threemf2/issues/72), [#75](https://github.com/vshashi01/threemf2/issues/75), [#77](https://github.com/vshashi01/threemf2/issues/77), [#78](https://github.com/vshashi01/threemf2/issues/78), [#79](https://github.com/vshashi01/threemf2/issues/79), [#80](https://github.com/vshashi01/threemf2/issues/80), [#81](https://github.com/vshashi01/threemf2/issues/81), [#83](https://github.com/vshashi01/threemf2/issues/83), [#84](https://github.com/vshashi01/threemf2/issues/84)
+ - 11 commits were understood as [conventional](https://www.conventionalcommits.org).
+ - 11 unique issues were worked on: [#71](https://github.com/vshashi01/threemf2/issues/71), [#72](https://github.com/vshashi01/threemf2/issues/72), [#75](https://github.com/vshashi01/threemf2/issues/75), [#77](https://github.com/vshashi01/threemf2/issues/77), [#78](https://github.com/vshashi01/threemf2/issues/78), [#79](https://github.com/vshashi01/threemf2/issues/79), [#80](https://github.com/vshashi01/threemf2/issues/80), [#81](https://github.com/vshashi01/threemf2/issues/81), [#83](https://github.com/vshashi01/threemf2/issues/83), [#84](https://github.com/vshashi01/threemf2/issues/84), [#85](https://github.com/vshashi01/threemf2/issues/85)
 
 ### Commit Details
 
@@ -91,11 +97,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - Read resource ids and indices with the list rules instead of panicking ([`10507b2`](https://github.com/vshashi01/threemf2/commit/10507b234d9c4bc11e7be460cc72de4065bd4fd8))
  * **[#84](https://github.com/vshashi01/threemf2/issues/84)**
     - Bump the dependencies to their latest versions ([`86cb036`](https://github.com/vshashi01/threemf2/commit/86cb036432da78842b5ec5b1accb1236855e538b))
+ * **[#85](https://github.com/vshashi01/threemf2/issues/85)**
+    - Prepare threemf2 0.6.0 ([`66a6cc3`](https://github.com/vshashi01/threemf2/commit/66a6cc364bdc8743acb037f3f19b697da7c603c0))
 </details>
 
 ## 0.5.0 (2026-12-13)
 
 <csr-id-4871421d0b30a596adca57800c6cefc9d2d98f5f/>
+<csr-id-47f8d04d913a6057e55dd47c2f54ee89a3d56381/>
+<csr-id-053f1eac2d9652bd6eab707740846b5d4b8ac528/>
+
+
 <csr-id-47f8d04d913a6057e55dd47c2f54ee89a3d56381/>
 <csr-id-053f1eac2d9652bd6eab707740846b5d4b8ac528/>
 
