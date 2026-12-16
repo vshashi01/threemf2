@@ -17,10 +17,12 @@
 //!
 //! The scanner only accepts the plain form of the entries: elements with the list's prefix whose
 //! attributes are known and appear once, with nothing but whitespace between them. Their values
-//! are read with `XmlValue` (see [`required`] and [`optional`]), as `fast_item!` reads them; the
-//! `n` of a `<disp2dcoord>`, still read by `xml_item!`, only in its plain form ([`uint`]). Anything else leaves the list to the
-//! generic reader, so foreign content and invalid values are read, kept and reported exactly as
-//! before.
+//! are read with `XmlValue` (see [`required`] and [`optional`]), as `fast_item!` reads them.
+//! `<disp2dcoord>` is still read by `xml_item!`, so the scanner accepts its `n` only as plain
+//! digits ([`uint`]).
+//!
+//! Anything else leaves the list to the generic reader, so foreign content and invalid values are
+//! read, kept and reported exactly as before.
 //!
 //! The result is the same as reading the original text, or the original text is read instead: if
 //! the copy fails to parse, or a marked list was not taken by a list reader (because the element
@@ -272,7 +274,9 @@ fn root_start_tag(text: &str) -> &str {
     while let Some(at) = memchr(b'<', &bytes[position..]) {
         let start = position + at;
         let end = match bytes.get(start + 1) {
-            // The XML declaration, a processing instruction, a comment or a DOCTYPE.
+            // The XML declaration, a processing instruction, a comment or a DOCTYPE, skipped to its
+            // first `>`. That may be inside a comment; the wrong declarations it can lead to only
+            // mark lists whose readers do not take them, so the original text is read again.
             Some(b'?' | b'!') => memchr(b'>', &bytes[start..]).map(|end| start + end),
             _ => {
                 let mut name_end = start + 1;
@@ -512,9 +516,9 @@ fn entries<T: 'static, const N: usize>(
 
 // --- The entries, read as their readers would read them ---
 //
-// The `fast_item!` entries read their values with `XmlValue`, as `fast_item!` does. The `xml_item!`
-// entries (beams, balls, `<disp2dcoord>`) read each value in the form its `FromXml` accepts. Anything
-// missing or invalid leaves the list to the generic reader, which reports it.
+// The entries read their values with `XmlValue`, as `fast_item!` does. The one exception is the `n`
+// of `<disp2dcoord>`, still an `xml_item!` entry, which is read only as plain digits (`uint`).
+// Anything missing or invalid leaves the list to the generic reader, which reports it.
 
 fn mesh_vertices(content: &[u8], tag: &[u8]) -> Option<Box<dyn Any>> {
     entries(content, tag, [b"x", b"y", b"z"], |[x, y, z]| {
