@@ -5,13 +5,99 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+<csr-id-86cb036432da78842b5ec5b1accb1236855e538b/>
+
+### Chore
+
+ - <csr-id-86cb036432da78842b5ec5b1accb1236855e538b/> Bump the dependencies to their latest versions
+   - `instant-xml` 0.7.9, `thiserror` 2.0.21 and `uuid` 1.29.3
+
+### New Features
+
+ - <csr-id-0d7ada26f65e486f5b3c8540ad35ae445f1c0c87/> Add an experimental-fast-read feature that reads numerous lists with a byte scanner
+   - The package readers and `Layer::from_xml` read the mesh, slice, displacement, beam lattice
+   and toolpath layer segment lists straight from the bytes, about 3× faster for mesh, slice and
+   toolpath layer files; the models read are the same
+   - Opt-in and experimental: it may change or be removed in a minor release. See the caveats in
+   the README before using it, and read untrusted files without it
+   - New `threemf2-fuzz` crate with fuzz targets for the readers
+
+### Bug Fixes
+
+ - <csr-id-10507b234d9c4bc11e7be460cc72de4065bd4fd8/> Read resource ids and indices with the list rules instead of panicking
+   - An optional resource index above the 3MF limit fails to read instead of panicking
+   - Only XML whitespace around a value is accepted
+ - <csr-id-c1db6755630f94af351583e3d8157f2f2d00db86/> Keep nothing but the root model with CachePolicy::NoCache
+   - With `NoCache`, `ThreemfPackageLazyReader` reads sub-models, thumbnails and unknown parts on
+   each access and drops them afterwards, as the policy always promised; the root model is still
+   kept once read
+ - <csr-id-30c35b1bc66932e9138fc1525dd70860bd2bfe8a/> Reject colors with non-hex characters instead of panicking
+
+### Performance
+
+ - <csr-id-2d5af99ecd2da15d4e3bca12f9c3b99b046dc0ca/> Read beam lattice entries with fast_item!
+   - Beams and balls are read like the other list entries, with their values read by `XmlValue`
+
+### Bug Fixes (BREAKING)
+
+ - <csr-id-30636e6f155d0b7b09ec7a3ba230411123241572/> Use Double for the beam lattice numbers
+   - `BeamLattice::minlength`, `radius` and `ballradius`, `Beam::r1` and `r2`, and `Ball::r` are
+   `Double` / `Option<Double>` instead of `f64` / `Option<f64>`
+   - The builders keep taking `f64` and the views keep returning `f64`
+ - <csr-id-6e03ad087169ce45273acf03dbfe9fa9e65fc3f1/> Fail to read a transform that is not 12 numbers instead of panicking
+ - <csr-id-2d40e65671e6a09db31959e687a5082485acda2a/> Read list entries strictly per the schemas and accept surrounding whitespace
+   - A list entry missing a required attribute, or with an invalid value, fails its list (and the
+   part) instead of being skipped, which shifted the indices of the entries after it
+   - Values with whitespace around them are read
+ - <csr-id-b473c1803ae53e1aadaadb3505335c30f10e72b8/> Limit how many bytes the package readers unpack
+   - The readers count the bytes they unpack and fail with `Error::ReadLimitExceeded` past the
+   limit; `from_reader` allows 1 GiB per file and 4 GiB per package
+   - Set other limits with `ReadLimits` and `from_reader_with_limits`
+
+### Commit Statistics
+
+<csr-read-only-do-not-edit/>
+
+ - 10 commits contributed to the release over the course of 2 calendar days.
+ - 3 days passed between releases.
+ - 10 commits were understood as [conventional](https://www.conventionalcommits.org).
+ - 10 unique issues were worked on: [#71](https://github.com/vshashi01/threemf2/issues/71), [#72](https://github.com/vshashi01/threemf2/issues/72), [#75](https://github.com/vshashi01/threemf2/issues/75), [#77](https://github.com/vshashi01/threemf2/issues/77), [#78](https://github.com/vshashi01/threemf2/issues/78), [#79](https://github.com/vshashi01/threemf2/issues/79), [#80](https://github.com/vshashi01/threemf2/issues/80), [#81](https://github.com/vshashi01/threemf2/issues/81), [#83](https://github.com/vshashi01/threemf2/issues/83), [#84](https://github.com/vshashi01/threemf2/issues/84)
+
+### Commit Details
+
+<csr-read-only-do-not-edit/>
+
+<details><summary>view details</summary>
+
+ * **[#71](https://github.com/vshashi01/threemf2/issues/71)**
+    - Limit how many bytes the package readers unpack ([`b473c18`](https://github.com/vshashi01/threemf2/commit/b473c1803ae53e1aadaadb3505335c30f10e72b8))
+ * **[#72](https://github.com/vshashi01/threemf2/issues/72)**
+    - Add an experimental-fast-read feature that reads numerous lists with a byte scanner ([`0d7ada2`](https://github.com/vshashi01/threemf2/commit/0d7ada26f65e486f5b3c8540ad35ae445f1c0c87))
+ * **[#75](https://github.com/vshashi01/threemf2/issues/75)**
+    - Read list entries strictly per the schemas and accept surrounding whitespace ([`2d40e65`](https://github.com/vshashi01/threemf2/commit/2d40e65671e6a09db31959e687a5082485acda2a))
+ * **[#77](https://github.com/vshashi01/threemf2/issues/77)**
+    - Fail to read a transform that is not 12 numbers instead of panicking ([`6e03ad0`](https://github.com/vshashi01/threemf2/commit/6e03ad087169ce45273acf03dbfe9fa9e65fc3f1))
+ * **[#78](https://github.com/vshashi01/threemf2/issues/78)**
+    - Reject colors with non-hex characters instead of panicking ([`30c35b1`](https://github.com/vshashi01/threemf2/commit/30c35b1bc66932e9138fc1525dd70860bd2bfe8a))
+ * **[#79](https://github.com/vshashi01/threemf2/issues/79)**
+    - Keep nothing but the root model with CachePolicy::NoCache ([`c1db675`](https://github.com/vshashi01/threemf2/commit/c1db6755630f94af351583e3d8157f2f2d00db86))
+ * **[#80](https://github.com/vshashi01/threemf2/issues/80)**
+    - Use Double for the beam lattice numbers ([`30636e6`](https://github.com/vshashi01/threemf2/commit/30636e6f155d0b7b09ec7a3ba230411123241572))
+ * **[#81](https://github.com/vshashi01/threemf2/issues/81)**
+    - Read beam lattice entries with fast_item! ([`2d5af99`](https://github.com/vshashi01/threemf2/commit/2d5af99ecd2da15d4e3bca12f9c3b99b046dc0ca))
+ * **[#83](https://github.com/vshashi01/threemf2/issues/83)**
+    - Read resource ids and indices with the list rules instead of panicking ([`10507b2`](https://github.com/vshashi01/threemf2/commit/10507b234d9c4bc11e7be460cc72de4065bd4fd8))
+ * **[#84](https://github.com/vshashi01/threemf2/issues/84)**
+    - Bump the dependencies to their latest versions ([`86cb036`](https://github.com/vshashi01/threemf2/commit/86cb036432da78842b5ec5b1accb1236855e538b))
+</details>
+
 ## 0.5.0 (2026-12-13)
 
 <csr-id-4871421d0b30a596adca57800c6cefc9d2d98f5f/>
 <csr-id-47f8d04d913a6057e55dd47c2f54ee89a3d56381/>
-
-
-<csr-id-47f8d04d913a6057e55dd47c2f54ee89a3d56381/>
+<csr-id-053f1eac2d9652bd6eab707740846b5d4b8ac528/>
 
 ### Chore
 
@@ -65,7 +151,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <csr-read-only-do-not-edit/>
 
- - 9 commits contributed to the release.
+ - 10 commits contributed to the release.
  - 9 commits were understood as [conventional](https://www.conventionalcommits.org).
  - 9 unique issues were worked on: [#52](https://github.com/vshashi01/threemf2/issues/52), [#53](https://github.com/vshashi01/threemf2/issues/53), [#54](https://github.com/vshashi01/threemf2/issues/54), [#55](https://github.com/vshashi01/threemf2/issues/55), [#56](https://github.com/vshashi01/threemf2/issues/56), [#57](https://github.com/vshashi01/threemf2/issues/57), [#59](https://github.com/vshashi01/threemf2/issues/59), [#68](https://github.com/vshashi01/threemf2/issues/68), [#70](https://github.com/vshashi01/threemf2/issues/70)
 
@@ -93,6 +179,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - Read each relationship target once and check the last segment of package paths ([`3051a74`](https://github.com/vshashi01/threemf2/commit/3051a74c8adf1b1781fc7c78d8c9474ca96c6799))
  * **[#70](https://github.com/vshashi01/threemf2/issues/70)**
     - Prepare threemf2 0.5.0 and document the release process ([`053f1ea`](https://github.com/vshashi01/threemf2/commit/053f1eac2d9652bd6eab707740846b5d4b8ac528))
+ * **Uncategorized**
+    - Release threemf2 v0.5.0 ([`833f495`](https://github.com/vshashi01/threemf2/commit/833f495b08f4bbc05a806c55e737fceb4d643dd6))
 </details>
 
 ## 0.4.1 (2026-08-17)
