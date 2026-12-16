@@ -38,7 +38,7 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 
-use memchr::{memchr, memmem};
+use memchr::{memchr, memchr2, memmem};
 
 use crate::model::domain::beamlattice::{Ball, Beam};
 use crate::model::domain::displacement;
@@ -237,7 +237,8 @@ fn prepare(text: &str, generation: u64) -> Option<(String, Lists)> {
     let mut found = Vec::new();
     let declarations = declarations(root_start_tag(text));
     for spec in SPECS {
-        for prefix in prefixes_of(&declarations, spec.ns) {
+        // Each prefix is one more pass over the text.
+        for prefix in prefixes_of(&declarations, spec.ns)? {
             find_lists(bytes, prefix, spec, &mut found);
         }
     }
@@ -340,15 +341,22 @@ fn declarations(text: &str) -> Vec<(&str, &str)> {
     declarations
 }
 
-/// The prefixes `declarations` bind to `ns`.
-fn prefixes_of<'a>(declarations: &[(&'a str, &str)], ns: &str) -> Vec<&'a str> {
+/// The most prefixes bound to one list namespace that the fast path scans for. Producers bind one;
+/// a part with more is left to the generic reader, so that the scan stays linear.
+const MAX_PREFIXES: usize = 8;
+
+/// The prefixes `declarations` bind to `ns`, or `None` if there are more than [`MAX_PREFIXES`].
+fn prefixes_of<'a>(declarations: &[(&'a str, &str)], ns: &str) -> Option<Vec<&'a str>> {
     let mut prefixes = Vec::new();
     for (prefix, declared) in declarations {
         if *declared == ns && !prefixes.contains(prefix) {
+            if prefixes.len() == MAX_PREFIXES {
+                return None;
+            }
             prefixes.push(*prefix);
         }
     }
-    prefixes
+    Some(prefixes)
 }
 
 /// Finds each list of `spec` written with `prefix` in `bytes` and keeps the lists it can read.
@@ -376,8 +384,11 @@ fn find_lists(bytes: &[u8], prefix: &str, spec: &Spec, found: &mut Vec<Found>) {
             return;
         };
         let close = content + length;
-        let end_name = close + 2 + name.len();
-        let end_gt = skip_space(bytes, end_name);
+        // A start tag before `close` would find the same end tag, so the search goes on after it,
+        // also when the end tag is not one; searching to it again from each of them would make
+        // the scan quadratic.
+        position = close + 2;
+        let end_gt = skip_space(bytes, close + 2 + name.len());
         if bytes.get(end_gt) != Some(&b'>') {
             continue;
         }
@@ -394,6 +405,9 @@ fn find_lists(bytes: &[u8], prefix: &str, spec: &Spec, found: &mut Vec<Found>) {
 
 /// The position of the `>` that ends the start tag whose name ends before `i`, if the tag has no
 /// marker yet and is not empty (`/>`).
+///
+/// It never reads past the next `<`, which cannot appear in a start tag, so that scanning many
+/// broken start tags stays linear.
 fn start_tag_end(bytes: &[u8], mut i: usize) -> Option<usize> {
     loop {
         let j = skip_space(bytes, i);
@@ -406,8 +420,18 @@ fn start_tag_end(bytes: &[u8], mut i: usize) -> Option<usize> {
         if j == i {
             return None;
         }
-        let equals = j + memchr(b'=', &bytes[j..])?;
-        if &bytes[j..equals] == MARKER.as_bytes() {
+        let mut name_end = j;
+        while name_end < bytes.len()
+            && !is_xml_space(bytes[name_end])
+            && !matches!(bytes[name_end], b'=' | b'<' | b'>' | b'/' | b'"' | b'\'')
+        {
+            name_end += 1;
+        }
+        if &bytes[j..name_end] == MARKER.as_bytes() {
+            return None;
+        }
+        let equals = skip_space(bytes, name_end);
+        if bytes.get(equals) != Some(&b'=') {
             return None;
         }
         let quote_at = skip_space(bytes, equals + 1);
@@ -415,7 +439,11 @@ fn start_tag_end(bytes: &[u8], mut i: usize) -> Option<usize> {
         if quote != b'"' && quote != b'\'' {
             return None;
         }
-        i = quote_at + 2 + memchr(quote, &bytes[quote_at + 1..])?;
+        let value_end = quote_at + 1 + memchr2(quote, b'<', &bytes[quote_at + 1..])?;
+        if bytes[value_end] != quote {
+            return None;
+        }
+        i = value_end + 1;
     }
 }
 
@@ -1077,12 +1105,58 @@ mod tests {
         let text = format!(
             "<model xmlns=\"{CORE_NS}\" xmlns:s=\"{SLICE_NS}\"><x xmlns:t = '{SLICE_NS}'/></model>"
         );
-        assert_eq!(prefixes_of(&declarations(&text), CORE_NS), vec![""]);
-        assert_eq!(prefixes_of(&declarations(&text), SLICE_NS), vec!["s", "t"]);
+        assert_eq!(prefixes_of(&declarations(&text), CORE_NS), Some(vec![""]));
+        assert_eq!(
+            prefixes_of(&declarations(&text), SLICE_NS),
+            Some(vec!["s", "t"])
+        );
         assert_eq!(
             prefixes_of(&declarations(&text), DISPLACEMENT_NS),
-            Vec::<&str>::new()
+            Some(Vec::<&str>::new())
         );
+    }
+
+    /// A model whose root binds `count` prefixes to the core namespace, with one mesh.
+    fn model_with_prefixes(count: usize) -> String {
+        let declarations: String = (0..count)
+            .map(|i| format!(" xmlns:p{i}=\"{CORE_NS}\""))
+            .collect();
+        format!(
+            "<model xmlns=\"{CORE_NS}\"{declarations}><resources><object id=\"1\"><mesh><vertices><vertex x=\"1\" y=\"2\" z=\"3\"/></vertices><triangles/></mesh></object></resources><build/></model>"
+        )
+    }
+
+    #[test]
+    fn too_many_prefixes_leave_the_part_to_the_generic_reader() {
+        // The default namespace and the prefixes are all bound to the core namespace.
+        assert!(prepare(&model_with_prefixes(MAX_PREFIXES - 1), 0).is_some());
+        let text = model_with_prefixes(MAX_PREFIXES);
+        assert!(prepare(&text, 0).is_none());
+        assert_eq!(
+            read_model(&text).0.unwrap(),
+            instant_xml::from_str::<Model>(&text).unwrap()
+        );
+        // Thousands of prefixes are not scanned for one by one (instant-xml then refuses the part).
+        assert!(prepare(&model_with_prefixes(100_000), 0).is_none());
+    }
+
+    #[test]
+    fn broken_lists_are_scanned_once() {
+        // Each of these, repeated, made every start tag search to the end of the text again.
+        for broken in [
+            "<vertices>",
+            "<vertices a>",
+            "<vertices a=\"1>",
+            "<vertices a=1>",
+        ] {
+            let text = format!(
+                "<model xmlns=\"{CORE_NS}\"><resources>{}</verticesX><mesh><vertices><vertex x=\"1\" y=\"2\" z=\"3\"/></vertices></mesh></resources></model>",
+                broken.repeat(200_000)
+            );
+            // The list after them is still found.
+            let (_, lists) = prepare(&text, 0).unwrap();
+            assert_eq!(lists.len(), 1, "{broken}");
+        }
     }
 
     #[test]
