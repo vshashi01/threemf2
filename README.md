@@ -205,17 +205,13 @@ These may change or be removed in a minor release.
 
 #### Caveats of `experimental-fast-read`
 
-**Use it only for files you trust.** The byte scanner is new code. It is fuzzed, and it gives up on anything it does not fully understand, but it has not had the testing that instant-xml has. Its worst case also costs more than reading without it: when a list it marked is not taken by the reader (for example a list inside foreign content, or a prefix bound to another namespace in a child element), or when the marked copy fails to parse, the whole part is read again from the original text. Such a file takes up to about twice as long to read, and holds a copy of the part's text next to the original while it is read. The scanner's work grows in step with the part's size, so [`ReadLimits`](#reading-files-you-do-not-trust) bounds it too, but at about twice the cost of reading without the feature; set the limits with that in mind. For uploads and other untrusted input, read without this feature.
+**Use it only for files you trust.** The byte scanner is new code. It gives up on anything it does not fully understand, and it is fuzzed, but for hours rather than years, and it has not had the use that instant-xml has. For uploads and other untrusted input, read without this feature.
 
-**Unmodelled content loses the speed-up.** The scanner reads a list only if every entry has nothing but the attributes the library models. One unknown attribute or child element on any entry, such as PrusaSlicer's painting data (`slic3rpe:mmu_segmentation` on `<triangle>`) or other foreign content, leaves the whole list to the generic reader. The time spent scanning the list up to that entry is lost, and the list's text stays in the copy, so reading needs more memory. Reading `prusa-iron_giant.3mf` (2.4 million triangles, a 197 MB model part):
+**It costs memory.** While instant-xml reads the text with the scanned lists marked, the part is in memory twice: as the original text, and as the marked copy (the text without the scanned entries) with the scanned entries next to it.
 
-| Model part | Without the feature | With the feature |
-|---|---|---|
-| As exported, no painting | 1990 ms | 650 ms |
-| Every triangle painted | 2379 ms | 1958 ms (only the vertices are scanned) |
-| Only the last triangle painted | 1869 ms | 1172 ms |
+**Some parts are read twice.** When a list the scanner marked is not taken by the reader (for example a list inside foreign content, or with its prefix bound to another namespace in a child element), or when the marked copy fails to parse, the part is read again from the original text, after the scan and the failed attempt. The scan's time grows in step with the part's size, so the bytes that [`ReadLimits`](#reading-files-you-do-not-trust) allows bound it too.
 
-In these files, painting takes away most of the gain without making reading slower than without the feature.
+**Unmodelled content loses the speed-up.** The scanner reads a list only if every entry has nothing but the attributes the library models. One unknown attribute or child element on any entry, such as PrusaSlicer's painting data (`slic3rpe:mmu_segmentation` on `<triangle>`) or other foreign content, leaves that whole list to the generic reader, after the time spent scanning it up to that entry. So the triangles of a painted object are read without the speed-up, while its vertices and the other lists of the file still get it.
 
 ### Default Features
 
