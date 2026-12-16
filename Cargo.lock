@@ -1486,6 +1486,7 @@ dependencies = [
  "compact_str 0.10.0",
  "instant-xml",
  "lexical-core",
+ "memchr",
  "once_cell",
  "pretty_assertions",
  "serde-roxmltree",

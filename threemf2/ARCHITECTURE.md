@@ -190,6 +190,7 @@ The `Error` enum is a unified error type for all package I/O operations, using `
 - **Strategy**: Streaming XML parser. Reads XML incrementally without building a full DOM tree.
 - **Pros**: Lower peak memory usage. Suitable for large files.
 - **Fast paths**: List entries are read by `fast_item!` code that matches attributes by name and parses each value with `XmlValue::from_xml_bytes` (`types.rs`: `lexical-core` after trimming the XML whitespace around the value, which the schemas allow), instead of going through the derive's generic machinery. `Double`'s `FromXml` uses the same function. Entries are read strictly, as the schemas say: a missing required attribute or an invalid value fails the entry, and a failed entry fails its list (skipping it would shift the indices that triangles and other entries point to).
+- **Fast list reading (`experimental-fast-read`)**: Before the text of a model or layer part goes to instant-xml, `xml/fast_lists.rs` finds the numerous lists (mesh, slice, displacement, beam lattice and toolpath segment entries) with `memchr`, builds their entries straight from the bytes, and parses a copy of the text without them; `xml_list!` and `xml_struct!` take the entries back by a marker attribute. Lists in any other form, and parts that already hold the marker name, are read by instant-xml alone, and a copy that fails to parse or leaves a list untaken is read again from the original text, so the result is the same. Without the feature, a stand-in module in `xml/mod.rs` reads with instant-xml alone.
 - **Feature**: `read` (for deserialization), `write` (for serialization).
 
 ---
@@ -298,6 +299,7 @@ The crate uses Cargo features to control compilation of serialization, package I
 | **Package I/O**     | `package-write`, `package-read`, `package-lazy-read`, `package-any` | Controls which ZIP I/O types and methods are compiled; `package-any` also keeps the archive files that are not package parts.                              |
 | **Foreign content** | `any`, `any-unbounded-read` | Keeps foreign XML content when reading and writes it back; `any-unbounded-read` also keeps the content outside the `##other` rule, read-only (see [Section 7](#7-foreign-content-any-feature)). |
 | **Utility**         | `uuid`                                              | Enables UUID validation for Production extension data.                              |
+| **Experimental**    | `experimental-fast-read` | Reads the numerous lists with a byte scanner before instant-xml (see [Section 5](#5-serialization-strategy)); may change or be removed in a minor release. |
 
 ### 9.2. Default features
 
@@ -319,6 +321,7 @@ This gives users a full-featured crate with eager + lazy reading and writing out
 package-write                    # requires write
 package-read                     # requires read
 package-lazy-read                # requires package-read
+experimental-fast-read           # requires read
 ```
 
 ### 9.4. Gating pattern

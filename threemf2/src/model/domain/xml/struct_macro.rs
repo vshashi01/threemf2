@@ -135,6 +135,17 @@ macro_rules! xml_struct {
                 while let Some(node) = deserializer.next() {
                     match node? {
                         Node::Attribute(attr) => {
+                            // A list the fast path already read (see `fast_lists`).
+                            $($(
+                                if rt::FAST_LISTS
+                                    && attr.prefix.is_none()
+                                    && attr.local == rt::FAST_LIST_MARKER
+                                    && let Some(items) = rt::take_fast_list::<$ity>(&attr.value)
+                                {
+                                    $ifield = items;
+                                    continue;
+                                }
+                            )*)?
                             let id = deserializer.attribute_id(&attr)?;
                             $(
                                 let (ns, name) = rt::xml_struct!(@attribute $afield $($aspec)?);

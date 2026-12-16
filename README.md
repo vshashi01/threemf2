@@ -88,6 +88,8 @@ let package = ThreemfPackage::from_reader_with_limits(file, true, limits)?;
 
 `ThreemfPackageLazyReader::from_reader_with_limits` applies the file limit to each file it reads and the package limit to everything it keeps: what it reads when opening the package and each file it keeps afterwards.
 
+Leave the `experimental-fast-read` feature off when reading untrusted input (see [its caveats](#caveats-of-experimental-fast-read)).
+
 ### Building a 3MF file
 
 ```rust
@@ -195,6 +197,22 @@ This crate uses optional Cargo features to control functionality. Enable only wh
 
 - `uuid` — Enable UUID validation for Production extension data (requires the `uuid` crate)
 
+### Experimental Features
+
+These may change or be removed in a minor release.
+
+- `experimental-fast-read` — Read the numerous lists (mesh, slice, displacement and beam lattice entries, and the entries of toolpath layer segments) straight from the bytes before the text goes to instant-xml, about 3× faster for mesh, slice and toolpath layer files. Used by the package readers and `Layer::from_xml`; lists in any other form are read as before, and the models read are the same. Requires `read`. Not enabled by default. See the caveats below.
+
+#### Caveats of `experimental-fast-read`
+
+**Use it only for files you trust.** The byte scanner is new code. It gives up on anything it does not fully understand, and it is fuzzed, but for hours rather than years, and it has not had the use that instant-xml has. For uploads and other untrusted input, read without this feature.
+
+**It costs memory.** While instant-xml reads the text with the scanned lists marked, the part is in memory twice: as the original text, and as the marked copy (the text without the scanned entries) with the scanned entries next to it.
+
+**Some parts are read twice.** When a list the scanner marked is not taken by the reader (for example a list inside foreign content, or with its prefix bound to another namespace in a child element), or when the marked copy fails to parse, the part is read again from the original text, after the scan and the failed attempt. The scan's time grows in step with the part's size, so the bytes that [`ReadLimits`](#reading-files-you-do-not-trust) allows bound it too.
+
+**Unmodelled content loses the speed-up.** The scanner reads a list only if every entry has nothing but the attributes the library models. One unknown attribute or child element on any entry, such as PrusaSlicer's painting data (`slic3rpe:mmu_segmentation` on `<triangle>`) or other foreign content, leaves that whole list to the generic reader, after the time spent scanning it up to that entry. So the triangles of a painted object are read without the speed-up, while its vertices and the other lists of the file still get it.
+
 ### Default Features
 
 `package-write`, `package-read`, `package-lazy-read`, `write`, `read`
@@ -257,6 +275,25 @@ Benchmarks are located in the `threemf2-benches` crate. To run them, use `cargo 
 - **beam_lattice** — Benchmarks reading a generated model with a large beam lattice (100,000 beams and 100,000 balls).
 
 Enable the `any` feature of `threemf2-benches` (`--features any`) to measure reading with foreign content kept.
+
+## Fuzzing
+
+The `threemf2-fuzz` crate has fuzz targets for the readers, run with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) on a nightly toolchain. It is kept out of the workspace, so the stable builds do not need libFuzzer.
+
+- **model** — Reads arbitrary text as a model with instant-xml; it must never panic.
+- **layer** — Reads arbitrary text as a toolpath layer; `Layer::from_xml` must give the same result as instant-xml alone.
+- **package** — Reads arbitrary bytes as a package with the eager and the lazy reader, under small read limits; they must never panic.
+- **fast_read** — Reads arbitrary text as the root model of a package and checks it against instant-xml alone (requires `--features experimental-fast-read`).
+
+Run a target from the repository root, starting from its seed files:
+
+```bash
+cargo install cargo-fuzz
+mkdir -p threemf2-fuzz/corpus/fast_read
+cargo +nightly fuzz run --fuzz-dir threemf2-fuzz --features experimental-fast-read fast_read threemf2-fuzz/corpus/fast_read threemf2-fuzz/seeds/model
+```
+
+The seeds are in `threemf2-fuzz/seeds/` (`model` for `model` and `fast_read`, `layer`, `package`). libFuzzer saves the new inputs it finds in the first folder, `threemf2-fuzz/corpus/<target>`, which git ignores and which must exist before the run. Pass `-- -max_total_time=<seconds>` to stop after a while. Crashing inputs are saved in `threemf2-fuzz/artifacts/<target>/`. On Windows (MSVC), the MSVC folder with `clang_rt.asan_dynamic-x86_64.dll` (`VC\Tools\MSVC\<version>\bin\Hostx64\x64`) must be on `PATH`.
 
 ## API Overview
 

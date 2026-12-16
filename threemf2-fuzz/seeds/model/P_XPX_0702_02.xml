@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p" unit="millimeter" xml:lang="en-US">
+    <metadata name="Copyright">Copyright (c) 2018 3MF Consortium. All rights reserved.</metadata>
+    <metadata name="Description">3MF Test Case - Do not modify</metadata>
+    <resources>
+        <object id="3" p:UUID="cb828680-8895-4e08-a1fc-be63e033df15">
+            <components>
+                <component objectid="4" p:UUID="cb828680-8895-4e08-a1fc-be63e033df16" p:path="/3D/midway.model"/>
+            </components>
+        </object>
+    </resources>
+    <build p:UUID="fe3b9acc-c5b4-4c2b-8715-0435131a85de">
+        <item objectid="3" p:UUID="e9e25302-6428-402e-8633-cc95528d0ed2" transform="1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 33.8000 30.2500 50.1000"/>
+    </build>
+</model>

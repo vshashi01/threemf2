@@ -17,7 +17,7 @@ use crate::{
 
 use crate::model::domain::model::Model;
 #[cfg(feature = "package-read")]
-use crate::model::domain::skipped::{SkippedContent, record_skipped};
+use crate::model::domain::skipped::SkippedContent;
 
 use std::ffi::OsStr;
 use std::io::{Read, Seek};
@@ -64,7 +64,7 @@ impl XmlDeserializer {
         let (model, skipped) = match self {
             #[cfg(feature = "package-read")]
             XmlDeserializer::MemoryOptimized => {
-                record_skipped(|| instant_xml::from_str::<Model>(xml_string))
+                crate::model::domain::xml::fast_lists::read_model(xml_string)
             }
         };
 
