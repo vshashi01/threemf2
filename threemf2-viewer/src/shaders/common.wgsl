@@ -26,8 +26,17 @@ struct Settings {
     back_face_color: vec4f,
     lattice_color: vec4f,
     wireframe_color: vec4f,
+    // The plane of the section view: its normal, which points to the side that is cut off, and its distance
+    // from the origin. The normal is 0 without one
+    section: vec4f,
     // What to draw, one of the constants below
     output: u32,
+    // Which surfaces to draw, one of the constants below
+    layer: u32,
+    // How visible the nodes with the flag SEE_THROUGH are
+    opacity: f32,
+    // 1 if there are colors of the model to see through
+    transparency: u32,
 }
 
 struct Globals {
@@ -53,10 +62,21 @@ const LATTICE_COLOR: u32 = 8u;
 const OUTPUT_NODES: u32 = 1u;
 const OUTPUT_SELECTION: u32 = 2u;
 
+// Which surfaces to draw. 0 stands for all of them
+const LAYER_OPAQUE: u32 = 1u;
+const LAYER_SEE_THROUGH: u32 = 2u;
+
+// Surfaces that hide less than this are drawn as see-through
+const OPAQUE_FROM: f32 = 0.999;
+// Colors of the model are never less visible than this, or objects could disappear
+const MIN_OPACITY: f32 = 0.1;
+
 // Flags of the nodes, see `tree.rs`
 const SELECTED: u32 = 1u;
 const HIDDEN: u32 = 2u;
 const HAS_SELECTED: u32 = 4u;
+const SEE_THROUGH: u32 = 8u;
+const HAS_SEE_THROUGH: u32 = 16u;
 
 // A vertex that is not in the image
 const NOWHERE: vec4f = vec4f(0.0, 0.0, -1.0, 1.0);
@@ -91,7 +111,12 @@ fn is_hidden(o: u32) -> bool {
     let flags = nodes[object_node(o)];
     let is_left_out = globals.settings.output == OUTPUT_SELECTION
         && (flags & (SELECTED | HAS_SELECTED)) == 0u;
-    return (flags & HIDDEN) != 0u || is_left_out;
+    let layer = globals.settings.layer;
+    let is_in_other_layer = (layer == LAYER_OPAQUE && (flags & SEE_THROUGH) != 0u)
+        || (layer == LAYER_SEE_THROUGH
+            && globals.settings.transparency == 0u
+            && (flags & (SEE_THROUGH | HAS_SEE_THROUGH)) == 0u);
+    return (flags & HIDDEN) != 0u || is_left_out || is_in_other_layer;
 }
 
 fn clip_triangles(o: u32) -> u32 { return words[o + 35u]; }
@@ -200,6 +225,35 @@ struct Span {
 
 const EMPTY: Span = Span(FAR_AWAY, -FAR_AWAY);
 
+// ---- The section view
+
+// Returns the stretch of a ray in front of the camera that the section view leaves.
+fn kept_span(ray: LocalRay) -> Span {
+    let plane = globals.settings.section;
+    let speed = dot(plane.xyz, ray.direction);
+    let room = plane.w - dot(plane.xyz, ray.origin);
+    var span = Span(near_plane(), far_plane());
+    if speed < 0.0 {
+        span.start = max(span.start, room / speed);
+    } else if speed > 0.0 {
+        span.end = min(span.end, room / speed);
+    } else if room < 0.0 {
+        return EMPTY;
+    }
+    return span;
+}
+
+// Returns true if the ray starts at the plane of the section view, and the depth is there. A solid
+// that is found there is cut open.
+fn is_at_section(kept: Span, t: f32) -> bool {
+    return kept.start > near_plane() && t <= kept.start;
+}
+
+fn is_cut_off(world: vec3f) -> bool {
+    let plane = globals.settings.section;
+    return dot(plane.xyz, world) > plane.w;
+}
+
 // Returns the stretch of a ray inside a box.
 fn box_span(ray: LocalRay, low: vec3f, high: vec3f) -> Span {
     let direction = select(ray.direction, vec3f(1e-20), abs(ray.direction) < vec3f(1e-20));
@@ -225,19 +279,41 @@ fn shade(color: vec3f, normal: vec3f, view: vec3f) -> vec4f {
     return vec4f(min(color * (0.15 + diffuse + specular), vec3f(1.0)), 1.0);
 }
 
-// Returns what to draw for a point of an object.
-fn draw_point(node: u32, color: vec3f, normal: vec3f, view: vec3f) -> vec4f {
+// Returns how much a surface hides of what is behind it.
+fn surface_opacity(node: u32, alpha: f32) -> f32 {
+    return alpha * select(1.0, globals.settings.opacity, (nodes[node] & SEE_THROUGH) != 0u);
+}
+
+// What to draw for a point of an object. The coverage only has a target for see-through surfaces.
+struct Drawn {
+    color: vec4f,
+    coverage: vec4f,
+}
+
+// Returns what to draw for a point of an object at a depth.
+fn draw_point(node: u32, color: vec4f, normal: vec3f, view: vec3f, t: f32) -> Drawn {
+    let opacity = surface_opacity(node, color.a);
+    let layer = globals.settings.layer;
+    if layer != 0u && (layer == LAYER_SEE_THROUGH) != (opacity < OPAQUE_FROM) {
+        discard;
+    }
     if globals.settings.output == OUTPUT_NODES {
-        return unpack4x8unorm(node);
+        return Drawn(unpack4x8unorm(node), vec4f(1.0));
     }
     if globals.settings.output == OUTPUT_SELECTION {
         // The other parts of a boolean shape
         if (nodes[node] & SELECTED) == 0u {
             discard;
         }
-        return vec4f(1.0);
+        return Drawn(vec4f(1.0), vec4f(1.0));
     }
-    return shade(color, normal, view);
+    let shaded = shade(color.rgb, normal, view);
+    if layer != LAYER_SEE_THROUGH {
+        return Drawn(shaded, vec4f(1.0));
+    }
+    // See `see_through.wgsl`. Nearer surfaces count more, but those behind them still have to be visible
+    let weight = exp2(-4.0 * clamp(t / far_plane(), 0.0, 1.0));
+    return Drawn(vec4f(shaded.rgb, 1.0) * (opacity * weight), vec4f(opacity));
 }
 
 // Returns a normal that can be used, facing the camera if there is none.
@@ -251,7 +327,14 @@ fn usable_normal(normal: vec3f, view: vec3f) -> vec3f {
 
 struct RayOut {
     @location(0) color: vec4f,
+    @location(1) coverage: vec4f,
     @builtin(frag_depth) depth: f32,
+}
+
+// Returns what to draw for a point that was found by a ray.
+fn draw_ray_point(node: u32, color: vec4f, normal: vec3f, view: vec3f, t: f32) -> RayOut {
+    let drawn = draw_point(node, color, normal, view, t);
+    return RayOut(drawn.color, drawn.coverage, depth_value(t));
 }
 
 // ---- Boxes around the objects that are found by rays
@@ -301,7 +384,10 @@ fn vertex_object_box(
     @builtin(vertex_index) vertex: u32,
     @builtin(instance_index) instance: u32,
 ) -> BoxOut {
-    let o = object_position(instance);
+    return object_box(object_position(instance), vertex);
+}
+
+fn object_box(o: u32, vertex: u32) -> BoxOut {
     if is_hidden(o) {
         return BoxOut(NOWHERE, o, 0u);
     }

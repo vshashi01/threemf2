@@ -20,7 +20,7 @@ use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2_thumbnail::{Bounds, Scene, ThumbnailConfig, ThumbnailGenerator, from_fn};
 use threemf2_viewer::{
-    Camera, Error, Renderer, SceneData, Selection, Settings, ShaderSurface, request_device,
+    Camera, Error, Renderer, SceneData, Section, Selection, Settings, ShaderSurface, request_device,
 };
 
 const SIZE: u32 = 256;
@@ -806,4 +806,280 @@ fn test_picking_and_selection() {
     // The boxes belong to the nodes that have something to show
     let nodes: Vec<_> = data.boxes().iter().map(|b| b.node).collect();
     assert!([1, 2, 3, 4].iter().all(|node| nodes.contains(node)) && !nodes.contains(&0));
+}
+
+/// Counts the pixels that are clearly different.
+fn count_different(a: &[u8], b: &[u8]) -> usize {
+    let pairs = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0);
+    pairs
+        .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 24))
+        .count()
+}
+
+fn save(name: &str, pixels: &[u8]) {
+    if let Ok(folder) = std::env::var("VIEWER_TEST_IMAGES") {
+        let image = image::RgbaImage::from_raw(SIZE, SIZE, pixels.to_vec()).unwrap();
+        image.save(format!("{folder}/{name}.png")).unwrap();
+    }
+}
+
+/// The color of a pixel, given by fractions of the image from its top left corner.
+fn color_at(pixels: &[u8], x: f32, y: f32) -> [u8; 3] {
+    let [x, y] = [x, y].map(|e| (e * SIZE as f32) as usize);
+    let start = 4 * (y * SIZE as usize + x);
+    pixels[start..start + 3].try_into().unwrap()
+}
+
+const SECTIONS: [[f32; 3]; 5] = [
+    [1.0, 0.0, 0.0],
+    [0.0, -1.0, 0.0],
+    [0.0, 0.0, 1.0],
+    [0.5, -0.8, 0.4],
+    // Cuts off the back
+    [-0.5, 0.8, -0.4],
+];
+
+/// A hollow ball looks the same as a mesh, a boolean shape and an implicit surface, wherever it is cut
+#[test]
+fn test_section_through_all_kinds() {
+    let hollow = |model: &mut ModelBuilder| {
+        let (mut vertices, mut triangles) = ball(20.0);
+        let (inner, inner_triangles) = ball(12.0);
+        let first = vertices.len();
+        vertices.extend(inner);
+        triangles.extend(
+            inner_triangles
+                .iter()
+                .map(|[a, b, c]| [a, c, b].map(|i| i + first)),
+        );
+        add_mesh(model, (vertices, triangles))
+    };
+    let mesh = package(None, hollow);
+    let mirrored = package(
+        Some(&[-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]),
+        hollow,
+    );
+    let boolean = package(None, |model| {
+        let outer = add_mesh(model, ball(20.0));
+        let inner = add_mesh(model, ball(12.0));
+        let zero = translation(0.0, 0.0, 0.0);
+        add_boolean(model, outer, Difference, &[(inner, zero)])
+    });
+    let surface = ShaderSurface::new(
+        "fn surface_value(p: vec3f) -> f32 {
+            return max(length(p) - 20.0, 12.0 - length(p));
+        }",
+        [-20.0; 3],
+        [20.0; 3],
+    )
+    .with_max_slope(1.0);
+    let data = |package| SceneData::new(&Scene::from_package(package).unwrap(), &[]).unwrap();
+    let scenes = [
+        ("mesh", data(&mesh)),
+        ("mirrored", data(&mirrored)),
+        ("boolean", data(&boolean)),
+        (
+            "implicit",
+            SceneData::new(&Scene::new(), &[surface]).unwrap(),
+        ),
+    ];
+
+    for (i, normal) in SECTIONS.into_iter().enumerate() {
+        for position in [0.35, 0.6] {
+            let mut first = None;
+            for (name, data) in &scenes {
+                let settings = Settings {
+                    section: Some(Section::new(data.bounds(), normal, position)),
+                    ..Default::default()
+                };
+                // From the front, all of them have the same size in the image
+                let angles = [90.0, 0.0];
+                let Some(pixels) =
+                    with_renderer(|renderer| draw(renderer, data, angles, &settings))
+                else {
+                    return;
+                };
+                save(&format!("section-{name}-{i}-{position}"), &pixels);
+                let first = first.get_or_insert_with(|| pixels.clone());
+                let different = count_different(first, &pixels);
+                println!("{name}, {normal:?}, {position}: {different} pixels differ");
+                // The meshes are only nearly round
+                assert!(different < 700, "{name}, {normal:?}: {different}");
+            }
+        }
+    }
+}
+
+/// The cut is flat, and nothing is left in front of it
+#[test]
+fn test_section_of_lattices_and_colors() {
+    let package = package(None, |model| {
+        let materials = model.add_base_materials(|group| {
+            group
+                .add_base("green", "#00FF00")
+                .add_base("red", "#FF0000");
+        });
+        let (vertices, triangles) = cuboid([-15.0; 3], [15.0; 3]);
+        let cube = model
+            .add_mesh_object(|mesh| {
+                mesh.pid(materials).pindex(0);
+                mesh.add_vertices(&vertices).add_triangles(&triangles);
+                Ok(())
+            })
+            .unwrap();
+        // A beam along x and a ball in the holes of the cube
+        let hole = add_mesh(model, cuboid([-20.0, -10.0, -10.0], [20.0, 10.0, 10.0]));
+        let lattice = model
+            .add_mesh_object(|mesh| {
+                mesh.pid(materials).pindex(1);
+                mesh.add_vertices(&[[-14.0, 0.0, 0.0], [14.0, 0.0, 0.0]])
+                    .add_beam_lattice(|lattice| {
+                        lattice.radius(5.0).add_beams(&[(0, 1)]);
+                    });
+                Ok(())
+            })
+            .unwrap();
+        let zero = translation(0.0, 0.0, 0.0);
+        let shape = add_boolean(model, cube, Difference, &[(hole, zero)]);
+        model
+            .add_components_object(|components| {
+                components.add_component(shape).add_component(lattice);
+                Ok(())
+            })
+            .unwrap()
+    });
+    let data = SceneData::new(&Scene::from_package(&package).unwrap(), &[]).unwrap();
+    let section = |position| Settings {
+        section: Some(Section::new(data.bounds(), [1.0, 0.0, 0.0], position)),
+        ..Default::default()
+    };
+    with_renderer(|renderer| {
+        // Seen from the right side, straight at the cut
+        let cut = draw(renderer, &data, [180.0, 0.0], &section(0.5));
+        save("section-lattice", &cut);
+        let [ring, hole, beam] = [0.12, 0.25, 0.5].map(|x| color_at(&cut, x, 0.5));
+        assert_eq!(ring, [0, 255, 0]);
+        assert_eq!(hole, [245; 3]);
+        assert_eq!(beam, [255, 0, 0]);
+
+        // Everything and nothing
+        let whole = draw(renderer, &data, [150.0, 20.0], &Settings::default());
+        assert!(draw(renderer, &data, [150.0, 20.0], &section(1.0)) == whole);
+        let nothing = draw(renderer, &data, [150.0, 20.0], &section(0.0));
+        let background = |pixel: &&[u8; 4]| pixel[0] == 245;
+        let left =
+            SIZE.pow(2) as usize - nothing.as_chunks::<4>().0.iter().filter(background).count();
+        // An edge exactly in the plane can still touch a pixel
+        assert!(left < 10, "{left}");
+
+        // The base of the shape is what was cut open
+        let mut camera = Camera::new(&data);
+        camera.set_angles(180.0, 0.0);
+        camera.fit(1.0);
+        let pixel = [SIZE * 12 / 100, SIZE / 2];
+        let settings = section(0.5);
+        let picked = renderer.pick([SIZE; 2], &camera, &settings, pixel);
+        assert_eq!(pollster::block_on(picked).unwrap(), Some(2));
+    });
+}
+
+/// Red, half visible, in front of blue
+#[test]
+fn test_see_through() {
+    let package = package(None, |model| {
+        let colors = model.add_color_group(|group| {
+            group.add_color(Color::from_hex("#FF000080").unwrap());
+        });
+        let (vertices, triangles) = cuboid([-10.0, -20.0, -10.0], [10.0, -10.0, 10.0]);
+        let front = model
+            .add_mesh_object(|mesh| {
+                mesh.pid(colors).pindex(0);
+                mesh.add_vertices(&vertices).add_triangles(&triangles);
+                Ok(())
+            })
+            .unwrap();
+        let middle = add_mesh(model, cuboid([-6.0, -5.0, -6.0], [6.0, 5.0, 6.0]));
+        let hole = add_mesh(model, cuboid([-2.0, -9.0, -2.0], [2.0, 9.0, 2.0]));
+        let zero = translation(0.0, 0.0, 0.0);
+        let shape = add_boolean(model, middle, Difference, &[(hole, zero)]);
+        model
+            .add_components_object(|components| {
+                components.add_component(front).add_component(shape);
+                Ok(())
+            })
+            .unwrap()
+    });
+    let data = SceneData::new(&Scene::from_package(&package).unwrap(), &[]).unwrap();
+    let mix = |a: [u8; 3], b: [u8; 3], part: f32| {
+        [0, 1, 2].map(|i| (f32::from(a[i]) * part + f32::from(b[i]) * (1.0 - part)).round() as u8)
+    };
+    let assert_near = |a: [u8; 3], b: [u8; 3]| {
+        assert!(
+            a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3),
+            "{a:?} {b:?}"
+        );
+    };
+    let red = [255, 0, 0];
+    let half = 128.0 / 255.0;
+    let background = [245; 3];
+
+    with_renderer(|renderer| {
+        let solid = Settings::default();
+        let settings = Settings {
+            transparency: true,
+            ..solid
+        };
+        let front = [90.0, 0.0];
+        let image = draw(renderer, &data, front, &solid);
+        assert_eq!(color_at(&image, 0.5, 0.5), red);
+
+        let image = draw(renderer, &data, front, &settings);
+        save("see-through", &image);
+        assert_near(color_at(&image, 0.15, 0.5), mix(red, background, half));
+        // Through the hole
+        assert_near(color_at(&image, 0.5, 0.5), mix(red, background, half));
+        let image_behind = {
+            let mut hidden = Selection::default();
+            hidden.hidden.insert(1);
+            renderer.select(data.tree(), &hidden);
+            let mut camera = Camera::new(&data);
+            camera.set_angles(90.0, 0.0);
+            camera.fit(1.0);
+            renderer
+                .render_to_pixels([SIZE; 2], &camera, &settings)
+                .unwrap()
+        };
+        let blue = color_at(&image_behind, 0.35, 0.5);
+        assert!(blue[2] > 200 && blue[0] < 150, "{blue:?}");
+        assert_near(color_at(&image, 0.35, 0.5), mix(red, blue, half));
+
+        // Both are see-through. The one in front counts more
+        let mut camera = Camera::new(&data);
+        camera.set_angles(90.0, 0.0);
+        camera.fit(1.0);
+        let mut selection = Selection {
+            see_through: [2].into(),
+            ..Default::default()
+        };
+        renderer.select(data.tree(), &selection);
+        let image = renderer
+            .render_to_pixels([SIZE; 2], &camera, &settings)
+            .unwrap();
+        save("see-through-both", &image);
+        let color = color_at(&image, 0.35, 0.5);
+        let exact = mix(red, mix(blue, background, 0.3), half);
+        println!("two layers: {color:?}, exact {exact:?}");
+        assert!(color.iter().zip(exact).all(|(a, b)| a.abs_diff(b) < 30));
+
+        // Clicks go through to what is solid, and find see-through objects otherwise
+        selection.see_through = [1].into();
+        renderer.select(data.tree(), &selection);
+        let pick = |renderer: &Renderer, x: f32| {
+            let pixel = [(x * SIZE as f32) as u32, SIZE / 2];
+            pollster::block_on(renderer.pick([SIZE; 2], &camera, &solid, pixel)).unwrap()
+        };
+        assert_eq!(pick(renderer, 0.35), Some(3));
+        assert_eq!(pick(renderer, 0.15), Some(1));
+        assert_eq!(pick(renderer, 0.01), None);
+    });
 }

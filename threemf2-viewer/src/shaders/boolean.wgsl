@@ -231,7 +231,8 @@ fn can_start(o: u32, event: Event) -> bool {
     return event.change > 0;
 }
 
-// Returns the first point after `from_t` inside the shape.
+// Returns the first point after `from_t` inside the shape. If the shape is already around the start, the
+// result is at `from_t` and has the part that is there.
 fn first_boolean_hit(o: u32, ray: LocalRay, from_t: f32) -> Event {
     let nothing = Event(FAR_AWAY, 0u, 0, 0u, 0u);
     let level_count = words[o + 41u];
@@ -240,6 +241,9 @@ fn first_boolean_hit(o: u32, ray: LocalRay, from_t: f32) -> Event {
     // How many stretches of each level the ray is in. Level 0 is the innermost base
     var depths: array<i32, MAX_LEVELS + 1u>;
     var surface = nothing;
+    // Where the ray entered the innermost base and any part that was added to it
+    var base = nothing;
+    var added = nothing;
 
     first_event = Event(-FAR_AWAY, 0u, 0, 0u, 0u);
     for (var round = 0u; round < MAX_ROUNDS; round++) {
@@ -258,6 +262,14 @@ fn first_boolean_hit(o: u32, ray: LocalRay, from_t: f32) -> Event {
             depths[part_level(event.part)] += event.change;
             if can_start(o, event) {
                 surface = event;
+            }
+            if event.change > 0 {
+                let level = part_level(event.part);
+                if level == 0u {
+                    base = event;
+                } else if operation(o, level) == UNION {
+                    added = event;
+                }
             }
             if i + 1u < event_count && events[i + 1u].t - event.t <= shortest {
                 continue;
@@ -281,8 +293,13 @@ fn first_boolean_hit(o: u32, ray: LocalRay, from_t: f32) -> Event {
             if event.t >= from_t {
                 return surface;
             }
-            // The camera is inside. The solid is cut open there if it does not end before
+            // The start is inside. The solid is cut open there if it does not end before
             if i + 1u >= event_count || events[i + 1u].t > from_t {
+                if depths[0] > 0 {
+                    surface = base;
+                } else {
+                    surface = added;
+                }
                 surface.t = from_t;
                 return surface;
             }
@@ -299,8 +316,9 @@ fn fragment_boolean(in: BoxOut) -> RayOut {
     let o = in.object;
     let world = world_ray(in.position);
     let ray = to_local(world, o);
-    let hit = first_boolean_hit(o, ray, near_plane());
-    if hit.t >= far_plane() {
+    let kept = kept_span(world);
+    let hit = first_boolean_hit(o, ray, kept.start);
+    if hit.t >= kept.end {
         discard;
     }
 
@@ -315,6 +333,8 @@ fn fragment_boolean(in: BoxOut) -> RayOut {
         let lattice_hit = LatticeHit(hit.t, hit.shape_part, hit.item);
         normal = lattice_normal(part, lattice_hit, p);
         color = lattice_color(part, lattice_hit, p);
+    } else if is_at_section(kept, hit.t) {
+        color = solid_color(object_paint(part));
     } else {
         normal = triangle_normal(object_data(part), hit.item);
         // Half of the normal is the area of the triangle. In world space it is scaled by the
@@ -331,10 +351,10 @@ fn fragment_boolean(in: BoxOut) -> RayOut {
         normal = -normal;
     }
     normal = usable_normal(normal, view);
-    return RayOut(
-        draw_point(object_node(part), object_color(o, color), normal, view),
-        depth_value(hit.t),
-    );
+    if is_at_section(kept, hit.t) {
+        normal = globals.settings.section.xyz;
+    }
+    return draw_ray_point(object_node(part), object_color(o, color), normal, view, hit.t);
 }
 
 // Returns the cross product of a step of length 1 to the right and one up, in the coordinates of a part.

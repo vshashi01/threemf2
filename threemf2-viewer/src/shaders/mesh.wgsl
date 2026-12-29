@@ -57,18 +57,82 @@ fn vertex_mesh(
     return out;
 }
 
+struct MeshPoint {
+    @location(0) color: vec4f,
+    @location(1) coverage: vec4f,
+}
+
 @fragment
-fn fragment_mesh(in: MeshOut) -> @location(0) vec4f {
+fn fragment_mesh(in: MeshOut) -> MeshPoint {
+    if is_cut_off(in.world) {
+        discard;
+    }
+    let node = object_node(in.object);
     let view = view_direction(in.world);
     let toward = dot(in.normal, view);
-    if toward > 0.0 {
-        let color = globals.settings.back_face_color.rgb;
-        return draw_point(object_node(in.object), color, -in.normal, view);
-    }
     let pixel = pixel_size(in.world);
-    let pixel_area = 0.5 * -toward / (pixel * pixel);
-    let color = paint_color(object_paint(in.object), in.triangle, in.weights, pixel_area);
-    return draw_point(object_node(in.object), object_color(in.object, color), in.normal, view);
+    let pixel_area = 0.5 * abs(toward) / (pixel * pixel);
+    let paint = paint_color(object_paint(in.object), in.triangle, in.weights, pixel_area);
+    var color = object_color(in.object, paint);
+    var normal = in.normal;
+    if toward > 0.0 {
+        // Other kinds of objects do not show their inside either
+        if surface_opacity(node, color.a) < OPAQUE_FROM {
+            discard;
+        }
+        color = vec4f(globals.settings.back_face_color.rgb, 1.0);
+        normal = -normal;
+    }
+    let t = dot(in.world - globals.camera.eye.xyz, globals.camera.forward.xyz);
+    let drawn = draw_point(node, color, normal, view, t);
+    return MeshPoint(drawn.color, drawn.coverage);
+}
+
+// Draws where the section view cuts through meshes, as boxes around those that reach across its plane.
+@vertex
+fn vertex_mesh_section(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) instance: u32,
+) -> BoxOut {
+    let o = object_position(instance);
+    let plane = globals.settings.section;
+    let low = object_min(o);
+    let high = object_max(o);
+    let center = transform_point(o + OUTWARD, 0.5 * (low + high));
+    // The normal in the coordinates of the object
+    let m = o + OUTWARD;
+    let normal = read_vec3(m) * plane.x + read_vec3(m + 4u) * plane.y + read_vec3(m + 8u) * plane.z;
+    let reach = dot(abs(normal), 0.5 * (high - low));
+    // An object that is flattened has no inside
+    let is_flat = all(read_vec3(o + INWARD) == vec3f(0.0));
+    if is_flat || !(abs(dot(plane.xyz, center) - plane.w) <= reach) {
+        return BoxOut(NOWHERE, o, 0u);
+    }
+    return object_box(o, vertex);
+}
+
+@fragment
+fn fragment_mesh_section(in: BoxOut) -> RayOut {
+    let o = in.object;
+    let world = world_ray(in.position);
+    let kept = kept_span(world);
+    let t = kept.start;
+    if !is_at_section(kept, t) || t >= far_plane() {
+        discard;
+    }
+    let ray = to_local(world, o);
+    // Everything that the ray leaves behind the plane without entering it there is cut open
+    if cross_mesh(ray, object_data(o), object_nodes(o), t, t) <= 0 {
+        discard;
+    }
+    let color = object_color(o, solid_color(object_paint(o)));
+    let normal = globals.settings.section.xyz;
+    return draw_ray_point(object_node(o), color, normal, normalize(world.direction), t);
+}
+
+struct LineOut {
+    @builtin(position) position: vec4f,
+    @location(0) world: vec3f,
 }
 
 // Draws the edges of the triangles as thin rectangles, 18 vertices for every triangle.
@@ -76,10 +140,11 @@ fn fragment_mesh(in: MeshOut) -> @location(0) vec4f {
 fn vertex_wireframe(
     @builtin(vertex_index) vertex: u32,
     @builtin(instance_index) instance: u32,
-) -> @builtin(position) vec4f {
+) -> LineOut {
+    let nothing = LineOut(NOWHERE, vec3f(0.0));
     let o = object_position(instance);
     if is_hidden(o) {
-        return NOWHERE;
+        return nothing;
     }
     let triangle = vertex / 18u;
     let edge = (vertex / 6u) % 3u;
@@ -88,22 +153,24 @@ fn vertex_wireframe(
         vec2f(0.0, -1.0), vec2f(1.0, 1.0), vec2f(0.0, 1.0),
     )[vertex % 6u];
 
-    let a = line_end(transform_point(o + OUTWARD, corner_position(o, triangle, edge)));
-    let b = line_end(transform_point(o + OUTWARD, corner_position(o, triangle, (edge + 1u) % 3u)));
+    let start = transform_point(o + OUTWARD, corner_position(o, triangle, edge));
+    let end = transform_point(o + OUTWARD, corner_position(o, triangle, (edge + 1u) % 3u));
+    let a = line_end(start);
+    let b = line_end(end);
     if a.w <= 0.0 || b.w <= 0.0 {
-        return NOWHERE;
+        return nothing;
     }
     let size = globals.settings.size;
     let along = (b.xy / b.w - a.xy / a.w) * size;
     let length = length(along);
     if length == 0.0 {
-        return NOWHERE;
+        return nothing;
     }
     let across = vec2f(-along.y, along.x) / length;
     var position = mix(a, b, corner.x);
     let offset = across * corner.y * globals.settings.line_width / size;
     position = vec4f(position.xy + offset * position.w, position.zw);
-    return position;
+    return LineOut(position, mix(start, end, corner.x));
 }
 
 // Moves a point of a line two pixels closer to the camera. A line reaches beyond the edge it stands
@@ -114,6 +181,9 @@ fn line_end(world: vec3f) -> vec4f {
 }
 
 @fragment
-fn fragment_wireframe() -> @location(0) vec4f {
+fn fragment_wireframe(in: LineOut) -> @location(0) vec4f {
+    if is_cut_off(in.world) {
+        discard;
+    }
     return vec4f(globals.settings.wireframe_color.rgb, 1.0);
 }

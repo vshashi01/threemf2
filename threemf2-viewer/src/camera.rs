@@ -73,6 +73,11 @@ impl Camera {
         [self.yaw, self.pitch]
     }
 
+    /// Returns the direction from the scene to the camera.
+    pub fn toward(&self) -> Vec3 {
+        axes(self.yaw, self.pitch)[2]
+    }
+
     /// Turns the camera around its target, by angles in degrees.
     pub fn orbit(&mut self, yaw: f32, pitch: f32) {
         self.set_angles(self.yaw + yaw, self.pitch + pitch);
@@ -129,6 +134,11 @@ impl Camera {
         }
         // Things without a size can only be shown from some distance
         self.height = self.height.max(self.bounds.radius() * 1e-3);
+    }
+
+    /// Returns how far apart things in the scene have to be to be told apart.
+    pub(crate) fn precision(&self) -> f32 {
+        self.bounds.radius() * 1e-5
     }
 
     pub(crate) fn uniform(&self, width: u32, height: u32) -> CameraUniform {

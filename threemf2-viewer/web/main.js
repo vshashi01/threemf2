@@ -83,6 +83,7 @@ async function show(name, load, isNew = true) {
   try {
     resize(1);
     await load(viewer);
+    if (isNew) resetSection();
     scale = 1;
     isFirst = true;
     showMessage("");
@@ -110,6 +111,7 @@ async function show(name, load, isNew = true) {
 let nodes = [];
 let selected = new Set();
 let hidden = new Set();
+let seeThrough = new Set();
 
 function showTree() {
   nodes = viewer.tree();
@@ -128,6 +130,7 @@ function showTree() {
 
   selected = new Set();
   hidden = new Set();
+  seeThrough = new Set();
   const list = nodes.length > 0 ? [listNodes(0, nodes.length)] : [];
   element("tree").replaceChildren(...list);
   // A single item is only a wrapper
@@ -205,11 +208,19 @@ function toggleNode(node, open = !node.list || node.list.hidden) {
   button.setAttribute("aria-expanded", String(open));
 }
 
+/// Returns whether a set has a node or something around it.
+function isInside(set, node) {
+  for (let other = node; other; other = other.parent) {
+    if (set.has(other.index)) return true;
+  }
+  return false;
+}
+
 function updateRow(node) {
-  let isOff = false;
-  for (let other = node; other; other = other.parent) isOff ||= hidden.has(other.index);
+  const isOff = isInside(hidden, node);
   const isSelected = selected.has(node.index);
   node.row.classList.toggle("off", isOff);
+  node.row.classList.toggle("see-through", isInside(seeThrough, node));
   node.row.classList.toggle("selected", isSelected);
   node.row.querySelector(".name").setAttribute("aria-pressed", String(isSelected));
 }
@@ -230,6 +241,24 @@ function select(index, adds) {
   updateRows();
   const list = [...selected];
   change((viewer) => viewer.select(list));
+}
+
+/// Makes the selection see-through, or solid if it is see-through already. Without a selection, this
+/// applies to everything.
+function toggleSeeThrough() {
+  const items = nodes.filter((node) => !node.parent).map((node) => node.index);
+  const targets = selected.size > 0 ? [...selected] : items;
+  if (targets.every((index) => isInside(seeThrough, nodes[index]))) {
+    for (const index of targets) {
+      for (let other = nodes[index]; other; other = other.parent) seeThrough.delete(other.index);
+      for (let inside = index; inside < nodes[index].end; inside++) seeThrough.delete(inside);
+    }
+  } else {
+    targets.forEach((index) => seeThrough.add(index));
+  }
+  updateRows();
+  const list = [...seeThrough];
+  change((viewer) => viewer.setSeeThrough(list));
 }
 
 /// Selects what is at a point of the window.
@@ -325,6 +354,50 @@ for (const [id, set] of [
     change((viewer) => viewer[set](target.checked)),
   );
 }
+
+element("see-through").addEventListener("click", toggleSeeThrough);
+
+// ---- The section view
+
+// Points to the side that is cut off, unless the other side is chosen
+let sectionNormal;
+
+function updateSection() {
+  if (!sectionNormal) {
+    change((viewer) => viewer.clearSection());
+    return;
+  }
+  // The plane stays where it is when the sides are swapped
+  const isFlipped = element("section-flip").checked;
+  const position = Number(element("section-position").value);
+  const normal = sectionNormal.map((value) => (isFlipped ? -value : value));
+  change((viewer) => viewer.setSection(...normal, isFlipped ? 1 - position : position));
+}
+
+function resetSection() {
+  element("section").value = "";
+  element("section-settings").hidden = true;
+  sectionNormal = undefined;
+  // After those that were chosen while the file was loading
+  updateSection();
+}
+
+element("section").addEventListener("change", ({ target }) => {
+  element("section-settings").hidden = target.value === "";
+  element("section-position").value = 0.5;
+  element("section-flip").checked = false;
+  if (target.value === "view") {
+    change((viewer) => {
+      sectionNormal = [...viewer.towardCamera()];
+      viewer.setSection(...sectionNormal, 0.5);
+    });
+    return;
+  }
+  sectionNormal = target.value ? target.value.split(",").map(Number) : undefined;
+  updateSection();
+});
+element("section-position").addEventListener("input", updateSection);
+element("section-flip").addEventListener("change", updateSection);
 
 // ---- Light and dark
 

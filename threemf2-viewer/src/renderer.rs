@@ -1,14 +1,15 @@
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 
 use bytemuck::{Pod, Zeroable};
-use glam::Vec4;
+use glam::{Vec3, Vec4};
 use wgpu::util::DeviceExt;
 
 use crate::Error;
 use crate::camera::{Camera, CameraUniform};
-use crate::scene_data::{Draw, SceneData};
+use crate::scene_data::{Draw, SceneBounds, SceneData};
 use crate::surface::ShaderSurface;
 use crate::tree::{ObjectTree, Selection};
 
@@ -23,11 +24,17 @@ const SCENE: &[&str] = &[
     include_str!("shaders/boolean.wgsl"),
 ];
 const IMPLICIT: &str = include_str!("shaders/implicit.wgsl");
+const SEE_THROUGH: &str = include_str!("shaders/see_through.wgsl");
 const RESOLVE: &str = include_str!("shaders/resolve.wgsl");
 
 /// The format that the scene is drawn in, before it is shrunk to its final size. The colors are sRGB,
 /// also while they are lit and averaged, as in the thumbnails.
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// The weighted colors of the see-through surfaces, and how much light they let through.
+const LAYER_FORMATS: [wgpu::TextureFormat; 2] = [
+    wgpu::TextureFormat::Rgba16Float,
+    wgpu::TextureFormat::R8Unorm,
+];
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 const MAX_SMOOTHING: u32 = 4;
@@ -58,6 +65,12 @@ pub struct Settings {
     pub wireframe: bool,
     /// Draws the surface of everything but beam lattices, which are always drawn.
     pub surface: bool,
+    /// Draws colors of the model that are not opaque as see-through. Thumbnails do not.
+    pub transparency: bool,
+    /// How visible the objects in [`Selection::see_through`] are, from 0.05 to 0.95.
+    pub opacity: f32,
+    /// Cuts the scene open.
+    pub section: Option<Section>,
     /// Smooths edges and thin parts by drawing the image this many times larger in both directions
     /// and shrinking it, from 1 to 4.
     pub smoothing: u32,
@@ -76,6 +89,9 @@ impl Default for Settings {
             model_colors: true,
             wireframe: false,
             surface: true,
+            transparency: false,
+            opacity: 0.3,
+            section: None,
             smoothing: 1,
         }
     }
@@ -92,9 +108,50 @@ impl Settings {
     }
 }
 
+/// A plane that cuts off a part of the scene. Solids are cut open there, with a flat face.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Section {
+    /// Points to the side that is cut off.
+    pub normal: [f32; 3],
+    /// How far the plane is from the center of the scene, along the normal.
+    pub distance: f32,
+}
+
+impl Section {
+    /// Creates a section through a scene. `position` goes from 0, where everything is cut off, to 1, where
+    /// everything is left.
+    pub fn new(bounds: &SceneBounds, normal: [f32; 3], position: f32) -> Self {
+        let direction = Vec3::from(normal).normalize_or_zero();
+        let reach = direction.abs().dot(bounds.half_size());
+        Self {
+            normal: direction.to_array(),
+            distance: (2.0 * position - 1.0) * reach,
+        }
+    }
+
+    /// Returns the plane for the shaders. Surfaces in the plane are not cut off, also with rounding.
+    fn uniform(&self, camera: &Camera) -> Vec4 {
+        let length = Vec3::from(self.normal).length();
+        if !(length.is_normal() && self.distance.is_finite()) {
+            return Vec4::ZERO;
+        }
+        let normal = Vec3::from(self.normal) / length;
+        normal.extend(self.distance + camera.precision())
+    }
+}
+
 // What to draw, see `shaders/common.wgsl`
 const OUTPUT_NODES: u32 = 1;
 const OUTPUT_SELECTION: u32 = 2;
+
+// Which surfaces to draw
+const LAYER_OPAQUE: u32 = 1;
+const LAYER_SEE_THROUGH: u32 = 2;
+
+/// The positions of the globals for the different passes of an image.
+const MAIN: usize = 0;
+const SELECTION: usize = 1;
+const SECOND_LAYER: usize = 2;
 
 /// Everything the shaders need besides the scene.
 #[repr(C)]
@@ -108,8 +165,12 @@ struct Globals {
     back_face_color: Vec4,
     lattice_color: Vec4,
     wireframe_color: Vec4,
+    /// The plane of the section view.
+    section: Vec4,
     output: u32,
-    padding: [u32; 3],
+    layer: u32,
+    opacity: f32,
+    transparency: u32,
 }
 
 impl Globals {
@@ -123,8 +184,13 @@ impl Globals {
             back_face_color: color(settings.back_face_color),
             lattice_color: color(settings.beam_lattice_color),
             wireframe_color: color(settings.wireframe_color),
+            section: settings
+                .section
+                .map_or(Vec4::ZERO, |section| section.uniform(camera)),
             output: 0,
-            padding: [0; 3],
+            layer: 0,
+            opacity: settings.opacity.clamp(0.05, 0.95),
+            transparency: 0,
         }
     }
 }
@@ -143,20 +209,30 @@ struct ResolveSettings {
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    globals: wgpu::Buffer,
-    /// Like `globals`, to draw where the selected objects are.
-    selection_globals: wgpu::Buffer,
+    /// For [`MAIN`], [`SELECTION`] and [`SECOND_LAYER`].
+    globals: [wgpu::Buffer; 3],
     layout: wgpu::BindGroupLayout,
     pipelines: Pipelines,
+    see_through: wgpu::RenderPipeline,
     resolve: Resolve,
     scene: Option<GpuScene>,
     target: Option<Target>,
 }
 
 struct Pipelines {
+    device: wgpu::Device,
     layout: wgpu::PipelineLayout,
-    mesh: wgpu::RenderPipeline,
+    module: wgpu::ShaderModule,
     wireframe: wgpu::RenderPipeline,
+    solid: SurfacePipelines,
+    /// Only created when something is see-through, as this takes a while.
+    see_through: OnceCell<SurfacePipelines>,
+}
+
+/// The pipelines for all kinds of surfaces.
+struct SurfacePipelines {
+    mesh: wgpu::RenderPipeline,
+    mesh_section: wgpu::RenderPipeline,
     lattice: wgpu::RenderPipeline,
     cut_lattice: wgpu::RenderPipeline,
     boolean: wgpu::RenderPipeline,
@@ -169,17 +245,20 @@ struct Resolve {
 }
 
 struct GpuScene {
-    bind_group: wgpu::BindGroup,
-    /// The same with the other globals.
-    selection_bind_group: wgpu::BindGroup,
+    /// One for each of the globals.
+    bind_groups: [wgpu::BindGroup; 3],
     has_selection: bool,
+    has_see_through: bool,
+    /// Whether some colors of the model can be seen through.
+    has_transparency: bool,
     /// The flags of every node of the tree.
     nodes: wgpu::Buffer,
     meshes: Vec<Draw>,
     lattices: Vec<Draw>,
     cut_lattices: Vec<Draw>,
     booleans: Vec<Draw>,
-    surfaces: Vec<(Draw, wgpu::RenderPipeline)>,
+    /// With the pipelines for solid and see-through surfaces.
+    surfaces: Vec<(Draw, [wgpu::RenderPipeline; 2])>,
 }
 
 /// The images that the scene is drawn into.
@@ -190,6 +269,8 @@ struct Target {
     depth: wgpu::TextureView,
     /// Where the selected objects are, with a depth of its own.
     selection: Option<[wgpu::TextureView; 2]>,
+    /// What the see-through surfaces are added up in.
+    layers: Option<([wgpu::TextureView; 2], wgpu::BindGroup)>,
     resolve: wgpu::BindGroup,
 }
 
@@ -224,8 +305,7 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         };
-        let globals = uniform("globals");
-        let selection_globals = uniform("selection globals");
+        let globals = ["globals", "selection globals", "see-through globals"].map(uniform);
         let buffer_layout = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -245,14 +325,15 @@ impl Renderer {
             ],
         });
         let pipelines = Pipelines::new(&device, &layout);
+        let see_through = see_through_pipeline(&device);
         let resolve = Resolve::new(&device, format);
         Self {
             device,
             queue,
             globals,
-            selection_globals,
             layout,
             pipelines,
+            see_through,
             resolve,
             scene: None,
             target: None,
@@ -284,11 +365,11 @@ impl Renderer {
         let mut surfaces = Vec::with_capacity(data.surfaces.len());
         for (draw, surface) in &data.surfaces {
             let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let pipeline = self.pipelines.surface(&self.device, surface);
+            let pipelines = self.pipelines.surface(&self.device, surface);
             if let Some(error) = scope.pop().await {
                 return Err(Error::InvalidSurface(error.to_string()));
             }
-            surfaces.push((*draw, pipeline));
+            surfaces.push((*draw, pipelines));
         }
 
         let words = self
@@ -326,9 +407,10 @@ impl Renderer {
             })
         };
         self.scene = Some(GpuScene {
-            bind_group: bind_group(&self.globals),
-            selection_bind_group: bind_group(&self.selection_globals),
+            bind_groups: self.globals.each_ref().map(bind_group),
             has_selection: false,
+            has_see_through: false,
+            has_transparency: data.has_transparency,
             nodes,
             meshes: data.meshes.clone(),
             lattices: data.lattices.clone(),
@@ -343,6 +425,7 @@ impl Renderer {
     pub fn select(&mut self, tree: &ObjectTree, selection: &Selection) {
         if let Some(scene) = &mut self.scene {
             scene.has_selection = !selection.selected.is_empty();
+            scene.has_see_through = !selection.see_through.is_empty();
             let flags = selection.flags(tree);
             self.queue
                 .write_buffer(&scene.nodes, 0, bytemuck::cast_slice(&flags));
@@ -351,6 +434,8 @@ impl Renderer {
 
     /// Returns the node of the tree that is visible at a pixel of an image of the given size, or `None` for
     /// the background. For a boolean shape, it is the base or operand that the surface comes from.
+    ///
+    /// What is visible through a see-through surface comes first.
     pub async fn pick(
         &self,
         size: [u32; 2],
@@ -364,14 +449,39 @@ impl Renderer {
         if x >= size[0] || y >= size[1] {
             return Ok(None);
         }
+        let layers: &[u32] = if scene.is_see_through(settings) {
+            &[LAYER_OPAQUE, LAYER_SEE_THROUGH]
+        } else {
+            &[0]
+        };
+        for layer in layers {
+            let node = self.pick_layer(scene, size, camera, settings, [x, y], *layer);
+            if let Some(node) = node.await? {
+                return Ok(Some(node));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn pick_layer(
+        &self,
+        scene: &GpuScene,
+        size: [u32; 2],
+        camera: &Camera,
+        settings: &Settings,
+        [x, y]: [u32; 2],
+        layer: u32,
+    ) -> Result<Option<usize>, Error> {
         // Lines are hard to hit, so what is between them counts
         let settings = settings.only_surfaces();
         let globals = Globals {
             output: OUTPUT_NODES,
+            layer,
+            transparency: scene.transparency(&settings),
             ..Globals::new(camera, size, 1, &settings)
         };
         self.queue
-            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+            .write_buffer(&self.globals[MAIN], 0, bytemuck::bytes_of(&globals));
 
         let texture = |format, usage| {
             self.device
@@ -384,7 +494,7 @@ impl Renderer {
         let view = color.create_view(&Default::default());
         let mut pass = scene_pass(&mut encoder, &view, &depth, wgpu::Color::TRANSPARENT);
         pass.set_scissor_rect(x, y, 1, 1);
-        scene.draw(&mut pass, &scene.bind_group, &self.pipelines, &settings);
+        scene.draw(&mut pass, MAIN, &self.pipelines, &settings);
         drop(pass);
 
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -457,27 +567,40 @@ impl Renderer {
         if width == 0 || height == 0 {
             return;
         }
-        let smoothing = self.smoothing([width, height], settings);
+        let scene = self.scene.as_ref();
+        let is_see_through = scene.is_some_and(|scene| scene.is_see_through(settings));
+        let smoothing = self.smoothing([width, height], settings, is_see_through);
         let size = [width * smoothing, height * smoothing];
         let outline_width = settings.outline_width.clamp(0.0, MAX_OUTLINE_WIDTH);
-        let has_outline =
-            outline_width > 0.0 && self.scene.as_ref().is_some_and(|scene| scene.has_selection);
-        // The images for the outline are kept, as selections change often
+        let has_outline = outline_width > 0.0 && scene.is_some_and(|scene| scene.has_selection);
+        // The images that are not always needed are kept, as selections change often
         let fits = |target: &Target| {
             target.size == size
                 && target.smoothing == smoothing
                 && (target.selection.is_some() || !has_outline)
+                && (target.layers.is_some() || !is_see_through)
         };
         if !self.target.as_ref().is_some_and(fits) {
-            self.target = Some(self.create_target(size, smoothing, has_outline));
+            self.target = Some(self.create_target(size, smoothing, has_outline, is_see_through));
         }
         let Some(target) = &self.target else {
             return;
         };
 
-        let globals = Globals::new(camera, size, smoothing, settings);
-        self.queue
-            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        let write_globals = |index: usize, globals: Globals| {
+            self.queue
+                .write_buffer(&self.globals[index], 0, bytemuck::bytes_of(&globals));
+        };
+        let transparency = self
+            .scene
+            .as_ref()
+            .map_or(0, |scene| scene.transparency(settings));
+        let globals = Globals {
+            layer: if is_see_through { LAYER_OPAQUE } else { 0 },
+            transparency,
+            ..Globals::new(camera, size, smoothing, settings)
+        };
+        write_globals(MAIN, globals);
         let resolve = ResolveSettings {
             outline_color: color(settings.outline_color),
             outline_width: if has_outline { outline_width } else { 0.0 },
@@ -492,9 +615,47 @@ impl Renderer {
         let background = wgpu::Color { r, g, b, a: 1.0 };
         let mut pass = scene_pass(&mut encoder, &target.color, &target.depth, background);
         if let Some(scene) = &self.scene {
-            scene.draw(&mut pass, &scene.bind_group, &self.pipelines, settings);
+            scene.draw(&mut pass, MAIN, &self.pipelines, settings);
         }
         drop(pass);
+
+        if let (true, Some(scene), Some((layers, bind_group))) =
+            (is_see_through, &self.scene, &target.layers)
+        {
+            write_globals(
+                SECOND_LAYER,
+                Globals {
+                    layer: LAYER_SEE_THROUGH,
+                    ..globals
+                },
+            );
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("see-through"),
+                color_attachments: &[
+                    Some(attachment(&layers[0], wgpu::Color::TRANSPARENT)),
+                    Some(attachment(&layers[1], wgpu::Color::WHITE)),
+                ],
+                depth_stencil_attachment: Some(depth_attachment(&target.depth, wgpu::LoadOp::Load)),
+                ..Default::default()
+            });
+            scene.draw(&mut pass, SECOND_LAYER, &self.pipelines, settings);
+            drop(pass);
+
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("see-through"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    ..attachment(&target.color, background)
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.see_through);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
 
         if let (true, Some(scene), Some([color, depth])) =
             (has_outline, &self.scene, &target.selection)
@@ -502,13 +663,12 @@ impl Renderer {
             let settings = settings.only_surfaces();
             let globals = Globals {
                 output: OUTPUT_SELECTION,
+                transparency,
                 ..Globals::new(camera, [width, height], 1, &settings)
             };
-            self.queue
-                .write_buffer(&self.selection_globals, 0, bytemuck::bytes_of(&globals));
+            write_globals(SELECTION, globals);
             let mut pass = scene_pass(&mut encoder, color, depth, wgpu::Color::TRANSPARENT);
-            let bind_group = &scene.selection_bind_group;
-            scene.draw(&mut pass, bind_group, &self.pipelines, &settings);
+            scene.draw(&mut pass, SELECTION, &self.pipelines, &settings);
         }
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -583,11 +743,18 @@ impl Renderer {
     }
 
     /// Returns how many times larger to draw the image, as far as the GPU allows.
-    fn smoothing(&self, [width, height]: [u32; 2], settings: &Settings) -> u32 {
+    fn smoothing(
+        &self,
+        [width, height]: [u32; 2],
+        settings: &Settings,
+        is_see_through: bool,
+    ) -> u32 {
+        // See-through surfaces need twice the memory
+        let max_pixels = MAX_PIXELS >> is_see_through as u32;
         let limit = self.device.limits().max_texture_dimension_2d;
         let fits = |factor: &u32| {
             let pixels = u64::from(width * factor) * u64::from(height * factor);
-            width.max(height) * factor <= limit && pixels <= MAX_PIXELS
+            width.max(height) * factor <= limit && pixels <= max_pixels
         };
         (1..=settings.smoothing.clamp(1, MAX_SMOOTHING))
             .rev()
@@ -595,7 +762,13 @@ impl Renderer {
             .unwrap_or(1)
     }
 
-    fn create_target(&self, size: [u32; 2], smoothing: u32, has_outline: bool) -> Target {
+    fn create_target(
+        &self,
+        size: [u32; 2],
+        smoothing: u32,
+        has_outline: bool,
+        is_see_through: bool,
+    ) -> Target {
         let view = |size, format, usage| {
             self.device
                 .create_texture(&texture_descriptor(size, format, usage))
@@ -629,9 +802,22 @@ impl Renderer {
                 },
             ],
         });
+        let layers = is_see_through.then(|| {
+            let views = LAYER_FORMATS.map(|format| view(size, format, color_usage));
+            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("see-through"),
+                layout: &self.see_through.get_bind_group_layout(0),
+                entries: &[0, 1].map(|i| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: wgpu::BindingResource::TextureView(&views[i]),
+                }),
+            });
+            (views, bind_group)
+        });
         Target {
             size,
             smoothing,
+            layers,
             color,
             depth: view(size, DEPTH_FORMAT, usage),
             selection: has_outline.then(|| [selection, view(selection_size, DEPTH_FORMAT, usage)]),
@@ -641,14 +827,30 @@ impl Renderer {
 }
 
 impl GpuScene {
+    /// Returns 1 if there are colors of the model to see through.
+    fn transparency(&self, settings: &Settings) -> u32 {
+        (self.has_transparency && settings.transparency) as u32
+    }
+
+    fn is_see_through(&self, settings: &Settings) -> bool {
+        self.has_see_through || self.transparency(settings) == 1
+    }
+
+    /// Draws the scene with one of the globals, which have to be written before.
     fn draw(
         &self,
         pass: &mut wgpu::RenderPass,
-        bind_group: &wgpu::BindGroup,
+        globals: usize,
         pipelines: &Pipelines,
         settings: &Settings,
     ) {
-        pass.set_bind_group(0, bind_group, &[]);
+        let is_second = globals == SECOND_LAYER;
+        let surfaces = if is_second {
+            pipelines.see_through()
+        } else {
+            &pipelines.solid
+        };
+        pass.set_bind_group(0, &self.bind_groups[globals], &[]);
         let mut draw_all = |pipeline: &wgpu::RenderPipeline, draws: &[Draw], vertices: u32| {
             // Browsers warn about draws without anything to draw
             let draws = draws
@@ -665,18 +867,29 @@ impl GpuScene {
         };
 
         if settings.surface {
-            draw_all(&pipelines.mesh, &self.meshes, 3);
-            draw_all(&pipelines.boolean, &self.booleans, BOX_VERTICES);
+            draw_all(&surfaces.mesh, &self.meshes, 3);
+            if settings.section.is_some() {
+                let boxes: Vec<Draw> = self
+                    .meshes
+                    .iter()
+                    .map(|draw| Draw {
+                        count: draw.count.min(1),
+                        ..*draw
+                    })
+                    .collect();
+                draw_all(&surfaces.mesh_section, &boxes, BOX_VERTICES);
+            }
+            draw_all(&surfaces.boolean, &self.booleans, BOX_VERTICES);
         }
-        draw_all(&pipelines.lattice, &self.lattices, BOX_VERTICES);
-        draw_all(&pipelines.cut_lattice, &self.cut_lattices, BOX_VERTICES);
+        draw_all(&surfaces.lattice, &self.lattices, BOX_VERTICES);
+        draw_all(&surfaces.cut_lattice, &self.cut_lattices, BOX_VERTICES);
         if settings.surface {
-            for (draw, pipeline) in &self.surfaces {
-                draw_all(pipeline, &[*draw], BOX_VERTICES);
+            for (draw, pipelines) in &self.surfaces {
+                draw_all(&pipelines[is_second as usize], &[*draw], BOX_VERTICES);
             }
         }
         // Last, so that every kind of surface can hide it
-        if settings.wireframe {
+        if settings.wireframe && !is_second {
             draw_all(&pipelines.wireframe, &self.meshes, 18);
         }
     }
@@ -690,20 +903,24 @@ impl Pipelines {
             immediate_size: 0,
         });
         let module = shader(device, "scene", &[COMMON, SCENE].concat());
-        let pipeline =
-            |vertex, fragment| scene_pipeline(device, &layout, &module, vertex, fragment);
+        let entries = ["vertex_wireframe", "fragment_wireframe"];
         Self {
-            mesh: pipeline("vertex_mesh", "fragment_mesh"),
-            wireframe: pipeline("vertex_wireframe", "fragment_wireframe"),
-            lattice: pipeline("vertex_lattice", "fragment_uncut_lattice"),
-            cut_lattice: pipeline("vertex_lattice", "fragment_cut_lattice"),
-            boolean: pipeline("vertex_object_box", "fragment_boolean"),
+            wireframe: scene_pipeline(device, &layout, &module, entries, false),
+            solid: SurfacePipelines::new(device, &layout, &module, false),
+            see_through: OnceCell::new(),
+            device: device.clone(),
             layout,
+            module,
         }
     }
 
-    /// Creates the pipeline for a surface with its own code.
-    fn surface(&self, device: &wgpu::Device, surface: &ShaderSurface) -> wgpu::RenderPipeline {
+    fn see_through(&self) -> &SurfacePipelines {
+        self.see_through
+            .get_or_init(|| SurfacePipelines::new(&self.device, &self.layout, &self.module, true))
+    }
+
+    /// Creates the pipelines for a surface with its own code, for solid and see-through ones.
+    fn surface(&self, device: &wgpu::Device, surface: &ShaderSurface) -> [wgpu::RenderPipeline; 2] {
         let gradient = if surface.has_gradient {
             "let gradient = surface_gradient(p);
             if dot(gradient, gradient) > 0.0 { return gradient; }"
@@ -725,9 +942,69 @@ impl Pipelines {
         );
         let sources = [COMMON, &[surface.wgsl.as_str(), &glue, IMPLICIT]].concat();
         let module = shader(device, "implicit surface", &sources);
-        let (vertex, fragment) = ("vertex_object_box", "fragment_implicit");
-        scene_pipeline(device, &self.layout, &module, vertex, fragment)
+        let entries = ["vertex_object_box", "fragment_implicit"];
+        [false, true].map(|is_see_through| {
+            scene_pipeline(device, &self.layout, &module, entries, is_see_through)
+        })
     }
+}
+
+impl SurfacePipelines {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        module: &wgpu::ShaderModule,
+        is_see_through: bool,
+    ) -> Self {
+        let pipeline = |vertex, fragment| {
+            scene_pipeline(device, layout, module, [vertex, fragment], is_see_through)
+        };
+        Self {
+            mesh: pipeline("vertex_mesh", "fragment_mesh"),
+            mesh_section: pipeline("vertex_mesh_section", "fragment_mesh_section"),
+            lattice: pipeline("vertex_lattice", "fragment_uncut_lattice"),
+            cut_lattice: pipeline("vertex_lattice", "fragment_cut_lattice"),
+            boolean: pipeline("vertex_object_box", "fragment_boolean"),
+        }
+    }
+}
+
+/// Creates the pipeline that puts the see-through surfaces over the image.
+fn see_through_pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
+    let module = shader(device, "see-through", &[SEE_THROUGH]);
+    let blend = wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::SrcAlpha,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent::OVER,
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("see-through"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vertex_see_through"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fragment_see_through"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: COLOR_FORMAT,
+                blend: Some(blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 impl Resolve {
@@ -775,9 +1052,34 @@ fn scene_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
-    vertex: &str,
-    fragment: &str,
+    [vertex, fragment]: [&str; 2],
+    is_see_through: bool,
 ) -> wgpu::RenderPipeline {
+    // See `shaders/see_through.wgsl`
+    let blended = |format, [src_factor, dst_factor]: [wgpu::BlendFactor; 2]| {
+        let component = wgpu::BlendComponent {
+            src_factor,
+            dst_factor,
+            operation: wgpu::BlendOperation::Add,
+        };
+        Some(wgpu::ColorTargetState {
+            format,
+            blend: Some(wgpu::BlendState {
+                color: component,
+                alpha: component,
+            }),
+            write_mask: wgpu::ColorWrites::ALL,
+        })
+    };
+    use wgpu::BlendFactor::{One, OneMinusSrc, Zero};
+    let targets: &[_] = if is_see_through {
+        &[
+            blended(LAYER_FORMATS[0], [One, One]),
+            blended(LAYER_FORMATS[1], [Zero, OneMinusSrc]),
+        ]
+    } else {
+        &[Some(COLOR_FORMAT.into())]
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(fragment),
         layout: Some(layout),
@@ -790,7 +1092,7 @@ fn scene_pipeline(
         primitive: Default::default(),
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(!is_see_through),
             depth_compare: Some(wgpu::CompareFunction::Less),
             stencil: Default::default(),
             bias: Default::default(),
@@ -800,7 +1102,7 @@ fn scene_pipeline(
             module,
             entry_point: Some(fragment),
             compilation_options: Default::default(),
-            targets: &[Some(COLOR_FORMAT.into())],
+            targets,
         }),
         multiview_mask: None,
         cache: None,
@@ -816,16 +1118,23 @@ fn scene_pass<'e>(
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("scene"),
         color_attachments: &[Some(attachment(color, background))],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: depth,
-            depth_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Clear(1.0),
-                store: wgpu::StoreOp::Discard,
-            }),
-            stencil_ops: None,
-        }),
+        depth_stencil_attachment: Some(depth_attachment(depth, wgpu::LoadOp::Clear(1.0))),
         ..Default::default()
     })
+}
+
+fn depth_attachment(
+    view: &wgpu::TextureView,
+    load: wgpu::LoadOp<f32>,
+) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+    wgpu::RenderPassDepthStencilAttachment {
+        view,
+        depth_ops: Some(wgpu::Operations {
+            load,
+            store: wgpu::StoreOp::Store,
+        }),
+        stencil_ops: None,
+    }
 }
 
 fn attachment(

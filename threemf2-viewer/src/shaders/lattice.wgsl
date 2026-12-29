@@ -329,17 +329,21 @@ fn fragment_uncut_lattice(in: BoxOut) -> RayOut {
     let world = world_ray(in.position);
     let ray = to_local(world, o);
     let shape = read_shape(object_data(o), in.item);
-    let span = next_span(shape_spans(ray, shape), near_plane());
-    if span.x >= span.y {
+    let kept = kept_span(world);
+    let span = next_span(shape_spans(ray, shape), kept.start);
+    let t = max(span.x, kept.start);
+    if span.x >= span.y || t >= kept.end {
         discard;
     }
 
-    let t = max(span.x, near_plane());
     let p = ray.origin + ray.direction * (t - ray.shift);
     let view = normalize(world.direction);
-    let normal = usable_normal(transform_normal(o, shape_normal(shape, u32(span.z), p)), view);
+    var normal = globals.settings.section.xyz;
+    if !is_at_section(kept, t) {
+        normal = usable_normal(transform_normal(o, shape_normal(shape, u32(span.z), p)), view);
+    }
     let color = object_color(o, shape_color(object_paint(o), in.item, shape, p));
-    return RayOut(draw_point(object_node(o), color, normal, view), depth_value(t));
+    return draw_ray_point(object_node(o), color, normal, view, t);
 }
 
 @fragment
@@ -347,14 +351,18 @@ fn fragment_cut_lattice(in: BoxOut) -> RayOut {
     let o = in.object;
     let world = world_ray(in.position);
     let ray = to_local(world, o);
-    let hit = first_shape_hit(o, ray, in.item, near_plane());
-    if hit.t >= far_plane() {
+    let kept = kept_span(world);
+    let hit = first_shape_hit(o, ray, in.item, kept.start);
+    if hit.t >= kept.end {
         discard;
     }
 
     let p = ray.origin + ray.direction * (hit.t - ray.shift);
     let view = normalize(world.direction);
-    let normal = usable_normal(transform_normal(o, lattice_normal(o, hit, p)), view);
+    var normal = globals.settings.section.xyz;
+    if !is_at_section(kept, hit.t) {
+        normal = usable_normal(transform_normal(o, lattice_normal(o, hit, p)), view);
+    }
     let color = object_color(o, lattice_color(o, hit, p));
-    return RayOut(draw_point(object_node(o), color, normal, view), depth_value(hit.t));
+    return draw_ray_point(object_node(o), color, normal, view, hit.t);
 }

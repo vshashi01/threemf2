@@ -48,6 +48,20 @@
   <label><input id="colors" type="checkbox" checked> Model colors</label>
   <label><input id="surface" type="checkbox" checked> Surface</label>
   <label><input id="wireframe" type="checkbox"> Wireframe</label>
+  <button id="see-through" title="For the selection, or everything if nothing is selected">See-through</button>
+  <label>Section
+    <select id="section">
+      <option value="" selected>Off</option>
+      <option value="1,0,0">Across X</option>
+      <option value="0,-1,0">Across Y</option>
+      <option value="0,0,1">Across Z</option>
+      <option value="view">Across the view</option>
+    </select>
+  </label>
+  <span id="section-settings" hidden>
+    <input id="section-position" type="range" min="0" max="1" step="0.001" value="0.5" aria-label="Position of the section">
+    <label><input id="section-flip" type="checkbox"> Other side</label>
+  </span>
   <label>Theme
     <select id="theme">
       <option value="auto" selected>System</option>

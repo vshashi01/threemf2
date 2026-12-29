@@ -62,6 +62,19 @@ What a click in the view selects depends on the mode:
 In JavaScript, use `tree()`, `pick(x, y, mode)`, `select(nodes)`, `hide(nodes)`, `setOnlySelected(enable)` and
 `fitSelection()`. In Rust, use `SceneData::tree`, `Selection`, `Renderer::select` and `Renderer::pick`.
 
+## See inside
+
+- **Section** cuts everything open with a plane, across an axis or the current view. Cut solids have flat faces,
+  in the color of the object if all of it has the same one. Only the section of open meshes can have gaps.
+- **See-through** makes the selection transparent, or everything if nothing is selected. Clicks go through to what
+  is solid behind it.
+
+Colors of the model that are not opaque are see-through too, unlike in thumbnails. Every solid only shows its
+outside then. Where see-through surfaces of different colors are behind each other, the mixed color is approximate.
+
+In JavaScript, use `setSection(x, y, z, position)`, `clearSection()` and `setSeeThrough(nodes)`. In Rust, use
+`Settings::section`, `Settings::transparency` and `Selection::see_through`.
+
 ## Use it in a page
 
 `examples/serve.rs` builds the module into `web/pkg`. [`web/main.js`](web/main.js) is a complete example.

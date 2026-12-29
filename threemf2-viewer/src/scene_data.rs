@@ -13,7 +13,7 @@ use threemf2::model::domain::boolean::BooleanOperation;
 use threemf2::model::domain::material::{BlendMethod, Filter, TileStyle};
 use threemf2_thumbnail::parts::{
     Aabb, Base, BooleanSolid, Bvh, Cap, ColorKind, Group, Lattice, MeshPaint, Paint, Palette,
-    Shape, Texture, TriangleTree, vertex_position,
+    Shape, Texture, TriangleTree,
 };
 use threemf2_thumbnail::{BeamLatticeSurface, ImplicitSurface, Rgba, Scene};
 
@@ -72,6 +72,8 @@ pub struct SceneData {
     pub(crate) cut_lattices: Vec<Draw>,
     pub(crate) booleans: Vec<Draw>,
     pub(crate) surfaces: Vec<(Draw, ShaderSurface)>,
+    /// Whether some colors of the model can be seen through.
+    pub(crate) has_transparency: bool,
     bounds: SceneBounds,
     tree: ObjectTree,
     boxes: Vec<SceneBox>,
@@ -106,6 +108,11 @@ pub struct SceneBounds {
 }
 
 impl SceneBounds {
+    /// Returns half of the size of the scene along the axes.
+    pub fn half_size(&self) -> Vec3 {
+        self.half_size
+    }
+
     /// Returns the radius of a ball around the scene.
     pub(crate) fn radius(&self) -> f32 {
         self.half_size.length().max(f32::MIN_POSITIVE * 1e6)
@@ -137,6 +144,7 @@ impl SceneData {
             trees: HashMap::new(),
             mesh_paints: HashMap::new(),
             boxes: Vec::new(),
+            has_transparency: false,
         };
 
         // The records come first, so that they can be found by the number of the object
@@ -165,28 +173,24 @@ impl SceneData {
             cut_lattices: Vec::new(),
             booleans: Vec::new(),
             surfaces: Vec::new(),
+            has_transparency: false,
             bounds,
             tree: ObjectTree::new(scene.nodes()),
             boxes: Vec::new(),
         };
 
         for (mesh, entries) in &meshes {
-            let mut corners = Vec::with_capacity(mesh.triangles.triangle.len());
-            for t in &mesh.triangles.triangle {
-                corners.push([
-                    vertex_position(mesh, t.v1)?,
-                    vertex_position(mesh, t.v2)?,
-                    vertex_position(mesh, t.v3)?,
-                ]);
-            }
-            let draw = draw(entries.len(), corners.len());
-            let bounds = bounds_of(corners.iter().flatten());
-            let local = Local::new(bounds);
-            let triangles = packer.triangles(&corners, &local);
+            // The section view needs the tree to find the inside
+            let tree = TriangleTree::new(mesh)?;
+            let count = tree.order().len();
+            let draw = draw(entries.len(), count);
+            let local = Local::new(tree.tree().bounds());
+            let [triangles, nodes] = packer.tree(&tree, &local);
             for (object, entry) in (draw.first_object..).zip(entries) {
-                let paint = packer.mesh_paint(entry.paint.as_deref(), None, corners.len());
+                let paint = packer.mesh_paint(entry.paint.as_deref(), &tree, count);
                 let mut record = packer.record(&entry.transform, &local, entry.color);
                 record.data = triangles;
+                record.nodes = nodes;
                 record.paint = paint;
                 record.node = entry.node as u32;
                 packer.write(object, &record);
@@ -269,6 +273,7 @@ impl SceneData {
         }
 
         data.words = packer.words;
+        data.has_transparency = packer.has_transparency;
         data.boxes = packer.boxes;
         Ok(data)
     }
@@ -355,12 +360,6 @@ fn group_lattices<'s>(scene: &'s Scene) -> Vec<LatticeCopies<'s>> {
         }
     }
     groups
-}
-
-fn bounds_of<'p>(points: impl Iterator<Item = &'p Vec3>) -> Aabb {
-    let mut bounds = Aabb::EMPTY;
-    points.for_each(|point| bounds.include(*point));
-    bounds
 }
 
 /// The coordinates that the shaders use for an object. They start at its center, as the
@@ -540,9 +539,10 @@ struct Packer {
     /// Position of the triangles and nodes of the parts of boolean shapes that are packed already.
     trees: HashMap<*const TriangleTree, [u32; 2]>,
     /// Position of the properties of triangles that are packed already. The order of the triangles depends
-    /// on the tree, which is null for meshes.
+    /// on the tree.
     mesh_paints: HashMap<(*const MeshPaint, *const TriangleTree), u32>,
     boxes: Vec<SceneBox>,
+    has_transparency: bool,
 }
 
 impl Packer {
@@ -571,11 +571,12 @@ impl Packer {
         }
     }
 
-    fn record(&self, transform: &Mat4, local: &Local, color: Option<Rgba>) -> Record {
+    fn record(&mut self, transform: &Mat4, local: &Local, color: Option<Rgba>) -> Record {
         let transform = local.to(&(self.world * transform.as_dmat4()));
         let mut record = Record::new(transform, &local.bounds(&local.bounds));
         if let Some(color) = color {
             record.color = u32::from_le_bytes(color.0);
+            self.has_transparency |= color.0[3] < 255;
             record.flags |= HAS_COLOR;
         }
         record
@@ -609,35 +610,34 @@ impl Packer {
         [triangles, self.nodes(tree.tree(), local)]
     }
 
-    /// Packs the properties of the triangles of a mesh, in the order of the tree if there is one.
-    fn mesh_paint(
-        &mut self,
-        paint: Option<&MeshPaint>,
-        tree: Option<&TriangleTree>,
-        count: usize,
-    ) -> u32 {
+    /// Packs the properties of the triangles of a mesh, in the order of the tree.
+    fn mesh_paint(&mut self, paint: Option<&MeshPaint>, tree: &TriangleTree, count: usize) -> u32 {
         let Some(paint) = paint else {
             return 0;
         };
-        let key = (
-            std::ptr::from_ref(paint),
-            tree.map_or(std::ptr::null(), std::ptr::from_ref),
-        );
+        let key = (std::ptr::from_ref(paint), std::ptr::from_ref(tree));
         if let Some(position) = self.mesh_paints.get(&key) {
             return *position;
         }
 
         let palette = self.palette(paint.palette());
-        let count = if paint.is_uniform() { 1 } else { count };
-        let position_in_mesh = |i| tree.map_or(i, |tree| tree.order()[i] as usize);
-        let items = (0..count).map(|i| paint.triangle(position_in_mesh(i)));
-        let position = self.paints(palette, items.collect());
+        let items = if paint.is_uniform() {
+            // Also without any triangles, as for meshes that only have a lattice
+            vec![paint.triangle(0)]
+        } else {
+            let order = tree.order()[..count].iter();
+            order.map(|i| paint.triangle(*i as usize)).collect()
+        };
+        let position = self.paints(palette, items);
         self.mesh_paints.insert(key, position);
         position
     }
 
     /// Packs the properties of triangles, beams or balls. A single one applies to all of them.
-    fn paints(&mut self, palette: u32, items: Vec<Paint>) -> u32 {
+    fn paints(&mut self, palette: u32, mut items: Vec<Paint>) -> u32 {
+        if items.iter().all(|item| *item == items[0]) {
+            items.truncate(1);
+        }
         let position = self.position();
         self.words.extend([palette, (items.len() > 1) as u32]);
         self.words.reserve(items.len() * 4);
@@ -723,7 +723,7 @@ impl Packer {
         if let Some(clip) = &lattice.clip {
             let tree = clip.mesh.tree();
             let [triangles, nodes] = self.tree(tree, local);
-            let paint = self.mesh_paint(clip.mesh.paint(), Some(tree), tree.order().len());
+            let paint = self.mesh_paint(clip.mesh.paint(), tree, tree.order().len());
             packed.clip = [triangles, nodes, paint];
             packed.flags = if clip.keep_inside { KEEP_INSIDE } else { 0 };
         }
@@ -843,7 +843,7 @@ impl Packer {
             }
         };
 
-        part.paint = self.mesh_paint(paint, Some(triangles), triangles.order().len());
+        part.paint = self.mesh_paint(paint, triangles, triangles.order().len());
         Some(part)
     }
 
@@ -863,6 +863,7 @@ impl Packer {
                 Group::Colors { colors, kind } => {
                     let data = self.position();
                     for color in colors {
+                        self.has_transparency |= color.is_some_and(|c| c.to_array()[3] < 1.0);
                         // A negative alpha stands for a missing color
                         self.floats(color.map_or([0.0, 0.0, 0.0, -1.0], |c| c.to_array()));
                     }
@@ -919,6 +920,9 @@ impl Packer {
     fn texture(&mut self, texture: &Texture) -> u32 {
         let levels = texture.levels();
         let mut images = Vec::new();
+        self.has_transparency |= levels
+            .first()
+            .is_some_and(|image| image.pixels().any(|texel| texel.0[3] < 255));
         for image in levels {
             let mut hasher = DefaultHasher::new();
             image.dimensions().hash(&mut hasher);

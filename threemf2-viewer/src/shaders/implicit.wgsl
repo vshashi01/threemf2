@@ -41,8 +41,9 @@ fn fragment_implicit(in: BoxOut) -> RayOut {
     let low = object_min(o);
     let high = object_max(o);
     let span = box_span(ray, low, high);
-    let start = max(span.start, near_plane() - ray.shift);
-    let end = min(span.end, far_plane() - ray.shift);
+    let kept = kept_span(world);
+    let start = max(span.start, kept.start - ray.shift);
+    let end = min(span.end, kept.end - ray.shift);
     if start >= end {
         discard;
     }
@@ -52,6 +53,7 @@ fn fragment_implicit(in: BoxOut) -> RayOut {
     var t = start;
     var value = value_at(origin + ray.direction * t);
     var normal = vec3f(0.0);
+    var is_section = false;
     if value < 0.0 {
         // The box cuts through the solid
         if start == span.start {
@@ -61,6 +63,7 @@ fn fragment_implicit(in: BoxOut) -> RayOut {
             let axis = select(vec3f(0.0), vec3f(1.0), to_side == vec3f(nearest));
             normal = -axis * sign(ray.direction);
         }
+        is_section = start > span.start && kept.start > near_plane();
     } else {
         var found = false;
         var steps = 0u;
@@ -100,5 +103,8 @@ fn fragment_implicit(in: BoxOut) -> RayOut {
 
     let color = object_color(o, color_at(origin + ray.direction * t));
     normal = usable_normal(transform_normal(o, normal), view);
-    return RayOut(draw_point(object_node(o), color, normal, view), depth_value(t + ray.shift));
+    if is_section {
+        normal = globals.settings.section.xyz;
+    }
+    return draw_ray_point(object_node(o), color, normal, view, t + ray.shift);
 }

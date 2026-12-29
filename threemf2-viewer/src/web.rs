@@ -2,15 +2,15 @@
 
 use std::io::Cursor;
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::Scene;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
 use crate::{
-    Camera, Error, NodeRole, ObjectInfo, ObjectTree, Renderer, SceneBox, SceneData, Selection,
-    SelectionMode, Settings, ShaderSurface, list_objects, request_device,
+    Camera, Error, NodeRole, ObjectInfo, ObjectTree, Renderer, SceneBounds, SceneBox, SceneData,
+    Section, Selection, SelectionMode, Settings, ShaderSurface, list_objects, request_device,
 };
 
 /// Shows 3MF files in a canvas. Nothing is drawn until `render` is called.
@@ -28,6 +28,9 @@ pub struct Viewer {
     selection: Selection,
     /// Boxes around the nodes of the tree, to look at them.
     boxes: Vec<SceneBox>,
+    bounds: Option<SceneBounds>,
+    /// The normal and position of the section view.
+    section: Option<([f32; 3], f32)>,
     perspective: bool,
     settings: Settings,
 }
@@ -82,8 +85,13 @@ impl Viewer {
             tree: ObjectTree::default(),
             selection: Selection::default(),
             boxes: Vec::new(),
+            bounds: None,
+            section: None,
             perspective: false,
-            settings: Settings::default(),
+            settings: Settings {
+                transparency: true,
+                ..Default::default()
+            },
         })
     }
 
@@ -200,6 +208,36 @@ impl Viewer {
     pub fn hide(&mut self, nodes: Vec<usize>) {
         self.selection.hidden = nodes.into_iter().collect();
         self.renderer.select(&self.tree, &self.selection);
+    }
+
+    /// Makes nodes of the tree see-through with everything inside of them, and all others solid.
+    #[wasm_bindgen(js_name = setSeeThrough)]
+    pub fn set_see_through(&mut self, nodes: Vec<usize>) {
+        self.selection.see_through = nodes.into_iter().collect();
+        self.renderer.select(&self.tree, &self.selection);
+    }
+
+    /// Cuts the scene open with a plane. Its normal `(x, y, z)` points to the side that is cut off, and
+    /// `position` goes from 0, where everything is cut off, to 1, where everything is left.
+    ///
+    /// It stays when another scene is shown.
+    #[wasm_bindgen(js_name = setSection)]
+    pub fn set_section(&mut self, x: f32, y: f32, z: f32, position: f32) {
+        self.section = Some(([x, y, z], position));
+        self.update_section();
+    }
+
+    #[wasm_bindgen(js_name = clearSection)]
+    pub fn clear_section(&mut self) {
+        self.section = None;
+        self.update_section();
+    }
+
+    /// Returns the direction from the scene to the camera, for a section across the view.
+    #[wasm_bindgen(js_name = towardCamera)]
+    pub fn toward_camera(&self) -> Vec<f32> {
+        let toward = self.camera.map_or(Vec3::Z, |camera| camera.toward());
+        toward.to_array().to_vec()
     }
 
     /// Hides everything that is not selected, as long as something is.
@@ -397,11 +435,19 @@ impl Viewer {
         self.camera = Some(camera);
         self.tree = data.tree().clone();
         self.boxes = data.boxes().to_vec();
+        self.bounds = Some(*data.bounds());
+        self.update_section();
         self.selection = Selection {
             only_selected: self.selection.only_selected,
             ..Default::default()
         };
         Ok(())
+    }
+
+    fn update_section(&mut self) {
+        let section = self.section.zip(self.bounds);
+        self.settings.section =
+            section.map(|((normal, position), bounds)| Section::new(&bounds, normal, position));
     }
 
     fn configure(&self) {

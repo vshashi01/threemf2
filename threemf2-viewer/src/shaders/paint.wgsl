@@ -199,16 +199,31 @@ fn paint_color(paint: u32, item: u32, weights: vec3f, pixel_area: f32) -> vec4f 
     return sample_group(group, indices, weights, pixel_area);
 }
 
-// Returns the color to draw: the one the object has as a whole, the given one, or the default.
-fn object_color(o: u32, color: vec4f) -> vec3f {
+// Returns the color of the inside of a mesh, where it is cut: the one that all of its surface has.
+fn solid_color(paint: u32) -> vec4f {
+    if paint == 0u || words[paint + 1u] == 1u {
+        return NO_COLOR;
+    }
+    let indices = paint + PAINT_HEADER + 1u;
+    let first = words[indices];
+    if words[indices + 1u] != first || words[indices + 2u] != first {
+        return NO_COLOR;
+    }
+    return paint_color(paint, 0u, vec3f(1.0, 0.0, 0.0), FAR_AWAY);
+}
+
+// Returns the color to draw: the one the object has as a whole, the given one, or the default. The alpha is
+// 1 unless the colors of the model can be seen through.
+fn object_color(o: u32, color: vec4f) -> vec4f {
+    var result = color;
     if (object_flags(o) & HAS_COLOR) != 0u {
-        return unpack4x8unorm(words[o + 30u]).rgb;
+        result = unpack4x8unorm(words[o + 30u]);
+    } else if color.a < 0.0 {
+        if (object_flags(o) & LATTICE_COLOR) != 0u {
+            return vec4f(globals.settings.lattice_color.rgb, 1.0);
+        }
+        return vec4f(globals.settings.mesh_color.rgb, 1.0);
     }
-    if color.a >= 0.0 {
-        return color.rgb;
-    }
-    if (object_flags(o) & LATTICE_COLOR) != 0u {
-        return globals.settings.lattice_color.rgb;
-    }
-    return globals.settings.mesh_color.rgb;
+    let is_opaque = globals.settings.transparency == 0u;
+    return vec4f(result.rgb, select(clamp(result.a, MIN_OPACITY, 1.0), 1.0, is_opaque));
 }

@@ -17,7 +17,7 @@ mod web;
 pub use camera::Camera;
 pub use error::Error;
 pub use objects::{ObjectInfo, ObjectKind, list_objects};
-pub use renderer::{Renderer, Settings, request_device};
+pub use renderer::{Renderer, Section, Settings, request_device};
 pub use scene_data::{SceneBounds, SceneBox, SceneData};
 pub use surface::ShaderSurface;
 pub use threemf2_thumbnail::parts::NodeRole;

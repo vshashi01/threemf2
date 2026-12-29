@@ -12,6 +12,8 @@ const SELECTED: u32 = 1;
 const HIDDEN: u32 = 2;
 /// Something inside of it is selected.
 const HAS_SELECTED: u32 = 4;
+const SEE_THROUGH: u32 = 8;
+const HAS_SEE_THROUGH: u32 = 16;
 
 /// An object at one place in the scene. An object that is used several times has several nodes.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,13 +97,16 @@ impl ObjectTree {
     }
 }
 
-/// What is selected and hidden in an [`ObjectTree`]. Both also apply to everything inside of a node.
+/// What is selected, hidden and see-through in an [`ObjectTree`]. This also applies to everything inside of a
+/// node.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Selection {
     pub selected: BTreeSet<usize>,
     /// Nodes that are not drawn. This has no effect on the parts of a boolean shape in the build, which are
     /// not drawn on their own.
     pub hidden: BTreeSet<usize>,
+    /// Nodes to see through, see [`Settings::opacity`](crate::Settings::opacity).
+    pub see_through: BTreeSet<usize>,
     /// Hides everything that is not selected, if something is.
     pub only_selected: bool,
 }
@@ -110,7 +115,11 @@ impl Selection {
     /// Returns the flags for the shaders. The first one is for objects that are not in the tree.
     pub(crate) fn flags(&self, tree: &ObjectTree) -> Vec<u32> {
         let mut flags = vec![0; tree.nodes.len() + 1];
-        for (nodes, flag) in [(&self.selected, SELECTED), (&self.hidden, HIDDEN)] {
+        for (nodes, flag) in [
+            (&self.selected, SELECTED),
+            (&self.hidden, HIDDEN),
+            (&self.see_through, SEE_THROUGH),
+        ] {
             // Nodes come before those inside of them, which are done then
             let mut done = 0;
             for node in nodes.iter().filter(|node| **node < tree.nodes.len()) {
@@ -124,11 +133,16 @@ impl Selection {
             }
         }
 
-        for node in &self.selected {
-            let mut next = tree.parent(*node);
-            while let Some(node) = next.filter(|node| flags[node + 1] & HAS_SELECTED == 0) {
-                flags[node + 1] |= HAS_SELECTED;
-                next = tree.parent(node);
+        for (nodes, flag) in [
+            (&self.selected, HAS_SELECTED),
+            (&self.see_through, HAS_SEE_THROUGH),
+        ] {
+            for node in nodes {
+                let mut next = tree.parent(*node);
+                while let Some(node) = next.filter(|node| flags[node + 1] & flag == 0) {
+                    flags[node + 1] |= flag;
+                    next = tree.parent(node);
+                }
             }
         }
 
