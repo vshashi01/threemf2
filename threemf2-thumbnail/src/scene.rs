@@ -29,7 +29,7 @@ const MAX_NESTING: usize = 256;
 
 /// The mesh of an object, or one that was made from it.
 #[derive(Debug, Clone)]
-pub(crate) enum SceneMesh<'a> {
+pub enum SceneMesh<'a> {
     Borrowed(&'a Mesh),
     Shared(Arc<Mesh>),
 }
@@ -47,7 +47,7 @@ impl Deref for SceneMesh<'_> {
 
 /// A mesh placed in a [`Scene`].
 #[derive(Debug, Clone)]
-pub(crate) struct MeshEntry<'a> {
+pub struct MeshEntry<'a> {
     pub mesh: SceneMesh<'a>,
     pub transform: glam::Mat4,
     /// The colors of the model.
@@ -58,10 +58,10 @@ pub(crate) struct MeshEntry<'a> {
 
 /// An implicit surface placed in a [`Scene`].
 #[derive(Clone)]
-pub(crate) struct ImplicitEntry<'a> {
+pub struct ImplicitEntry<'a> {
     pub surface: Arc<dyn ImplicitSurface + 'a>,
-    /// The beams that the surface was made from, if it is a beam lattice of the model.
-    pub beams: Option<Arc<BeamLatticeSurface>>,
+    /// What the surface was made from, if it is a beam lattice of the model.
+    pub lattice: Option<Lattice>,
     pub transform: glam::Mat4,
     /// `None` uses a color of the configuration.
     pub color: Option<Rgba>,
@@ -79,7 +79,7 @@ impl fmt::Debug for ImplicitEntry<'_> {
 
 /// A boolean shape placed in a [`Scene`].
 #[derive(Clone)]
-pub(crate) struct BooleanEntry {
+pub struct BooleanEntry {
     pub solid: Arc<BooleanSolid>,
     pub transform: glam::Mat4,
 }
@@ -213,7 +213,7 @@ impl<'a> Scene<'a> {
     ) -> Self {
         self.implicits.push(ImplicitEntry {
             surface,
-            beams: None,
+            lattice: None,
             transform: to_mat4(transform),
             color,
         });
@@ -237,6 +237,33 @@ impl<'a> Scene<'a> {
             copies[position].1.push(entry);
         }
         copies
+    }
+
+    /// Returns every mesh with the places it is drawn at.
+    #[cfg(feature = "scene-parts")]
+    pub fn meshes(&self) -> Vec<(&Mesh, Vec<&MeshEntry<'a>>)> {
+        self.mesh_copies()
+    }
+
+    #[cfg(feature = "scene-parts")]
+    pub fn booleans(&self) -> &[BooleanEntry] {
+        &self.booleans
+    }
+
+    #[cfg(feature = "scene-parts")]
+    pub fn lattices(&self) -> &[ImplicitEntry<'a>] {
+        &self.lattices
+    }
+
+    #[cfg(feature = "scene-parts")]
+    pub fn implicits(&self) -> &[ImplicitEntry<'a>] {
+        &self.implicits
+    }
+
+    /// Returns a box around everything in the scene, after applying `transform`.
+    #[cfg(feature = "scene-parts")]
+    pub fn bounding_box(&self, transform: &glam::Mat4) -> Result<crate::bbox::BoundingBox, Error> {
+        crate::ThumbnailGenerator::default().calculate_bounding_box(self, transform)
     }
 
     /// Returns true if there is nothing in the scene.
@@ -268,8 +295,23 @@ impl fmt::Display for ObjectKey<'_> {
     }
 }
 
-/// A beam lattice, cut to its clipping mesh, and its beams before that.
-type Lattice = (Arc<dyn ImplicitSurface>, Arc<BeamLatticeSurface>);
+/// A beam lattice of the model.
+#[derive(Clone)]
+pub struct Lattice {
+    /// The lattice, cut to its clipping mesh.
+    pub surface: Arc<dyn ImplicitSurface>,
+    /// All beams, before they are cut.
+    pub beams: Arc<BeamLatticeSurface>,
+    pub clip: Option<LatticeClip>,
+}
+
+/// What a beam lattice is cut to.
+#[derive(Clone)]
+pub struct LatticeClip {
+    pub mesh: MeshDistance,
+    /// Whether the parts inside the mesh are kept, or those outside.
+    pub keep_inside: bool,
+}
 
 /// Collects the objects of a model or package into a [`Scene`].
 struct Collector<'a> {
@@ -361,10 +403,10 @@ impl<'a> Collector<'a> {
             });
 
             if let Some(lattice) = &mesh.beamlattice {
-                let (surface, beams) = self.lattice(key, object, &mesh, lattice)?;
+                let lattice = self.lattice(key, object, &mesh, lattice)?;
                 scene.lattices.push(ImplicitEntry {
-                    surface,
-                    beams: Some(beams),
+                    surface: lattice.surface.clone(),
+                    lattice: Some(lattice),
                     transform,
                     color: None,
                 });
@@ -460,18 +502,25 @@ impl<'a> Collector<'a> {
             .palette(key.part)
             .map(|palette| LatticePalette::new(&palette, object, lattice));
         let beams = Arc::new(BeamLatticeSurface::with_palette(mesh, palette)?);
-        let surface: Arc<dyn ImplicitSurface> = match lattice.clippingmode {
-            None | Some(ClippingMode::None) => beams.clone(),
-            Some(ClippingMode::Inside) => {
-                let clip = self.clipping_mesh(key, lattice)?;
-                Arc::new(Clipped::inside(beams.clone(), clip))
-            }
-            Some(ClippingMode::Outside) => {
-                let clip = self.clipping_mesh(key, lattice)?;
-                Arc::new(Clipped::outside(beams.clone(), clip))
-            }
+        let clip = match &lattice.clippingmode {
+            None | Some(ClippingMode::None) => None,
+            Some(mode) => Some(LatticeClip {
+                mesh: self.clipping_mesh(key, lattice)?,
+                keep_inside: *mode == ClippingMode::Inside,
+            }),
         };
-        let lattice = (surface, beams);
+        let surface: Arc<dyn ImplicitSurface> = match clip.clone() {
+            None => beams.clone(),
+            Some(LatticeClip { mesh, keep_inside }) if keep_inside => {
+                Arc::new(Clipped::inside(beams.clone(), mesh))
+            }
+            Some(LatticeClip { mesh, .. }) => Arc::new(Clipped::outside(beams.clone(), mesh)),
+        };
+        let lattice = Lattice {
+            surface,
+            beams,
+            clip,
+        };
         self.lattices.insert(key, lattice.clone());
         Ok(lattice)
     }
@@ -535,7 +584,7 @@ impl<'a> Collector<'a> {
                 triangles: self.tree(base_key, &mesh)?,
                 paint: self.paint(base_key, base_object, &mesh),
                 lattice: match &mesh.beamlattice {
-                    Some(lattice) => Some(self.lattice(base_key, base_object, &mesh, lattice)?.0),
+                    Some(lattice) => Some(self.lattice(base_key, base_object, &mesh, lattice)?),
                     None => None,
                 },
             }
@@ -621,7 +670,7 @@ fn nested_too_deeply(key: ObjectKey<'_>) -> Error {
 }
 
 /// Converts a 3MF transform to a matrix; no transform is the identity.
-pub(crate) fn to_mat4(transform: Option<&Transform>) -> glam::Mat4 {
+pub fn to_mat4(transform: Option<&Transform>) -> glam::Mat4 {
     let Some(Transform(t)) = transform else {
         return glam::Mat4::IDENTITY;
     };
@@ -635,7 +684,7 @@ pub(crate) fn to_mat4(transform: Option<&Transform>) -> glam::Mat4 {
 }
 
 /// Returns a vertex of the mesh, or an error if the index is out of range.
-pub(crate) fn vertex_position(mesh: &Mesh, index: u32) -> Result<glam::Vec3, Error> {
+pub fn vertex_position(mesh: &Mesh, index: u32) -> Result<glam::Vec3, Error> {
     let vertex = mesh.vertices.vertex.get(index as usize).ok_or_else(|| {
         Error::ThumbnailError(format!(
             "Vertex index {index} is out of range: the mesh has {} vertices",

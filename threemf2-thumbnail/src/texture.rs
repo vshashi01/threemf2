@@ -59,7 +59,16 @@ impl Texture {
         }
     }
 
-    fn levels(&self) -> &[RgbaImage] {
+    pub fn tile_styles(&self) -> [TileStyle; 2] {
+        self.tile_styles
+    }
+
+    pub fn filter(&self) -> Filter {
+        self.filter
+    }
+
+    /// Returns the image, followed by versions of half the size each. Empty if it cannot be read.
+    pub fn levels(&self) -> &[RgbaImage] {
         self.levels.get_or_init(|| {
             // The reader limits how much memory a damaged image can use
             let image = ImageReader::new(Cursor::new(&self.bytes))

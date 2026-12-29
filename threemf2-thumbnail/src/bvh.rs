@@ -49,12 +49,12 @@ impl Aabb {
 }
 
 #[derive(Debug, Clone)]
-struct Node {
-    bounds: Aabb,
+pub struct Node {
+    pub bounds: Aabb,
     /// First item of a leaf, or first of the two children, which are next to each other.
-    first: u32,
+    pub first: u32,
     /// Number of items of a leaf, 0 for a node with children.
-    count: u32,
+    pub count: u32,
 }
 
 /// The tree. It refers to items by their position after sorting, see [`Bvh::build`].
@@ -121,6 +121,11 @@ impl Bvh {
         }
 
         (Self { nodes }, order)
+    }
+
+    /// Returns all nodes, starting with the root.
+    pub fn nodes(&self) -> &[Node] {
+        &self.nodes
     }
 
     /// Returns the box around all items.

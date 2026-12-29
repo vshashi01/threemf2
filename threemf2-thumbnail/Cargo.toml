@@ -14,6 +14,10 @@ homepage = "https://github.com/vshashi01/threemf2"
 repository = "https://github.com/vshashi01/threemf2"
 readme.workspace = true
 
+[features]
+# Gives threemf2-viewer access to the parts of a scene. Not meant for other users: it can change at any time
+scene-parts = []
+
 [dependencies]
 threemf2 = { path = "../threemf2", features = ["package-write"] }
 glam = { version = "0.34.3" }

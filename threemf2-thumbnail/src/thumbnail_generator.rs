@@ -488,8 +488,8 @@ impl ThumbnailGenerator {
             let transform = *transform * entry.transform;
             let mut bbox = BoundingBox::default();
             bbox.expand_to_include_bounds(&bounds, &transform);
-            if let Some(beams) = &entry.beams {
-                bbox.intersect(&beams.bounding_box(&transform));
+            if let Some(lattice) = &entry.lattice {
+                bbox.intersect(&lattice.beams.bounding_box(&transform));
             }
             if !bbox.is_empty() {
                 total_bbox.unite(&bbox);
@@ -1706,7 +1706,7 @@ mod lattice_tests {
         let slow = Slow(BeamLatticeSurface::new(&grid_mesh(3, 1.5)).unwrap());
         let mut slow_scene = Scene::new().with_implicit(&slow, Some(&distortion()));
         // For the same camera
-        slow_scene.implicits[0].beams = scene.lattices[0].beams.clone();
+        slow_scene.implicits[0].lattice = scene.lattices[0].lattice.clone();
         let (_, slow_depth) = generator().render_buffers(&slow_scene).unwrap();
         let different = depth
             .raw()
