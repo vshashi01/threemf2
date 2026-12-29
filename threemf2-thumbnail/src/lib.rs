@@ -14,6 +14,7 @@ mod boolean;
 mod bvh;
 mod camera;
 mod clipped;
+mod displacement;
 mod euc;
 mod implicit;
 mod lighting;

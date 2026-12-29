@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use glam::{Vec2, Vec4};
 use image::{ImageReader, RgbaImage};
+use threemf2::model::domain::displacement::{self, Displacement2D};
 use threemf2::model::domain::material::{Filter, Texture2D, TileStyle};
 
 /// A texture image. It is only decoded when it is first needed.
@@ -35,6 +36,26 @@ impl Texture {
             tile_styles: [&texture.tilestyleu, &texture.tilestylev]
                 .map(|style| style.unwrap_or_default()),
             filter: texture.filter.unwrap_or_default(),
+        }
+    }
+
+    /// Creates a texture that shows the image of a displacement.
+    pub fn of_displacement(displacement: &Displacement2D, bytes: Vec<u8>) -> Self {
+        let tile_style = |style: &Option<displacement::TileStyle>| match style {
+            None | Some(displacement::TileStyle::Wrap) => TileStyle::Wrap,
+            Some(displacement::TileStyle::Mirror) => TileStyle::Mirror,
+            Some(displacement::TileStyle::Clamp) => TileStyle::Clamp,
+            Some(displacement::TileStyle::None) => TileStyle::None,
+        };
+        Self {
+            bytes,
+            levels: OnceLock::new(),
+            tile_styles: [&displacement.tilestyleu, &displacement.tilestylev].map(tile_style),
+            filter: match displacement.filter {
+                None | Some(displacement::Filter::Auto) => Filter::Auto,
+                Some(displacement::Filter::Linear) => Filter::Linear,
+                Some(displacement::Filter::Nearest) => Filter::Nearest,
+            },
         }
     }
 
