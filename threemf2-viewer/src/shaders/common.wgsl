@@ -26,6 +26,8 @@ struct Settings {
     back_face_color: vec4f,
     lattice_color: vec4f,
     wireframe_color: vec4f,
+    // The color of supports. The alpha is 0 if they have none of their own
+    support_color: vec4f,
     // The plane of the section view: its normal, which points to the side that is cut off, and its distance
     // from the origin. The normal is 0 without one
     section: vec4f,
@@ -79,6 +81,9 @@ const HIDDEN: u32 = 2u;
 const HAS_SELECTED: u32 = 4u;
 const SEE_THROUGH: u32 = 8u;
 const HAS_SEE_THROUGH: u32 = 16u;
+const SUPPORT: u32 = 32u;
+// The triangles do not have to enclose a solid
+const OPEN: u32 = 64u;
 
 // A vertex that is not in the image
 const NOWHERE: vec4f = vec4f(0.0, 0.0, -1.0, 1.0);
@@ -108,6 +113,11 @@ fn object_data(o: u32) -> u32 { return words[o + 32u]; }
 fn object_nodes(o: u32) -> u32 { return words[o + 33u]; }
 fn object_paint(o: u32) -> u32 { return words[o + 34u]; }
 fn object_node(o: u32) -> u32 { return words[o + 49u]; }
+
+// Returns true if an object has the color of supports instead of its own.
+fn is_marked_support(o: u32) -> bool {
+    return globals.settings.support_color.a > 0.0 && (nodes[object_node(o)] & SUPPORT) != 0u;
+}
 
 fn is_hidden(o: u32) -> bool {
     let flags = nodes[object_node(o)];

@@ -14,6 +14,7 @@ use threemf2::model::domain::beamlattice::{BallMode, CapMode, ClippingMode};
 use threemf2::model::domain::boolean::BooleanOperation::{self, Difference, Intersection, Union};
 use threemf2::model::domain::material::TextureContentType;
 use threemf2::model::domain::model::Unit;
+use threemf2::model::domain::object::ObjectType;
 use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::{Color, OptionalResourceId, OptionalResourceIndex};
 use threemf2::package::ThreemfPackage;
@@ -1081,5 +1082,84 @@ fn test_see_through() {
         assert_eq!(pick(renderer, 0.35), Some(3));
         assert_eq!(pick(renderer, 0.15), Some(1));
         assert_eq!(pick(renderer, 0.01), None);
+    });
+}
+
+/// A red model, a solid support and an open slanted wall next to each other, seen from the inside of the wall
+#[test]
+fn test_supports_have_one_color() {
+    let package = package(None, |model| {
+        let colors = model.add_color_group(|group| {
+            group.add_color(Color::from_hex("#FF0000").unwrap());
+        });
+        let mut add = |x: f64, object_type, is_wall: bool| {
+            let (vertices, triangles) = if is_wall {
+                let end = x + 8.0;
+                let corners = [
+                    [x, -4.0, -5.0],
+                    [end, 4.0, -5.0],
+                    [end, 4.0, 5.0],
+                    [x, -4.0, 5.0],
+                ];
+                (corners.to_vec(), vec![[0, 2, 1], [0, 3, 2]])
+            } else {
+                cuboid([x, -5.0, -5.0], [x + 8.0, 5.0, 5.0])
+            };
+            model
+                .add_mesh_object(|mesh| {
+                    mesh.object_type(object_type).pid(colors).pindex(0);
+                    mesh.add_vertices(&vertices).add_triangles(&triangles);
+                    Ok(())
+                })
+                .unwrap()
+        };
+        let objects = [
+            add(-15.0, ObjectType::Model, false),
+            add(-4.0, ObjectType::SolidSupport, false),
+            add(7.0, ObjectType::Support, true),
+        ];
+        model
+            .add_components_object(|components| {
+                for object in objects {
+                    components.add_component(object);
+                }
+                Ok(())
+            })
+            .unwrap()
+    });
+    let data = SceneData::new(&Scene::from_package(&package).unwrap(), &[]).unwrap();
+    assert!(data.tree().has_supports());
+    let [red, blue] = [[255, 0, 0], [0, 60, 255]];
+    let front = [90.0, 0.0];
+
+    with_renderer(|renderer| {
+        let plain = Settings::default();
+        let marked = Settings {
+            support_color: Some(blue),
+            ..plain
+        };
+        let colors = |image: &[u8]| [0.18, 0.5, 0.82].map(|x| color_at(image, x, 0.5));
+        let [model, support, wall] = colors(&draw(renderer, &data, front, &plain));
+        assert_eq!([model, support], [red, red]);
+        assert!(wall[0] == wall[1] && wall[1] == wall[2], "{wall:?}");
+
+        let image = draw(renderer, &data, front, &marked);
+        save("supports", &image);
+        let [model, lit_blue, wall] = colors(&image);
+        assert_eq!(model, red);
+        assert!(lit_blue[0] == 0 && lit_blue[2] == 255, "{lit_blue:?}");
+        // It is at an angle to the light, unlike a section would be
+        assert!(wall[0] == 0 && (150..240).contains(&wall[2]), "{wall:?}");
+
+        // In front of everything that is left of the wall, which is not filled
+        let settings = Settings {
+            section: Some(Section {
+                normal: [0.0, -1.0, 0.0],
+                distance: 4.5,
+            }),
+            ..marked
+        };
+        let image = draw(renderer, &data, front, &settings);
+        assert_eq!(colors(&image), [red, lit_blue, wall]);
     });
 }

@@ -14,6 +14,9 @@ use crate::{
     has_slices, has_toolpaths, list_objects, request_device,
 };
 
+/// A strong blue, which is easy to tell from the default color of meshes.
+const SUPPORT_COLOR: [u8; 3] = [0, 60, 255];
+
 /// Shows 3MF files in a canvas. Nothing is drawn until `render` is called.
 #[wasm_bindgen]
 pub struct Viewer {
@@ -105,6 +108,7 @@ impl Viewer {
             is_fitted: true,
             settings: Settings {
                 transparency: true,
+                support_color: Some(SUPPORT_COLOR),
                 ..Default::default()
             },
         })
@@ -272,7 +276,7 @@ impl Viewer {
             };
             js_object([
                 ("name", name.into()),
-                ("kind", object.kind.to_string().into()),
+                ("kind", object.kind_text().into()),
                 ("description", object.to_string().into()),
                 ("role", role.into()),
                 ("depth", (node.depth as u32).into()),
@@ -507,6 +511,18 @@ impl Viewer {
     #[wasm_bindgen(js_name = setModelColors)]
     pub fn set_model_colors(&mut self, enable: bool) {
         self.settings.model_colors = enable;
+    }
+
+    /// Returns whether something that is shown is a support.
+    #[wasm_bindgen(js_name = hasSupports)]
+    pub fn has_supports(&self) -> bool {
+        self.tree.has_supports()
+    }
+
+    /// Draws supports in blue instead of their own colors.
+    #[wasm_bindgen(js_name = setMarkSupports)]
+    pub fn set_mark_supports(&mut self, enable: bool) {
+        self.settings.support_color = enable.then_some(SUPPORT_COLOR);
     }
 
     /// Sets how much edges are smoothed, from 1 for not at all to 4.

@@ -77,10 +77,14 @@ fn fragment_mesh(in: MeshOut) -> MeshPoint {
     var normal = in.normal;
     if toward > 0.0 {
         // Other kinds of objects do not show their inside either
-        if surface_opacity(node, color.a) < OPAQUE_FROM {
+        let is_open = (nodes[node] & OPEN) != 0u;
+        if !is_open && surface_opacity(node, color.a) < OPAQUE_FROM {
             discard;
         }
-        color = vec4f(globals.settings.back_face_color.rgb, 1.0);
+        // Walls without a thickness have the same color on both sides
+        if !is_marked_support(in.object) {
+            color = vec4f(globals.settings.back_face_color.rgb, color.a);
+        }
         normal = -normal;
     }
     let t = dot(in.world - globals.camera.eye.xyz, globals.camera.forward.xyz);
@@ -103,9 +107,10 @@ fn vertex_mesh_section(
     let m = o + OUTWARD;
     let normal = read_vec3(m) * plane.x + read_vec3(m + 4u) * plane.y + read_vec3(m + 8u) * plane.z;
     let reach = dot(abs(normal), 0.5 * (high - low));
-    // An object that is flattened has no inside
+    // An object that is flattened or open has no inside
     let is_flat = all(read_vec3(o + INWARD) == vec3f(0.0));
-    if is_flat || !(abs(dot(plane.xyz, center) - plane.w) <= reach) {
+    let is_open = (nodes[object_node(o)] & OPEN) != 0u;
+    if is_flat || is_open || !(abs(dot(plane.xyz, center) - plane.w) <= reach) {
         return BoxOut(NOWHERE, o, 0u);
     }
     return object_box(o, vertex);

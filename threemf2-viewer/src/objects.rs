@@ -3,7 +3,7 @@
 use std::fmt;
 
 use threemf2::model::domain::model::Model;
-use threemf2::model::domain::object::Object;
+use threemf2::model::domain::object::{Object, ObjectType};
 use threemf2::model::domain::types::{PathResource, ResourceId};
 use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::Scene;
@@ -45,13 +45,16 @@ pub struct ObjectInfo {
     pub id: ResourceId,
     pub name: Option<String>,
     pub kind: ObjectKind,
+    /// What the object is for.
+    pub object_type: ObjectType,
 }
 
 impl fmt::Display for ObjectInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = self.kind_text();
         match &self.name {
-            Some(name) => write!(f, "{name} (object {}, {})", self.id, self.kind)?,
-            None => write!(f, "Object {} ({})", self.id, self.kind)?,
+            Some(name) => write!(f, "{name} (object {}, {kind})", self.id)?,
+            None => write!(f, "Object {} ({kind})", self.id)?,
         }
         match &self.part {
             Some(part) => write!(f, " in {part}"),
@@ -61,6 +64,30 @@ impl fmt::Display for ObjectInfo {
 }
 
 impl ObjectInfo {
+    /// Returns what the object is made of, and its type if it is not a model.
+    pub(crate) fn kind_text(&self) -> String {
+        let object_type = match self.object_type {
+            ObjectType::Model => return self.kind.to_string(),
+            ObjectType::Support => "support",
+            ObjectType::SolidSupport => "solid support",
+            ObjectType::Surface => "surface",
+            ObjectType::Other => "other",
+        };
+        format!("{object_type}, {}", self.kind)
+    }
+
+    pub(crate) fn is_support(&self) -> bool {
+        matches!(
+            self.object_type,
+            ObjectType::Support | ObjectType::SolidSupport
+        )
+    }
+
+    /// Returns true if the triangles do not have to enclose a solid.
+    pub(crate) fn is_open(&self) -> bool {
+        matches!(self.object_type, ObjectType::Support | ObjectType::Surface)
+    }
+
     pub(crate) fn new(part: Option<&PathResource>, object: &Object) -> Self {
         let kind = if let Some(mesh) = object.get_mesh() {
             match mesh.beamlattice {
@@ -82,6 +109,7 @@ impl ObjectInfo {
             id: object.id,
             name: name.filter(|name| !name.trim().is_empty()),
             kind,
+            object_type: object.objecttype.unwrap_or_default(),
         }
     }
 

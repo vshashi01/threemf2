@@ -188,6 +188,7 @@ let hidden = new Set();
 let seeThrough = new Set();
 
 function showTree() {
+  element("supports-label").hidden = !viewer.hasSupports();
   nodes = viewer.tree();
   // Where the nodes inside of each one end
   const open = [];
@@ -429,6 +430,7 @@ element("fit").addEventListener("click", () => change((viewer) => viewer.fit()))
 for (const [id, set] of [
   ["perspective", "setPerspective"],
   ["colors", "setModelColors"],
+  ["supports", "setMarkSupports"],
   ["surface", "setSurface"],
   ["wireframe", "setWireframe"],
 ]) {

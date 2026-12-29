@@ -52,6 +52,15 @@ The page is light or dark like the system, unless another theme is chosen in the
 In JavaScript these are `showBuild()`, `objects()` and `showObject(index)`. In Rust, use `Scene::from_package`, or
 `list_objects` and `ObjectInfo::scene`.
 
+## Supports
+
+Objects of the types `support` and `solidsupport` are drawn in a single blue, whatever colors they have, together with
+everything inside of them. "Supports in blue" turns this off, and is only there for files with supports. Those of the
+type `support`, and `surface`, can be open walls. They are visible from both sides, and the section does not fill them.
+
+In JavaScript, use `hasSupports()` and `setMarkSupports(enable)`. In Rust, use `Settings::support_color`, which is off by
+default.
+
 ## Slices and toolpaths
 
 A slider goes through the layers, and `Page Up` and `Page Down` move it by one. All layers up to the chosen one are

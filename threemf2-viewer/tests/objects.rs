@@ -6,6 +6,7 @@ use threemf2::model::builder::{ModelBuilder, ObjectId};
 use threemf2::model::domain::beamlattice::ClippingMode;
 use threemf2::model::domain::boolean::BooleanOperation;
 use threemf2::model::domain::model::Unit;
+use threemf2::model::domain::object::ObjectType;
 use threemf2::model::domain::transform::Transform;
 use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
@@ -102,6 +103,25 @@ fn test_all_objects_are_listed() {
         "Object 1 (mesh) in /3D/part.model",
     ];
     assert_eq!(names, expected);
+}
+
+#[test]
+fn test_types_are_listed() {
+    let mut model = ModelBuilder::new(Unit::Millimeter, true);
+    let support = model
+        .add_mesh_object(|mesh| {
+            mesh.object_type(ObjectType::SolidSupport)
+                .add_vertices(&[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+                .add_triangles(&[[0, 1, 2]]);
+            Ok(())
+        })
+        .unwrap();
+    model.add_build(None).unwrap();
+    model.add_build_item(support).unwrap();
+    let mut package = ThreemfPackageBuilder::new();
+    package.set_root_model(model.build().unwrap());
+    let objects = list_objects(&package.build().unwrap());
+    assert_eq!(objects[0].to_string(), "Object 1 (solid support, mesh)");
 }
 
 #[test]

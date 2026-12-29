@@ -62,6 +62,9 @@ pub struct Settings {
     pub outline_color: [u8; 3],
     /// Width of the outline in pixels, at most 16.
     pub outline_width: f32,
+    /// Color of everything that is a support, instead of its own colors. `None` draws supports like all other
+    /// objects, as thumbnails do.
+    pub support_color: Option<[u8; 3]>,
     /// Draws the objects with the colors of the model.
     pub model_colors: bool,
     /// Draws the edges of meshes. Other kinds of objects have none.
@@ -91,6 +94,7 @@ impl Default for Settings {
             wireframe_color: [0, 0, 0],
             outline_color: [255, 0, 170],
             outline_width: 3.0,
+            support_color: None,
             model_colors: true,
             wireframe: false,
             surface: true,
@@ -171,6 +175,8 @@ struct Globals {
     back_face_color: Vec4,
     lattice_color: Vec4,
     wireframe_color: Vec4,
+    /// All 0 for none.
+    support_color: Vec4,
     /// The plane of the section view.
     section: Vec4,
     output: u32,
@@ -192,6 +198,7 @@ impl Globals {
             back_face_color: color(settings.back_face_color),
             lattice_color: color(settings.beam_lattice_color),
             wireframe_color: color(settings.wireframe_color),
+            support_color: settings.support_color.map_or(Vec4::ZERO, color),
             section: settings
                 .section
                 .map_or(Vec4::ZERO, |section| section.uniform(camera)),

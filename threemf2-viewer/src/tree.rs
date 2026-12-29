@@ -14,6 +14,8 @@ const HIDDEN: u32 = 2;
 const HAS_SELECTED: u32 = 4;
 const SEE_THROUGH: u32 = 8;
 const HAS_SEE_THROUGH: u32 = 16;
+const SUPPORT: u32 = 32;
+const OPEN: u32 = 64;
 
 /// An object at one place in the scene. An object that is used several times has several nodes.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +71,11 @@ impl ObjectTree {
         node..node + 1 + count
     }
 
+    /// Returns whether there are supports, see [`Settings::support_color`](crate::Settings::support_color).
+    pub fn has_supports(&self) -> bool {
+        self.nodes.iter().any(|node| node.object.is_support())
+    }
+
     /// Returns the node that a node is directly inside of.
     pub fn parent(&self, node: usize) -> Option<usize> {
         let depth = self.nodes.get(node)?.depth;
@@ -115,6 +122,19 @@ impl Selection {
     /// Returns the flags for the shaders. The first one is for objects that are not in the tree.
     pub(crate) fn flags(&self, tree: &ObjectTree) -> Vec<u32> {
         let mut flags = vec![0; tree.nodes.len() + 1];
+        // What is inside of a support is a part of it
+        let mut support_end = 0;
+        for (i, node) in tree.nodes.iter().enumerate() {
+            if i >= support_end && node.object.is_support() {
+                support_end = tree.inside(i).end;
+            }
+            if i < support_end {
+                flags[i + 1] |= SUPPORT;
+            }
+            if node.object.is_open() {
+                flags[i + 1] |= OPEN;
+            }
+        }
         for (nodes, flag) in [
             (&self.selected, SELECTED),
             (&self.hidden, HIDDEN),

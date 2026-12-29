@@ -217,6 +217,9 @@ fn solid_paint(paint: u32) -> PaintPoint {
 // Returns the color to draw: the one the object has as a whole, the given one, or the default. The alpha is
 // 1 unless the colors of the model can be seen through.
 fn object_color(o: u32, color: vec4f) -> vec4f {
+    if is_marked_support(o) {
+        return globals.settings.support_color;
+    }
     var result = color;
     if (object_flags(o) & HAS_COLOR) != 0u {
         result = unpack4x8unorm(words[o + 30u]);
