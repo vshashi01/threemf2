@@ -11,6 +11,10 @@ const FRAME_TIME = 25;
 const SETTLE_TIME = 150;
 // How long the camera takes to turn to what was clicked on the cube
 const TURN_TIME = 300;
+// The browser prepares shaders when something is drawn with them for the first time. If an image takes
+// longer than this, the page says so
+const NOTICE_TIME = 700;
+const NOTICE = "Preparing the view…";
 
 let viewer;
 // The viewer cannot be used while it loads or draws. Changes are kept until it is ready
@@ -48,6 +52,9 @@ async function draw() {
   const settled = performance.now() - lastChange > SETTLE_TIME;
   if (!busy && (changes.length > 0 || (settled && !isSmooth))) {
     busy = true;
+    const notice = setTimeout(() => {
+      if (element("message").textContent === "") showMessage(NOTICE);
+    }, NOTICE_TIME);
     try {
       const start = performance.now();
       const smooth = settled && changes.length === 0;
@@ -57,6 +64,7 @@ async function draw() {
       viewer.setSmoothing(smooth ? SMOOTHING : 1);
       viewer.render();
       await viewer.finished();
+      if (element("message").textContent === NOTICE) showMessage("");
       if (smooth) {
         isSmooth = true;
       } else if (isFirst) {
@@ -70,6 +78,7 @@ async function draw() {
     } catch (error) {
       showMessage(`Drawing failed: ${error.message ?? error}`, true);
     }
+    clearTimeout(notice);
     busy = false;
   }
   requestAnimationFrame(draw);
@@ -87,6 +96,10 @@ async function show(name, load, isNew = true) {
   try {
     resize(1);
     await load(viewer);
+    // The first image can take a while. The message stays until then
+    if (isNew) viewer.clearSection();
+    viewer.render();
+    await viewer.finished();
     if (isNew) resetSection();
     scale = 1;
     isFirst = true;

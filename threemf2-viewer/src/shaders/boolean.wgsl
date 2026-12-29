@@ -91,9 +91,13 @@ fn part_level(part: u32) -> u32 { return words[part + 38u]; }
 // Adds the stretches inside a mesh.
 fn add_mesh_events(part: u32, ray: LocalRay) {
     // The winding number says what is inside before the first event that is still of interest
-    let from_t = first_event.t - 1e-5 * far_plane();
-    var winding = cross_mesh(ray, object_data(part), object_nodes(part), from_t, events_to());
+    var from_crossing = from_depth(first_event.t - 1e-5 * far_plane());
+    var winding = 0;
     for (var round = 0u; round < MAX_CROSSING_ROUNDS; round++) {
+        let around = cross_mesh(ray, object_data(part), object_nodes(part), from_crossing, events_to());
+        if round == 0u {
+            winding = around;
+        }
         for (var i = 0u; i < crossing_count; i++) {
             let crossing = crossings[i];
             let before = winding > 0;
@@ -102,9 +106,10 @@ fn add_mesh_events(part: u32, ray: LocalRay) {
                 add_event(Event(crossing.t, part, select(1, -1, before), crossing.triangle, 0u));
             }
         }
-        if !next_crossings(ray, object_data(part), object_nodes(part), events_to()) {
+        if !has_more_crossings {
             return;
         }
+        from_crossing = crossings[MAX_CROSSINGS - 1u];
     }
 }
 
@@ -113,25 +118,28 @@ fn add_shape_events(part: u32, ray: LocalRay, index: u32) {
     let shape = read_shape(object_data(part), index);
     let spans = shape_spans(ray, shape);
     let keep_inside = (object_flags(part) & KEEP_INSIDE) != 0u;
+    let is_cut = (shape.kind & UNCUT) == 0u;
     var after = -FAR_AWAY;
-    for (var i = 0u; i < 3u; i++) {
+    // At most three times. A fixed number would make the compiler repeat the code
+    loop {
         let span = next_span(spans, after);
         if span.x >= span.y {
             return;
         }
         after = span.y;
-        if (shape.kind & UNCUT) != 0u {
-            add_event(Event(span.x, part, 1, index, u32(span.z)));
-            add_event(Event(span.y, part, -1, index, u32(span.z)));
-            continue;
-        }
 
-        var winding = cross_mesh(ray, clip_triangles(part), clip_nodes(part), span.x, span.y);
-        var inside = (winding > 0) == keep_inside;
-        if inside {
-            add_event(Event(span.x, part, 1, index, u32(span.z)));
-        }
-        for (var round = 0u; round < MAX_CROSSING_ROUNDS; round++) {
+        var winding = 0;
+        var inside = !is_cut;
+        var from_crossing = from_depth(span.x);
+        for (var round = 0u; is_cut && round < MAX_CROSSING_ROUNDS; round++) {
+            let around = cross_mesh(ray, clip_triangles(part), clip_nodes(part), from_crossing, span.y);
+            if round == 0u {
+                winding = around;
+                inside = (winding > 0) == keep_inside;
+                if inside {
+                    add_event(Event(span.x, part, 1, index, u32(span.z)));
+                }
+            }
             for (var c = 0u; c < crossing_count; c++) {
                 winding += crossings[c].winding;
                 let now = (winding > 0) == keep_inside;
@@ -141,9 +149,13 @@ fn add_shape_events(part: u32, ray: LocalRay, index: u32) {
                     inside = now;
                 }
             }
-            if !next_crossings(ray, clip_triangles(part), clip_nodes(part), span.y) {
+            if !has_more_crossings {
                 break;
             }
+            from_crossing = crossings[MAX_CROSSINGS - 1u];
+        }
+        if !is_cut {
+            add_event(Event(span.x, part, 1, index, u32(span.z)));
         }
         if inside {
             add_event(Event(span.y, part, -1, index, u32(span.z)));
@@ -328,13 +340,13 @@ fn fragment_boolean(in: BoxOut) -> RayOut {
     let view = normalize(world.direction);
 
     var normal: vec3f;
-    var color: vec4f;
+    var point: PaintPoint;
     if part_is_lattice(part) {
         let lattice_hit = LatticeHit(hit.t, hit.shape_part, hit.item);
         normal = lattice_normal(part, lattice_hit, p);
-        color = lattice_color(part, lattice_hit, p);
+        point = lattice_paint(part, lattice_hit, p);
     } else if is_at_section(kept, hit.t) {
-        color = solid_color(object_paint(part));
+        point = solid_paint(object_paint(part));
     } else {
         normal = triangle_normal(object_data(part), hit.item);
         // Half of the normal is the area of the triangle. In world space it is scaled by the
@@ -343,7 +355,7 @@ fn fragment_boolean(in: BoxOut) -> RayOut {
         let pixel_area = 0.5 * abs(dot(normal, part_ray.direction))
             / max(abs(dot(across, part_ray.direction)), 1e-30)
             / area_scale(world.origin + world.direction * hit.t);
-        color = triangle_color(object_data(part), object_paint(part), hit.item, p, pixel_area);
+        point = triangle_paint(object_data(part), object_paint(part), hit.item, p, pixel_area);
     }
     normal = transform_normal(o, transform_normal(part, normal));
     if hit.change < 0 {
@@ -354,7 +366,7 @@ fn fragment_boolean(in: BoxOut) -> RayOut {
     if is_at_section(kept, hit.t) {
         normal = globals.settings.section.xyz;
     }
-    return draw_ray_point(object_node(part), object_color(o, color), normal, view, hit.t);
+    return draw_ray_point(object_node(part), object_color(o, paint_color(point)), normal, view, hit.t);
 }
 
 // Returns the cross product of a step of length 1 to the right and one up, in the coordinates of a part.

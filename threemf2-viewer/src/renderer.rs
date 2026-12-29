@@ -25,6 +25,7 @@ const SCENE: &[&str] = &[
     include_str!("shaders/boolean.wgsl"),
 ];
 const IMPLICIT: &str = include_str!("shaders/implicit.wgsl");
+const IMPLICIT_ENTRIES: [&str; 2] = ["vertex_object_box", "fragment_implicit"];
 const LAYERS: &str = include_str!("shaders/layers.wgsl");
 const SEE_THROUGH: &str = include_str!("shaders/see_through.wgsl");
 const RESOLVE: &str = include_str!("shaders/resolve.wgsl");
@@ -232,23 +233,31 @@ pub struct Renderer {
     target: Option<Target>,
 }
 
+/// The pipelines for scenes. Each is only created when something is drawn with it for the first time, as
+/// browsers can take seconds for one.
 struct Pipelines {
     device: wgpu::Device,
     layout: wgpu::PipelineLayout,
     module: wgpu::ShaderModule,
-    wireframe: wgpu::RenderPipeline,
-    solid: SurfacePipelines,
-    /// Only created when something is see-through, as this takes a while.
-    see_through: OnceCell<SurfacePipelines>,
+    wireframe: OnceCell<wgpu::RenderPipeline>,
+    /// For every [`SurfaceKind`], for solid and see-through surfaces.
+    surfaces: [[OnceCell<wgpu::RenderPipeline>; 2]; 5],
 }
 
-/// The pipelines for all kinds of surfaces.
-struct SurfacePipelines {
-    mesh: wgpu::RenderPipeline,
-    mesh_section: wgpu::RenderPipeline,
-    lattice: wgpu::RenderPipeline,
-    cut_lattice: wgpu::RenderPipeline,
-    boolean: wgpu::RenderPipeline,
+#[derive(Debug, Clone, Copy)]
+enum SurfaceKind {
+    Mesh,
+    MeshSection,
+    Lattice,
+    CutLattice,
+    Boolean,
+}
+
+/// The pipelines for a surface with its own code.
+struct ImplicitPipelines {
+    module: wgpu::ShaderModule,
+    solid: wgpu::RenderPipeline,
+    see_through: OnceCell<wgpu::RenderPipeline>,
 }
 
 /// Shrinks the image to its final size and draws the outline.
@@ -270,8 +279,7 @@ struct GpuScene {
     lattices: Vec<Draw>,
     cut_lattices: Vec<Draw>,
     booleans: Vec<Draw>,
-    /// With the pipelines for solid and see-through surfaces.
-    surfaces: Vec<(Draw, [wgpu::RenderPipeline; 2])>,
+    surfaces: Vec<(Draw, ImplicitPipelines)>,
 }
 
 /// Slices or toolpaths.
@@ -388,7 +396,7 @@ impl Renderer {
         let mut surfaces = Vec::with_capacity(data.surfaces.len());
         for (draw, surface) in &data.surfaces {
             let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let pipelines = self.pipelines.surface(&self.device, surface);
+            let pipelines = self.pipelines.implicit(surface);
             if let Some(error) = scope.pop().await {
                 return Err(Error::InvalidSurface(error.to_string()));
             }
@@ -892,37 +900,41 @@ impl GpuScene {
     }
 
     /// Draws the scene with one of the globals, which have to be written before.
-    fn draw(
-        &self,
+    fn draw<'p>(
+        &'p self,
         pass: &mut wgpu::RenderPass,
         globals: usize,
-        pipelines: &Pipelines,
+        pipelines: &'p Pipelines,
         settings: &Settings,
     ) {
         let is_second = globals == SECOND_LAYER;
-        let surfaces = if is_second {
-            pipelines.see_through()
-        } else {
-            &pipelines.solid
-        };
         pass.set_bind_group(0, &self.bind_groups[globals], &[]);
-        let mut draw_all = |pipeline: &wgpu::RenderPipeline, draws: &[Draw], vertices: u32| {
-            // Browsers warn about draws without anything to draw
-            let draws = draws
-                .iter()
-                .filter(|draw| draw.count > 0 && draw.object_count > 0);
-            pass.set_pipeline(pipeline);
-            for draw in draws {
-                let objects = draw.first_object..draw.first_object + draw.object_count;
-                pass.draw(
-                    draw.first * vertices..(draw.first + draw.count) * vertices,
-                    objects,
-                );
-            }
-        };
+        let mut draw_with =
+            |pipeline: &dyn Fn() -> &'p wgpu::RenderPipeline, draws: &[Draw], vertices: u32| {
+                // Browsers warn about draws without anything to draw
+                let mut draws = draws
+                    .iter()
+                    .filter(|draw| draw.count > 0 && draw.object_count > 0)
+                    .peekable();
+                if draws.peek().is_none() {
+                    return;
+                }
+                pass.set_pipeline(pipeline());
+                for draw in draws {
+                    let objects = draw.first_object..draw.first_object + draw.object_count;
+                    pass.draw(
+                        draw.first * vertices..(draw.first + draw.count) * vertices,
+                        objects,
+                    );
+                }
+            };
 
         if settings.surface {
-            draw_all(&surfaces.mesh, &self.meshes, 3);
+            draw_with(
+                &|| pipelines.surface(SurfaceKind::Mesh, is_second),
+                &self.meshes,
+                3,
+            );
             if settings.section.is_some() {
                 let boxes: Vec<Draw> = self
                     .meshes
@@ -932,20 +944,40 @@ impl GpuScene {
                         ..*draw
                     })
                     .collect();
-                draw_all(&surfaces.mesh_section, &boxes, BOX_VERTICES);
+                draw_with(
+                    &|| pipelines.surface(SurfaceKind::MeshSection, is_second),
+                    &boxes,
+                    BOX_VERTICES,
+                );
             }
-            draw_all(&surfaces.boolean, &self.booleans, BOX_VERTICES);
+            draw_with(
+                &|| pipelines.surface(SurfaceKind::Boolean, is_second),
+                &self.booleans,
+                BOX_VERTICES,
+            );
         }
-        draw_all(&surfaces.lattice, &self.lattices, BOX_VERTICES);
-        draw_all(&surfaces.cut_lattice, &self.cut_lattices, BOX_VERTICES);
+        draw_with(
+            &|| pipelines.surface(SurfaceKind::Lattice, is_second),
+            &self.lattices,
+            BOX_VERTICES,
+        );
+        draw_with(
+            &|| pipelines.surface(SurfaceKind::CutLattice, is_second),
+            &self.cut_lattices,
+            BOX_VERTICES,
+        );
         if settings.surface {
-            for (draw, pipelines) in &self.surfaces {
-                draw_all(&pipelines[is_second as usize], &[*draw], BOX_VERTICES);
+            for (draw, surface) in &self.surfaces {
+                draw_with(
+                    &|| pipelines.implicit_surface(surface, is_second),
+                    &[*draw],
+                    BOX_VERTICES,
+                );
             }
         }
         // Last, so that every kind of surface can hide it
         if settings.wireframe && !is_second {
-            draw_all(&pipelines.wireframe, &self.meshes, 18);
+            draw_with(&|| pipelines.wireframe(), &self.meshes, 18);
         }
     }
 }
@@ -1014,24 +1046,57 @@ impl Pipelines {
             immediate_size: 0,
         });
         let module = shader(device, "scene", &[COMMON, SCENE].concat());
-        let entries = ["vertex_wireframe", "fragment_wireframe"];
         Self {
-            wireframe: scene_pipeline(device, &layout, &module, entries, false),
-            solid: SurfacePipelines::new(device, &layout, &module, false),
-            see_through: OnceCell::new(),
+            wireframe: OnceCell::new(),
+            surfaces: Default::default(),
             device: device.clone(),
             layout,
             module,
         }
     }
 
-    fn see_through(&self) -> &SurfacePipelines {
-        self.see_through
-            .get_or_init(|| SurfacePipelines::new(&self.device, &self.layout, &self.module, true))
+    fn create(
+        &self,
+        module: &wgpu::ShaderModule,
+        entries: [&str; 2],
+        is_see_through: bool,
+    ) -> wgpu::RenderPipeline {
+        scene_pipeline(&self.device, &self.layout, module, entries, is_see_through)
     }
 
-    /// Creates the pipelines for a surface with its own code, for solid and see-through ones.
-    fn surface(&self, device: &wgpu::Device, surface: &ShaderSurface) -> [wgpu::RenderPipeline; 2] {
+    fn wireframe(&self) -> &wgpu::RenderPipeline {
+        let entries = ["vertex_wireframe", "fragment_wireframe"];
+        self.wireframe
+            .get_or_init(|| self.create(&self.module, entries, false))
+    }
+
+    fn surface(&self, kind: SurfaceKind, is_see_through: bool) -> &wgpu::RenderPipeline {
+        let entries = match kind {
+            SurfaceKind::Mesh => ["vertex_mesh", "fragment_mesh"],
+            SurfaceKind::MeshSection => ["vertex_mesh_section", "fragment_mesh_section"],
+            SurfaceKind::Lattice => ["vertex_lattice", "fragment_uncut_lattice"],
+            SurfaceKind::CutLattice => ["vertex_lattice", "fragment_cut_lattice"],
+            SurfaceKind::Boolean => ["vertex_object_box", "fragment_boolean"],
+        };
+        self.surfaces[kind as usize][is_see_through as usize]
+            .get_or_init(|| self.create(&self.module, entries, is_see_through))
+    }
+
+    fn implicit_surface<'p>(
+        &self,
+        surface: &'p ImplicitPipelines,
+        is_see_through: bool,
+    ) -> &'p wgpu::RenderPipeline {
+        if !is_see_through {
+            return &surface.solid;
+        }
+        surface
+            .see_through
+            .get_or_init(|| self.create(&surface.module, IMPLICIT_ENTRIES, true))
+    }
+
+    /// Creates the pipeline for a surface with its own code, which can be invalid.
+    fn implicit(&self, surface: &ShaderSurface) -> ImplicitPipelines {
         let gradient = if surface.has_gradient {
             "let gradient = surface_gradient(p);
             if dot(gradient, gradient) > 0.0 { return gradient; }"
@@ -1052,30 +1117,11 @@ impl Pipelines {
             fn color_at(p: vec3f) -> vec4f {{ return {color}; }}"
         );
         let sources = [COMMON, &[surface.wgsl.as_str(), &glue, IMPLICIT]].concat();
-        let module = shader(device, "implicit surface", &sources);
-        let entries = ["vertex_object_box", "fragment_implicit"];
-        [false, true].map(|is_see_through| {
-            scene_pipeline(device, &self.layout, &module, entries, is_see_through)
-        })
-    }
-}
-
-impl SurfacePipelines {
-    fn new(
-        device: &wgpu::Device,
-        layout: &wgpu::PipelineLayout,
-        module: &wgpu::ShaderModule,
-        is_see_through: bool,
-    ) -> Self {
-        let pipeline = |vertex, fragment| {
-            scene_pipeline(device, layout, module, [vertex, fragment], is_see_through)
-        };
-        Self {
-            mesh: pipeline("vertex_mesh", "fragment_mesh"),
-            mesh_section: pipeline("vertex_mesh_section", "fragment_mesh_section"),
-            lattice: pipeline("vertex_lattice", "fragment_uncut_lattice"),
-            cut_lattice: pipeline("vertex_lattice", "fragment_cut_lattice"),
-            boolean: pipeline("vertex_object_box", "fragment_boolean"),
+        let module = shader(&self.device, "implicit surface", &sources);
+        ImplicitPipelines {
+            solid: self.create(&module, IMPLICIT_ENTRIES, false),
+            see_through: OnceCell::new(),
+            module,
         }
     }
 }

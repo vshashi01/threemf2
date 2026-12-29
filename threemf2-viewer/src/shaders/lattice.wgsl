@@ -193,12 +193,12 @@ fn shape_normal(shape: Shape, part: u32, p: vec3f) -> vec3f {
     return shape.axis * side.x + away * (side.y / distance);
 }
 
-fn shape_color(paint: u32, index: u32, shape: Shape, p: vec3f) -> vec4f {
+fn shape_paint(paint: u32, index: u32, shape: Shape, p: vec3f) -> PaintPoint {
     var position = 0.0;
     if shape.length > 0.0 {
         position = clamp(dot(p - shape.start, shape.axis) / shape.length, 0.0, 1.0);
     }
-    return paint_color(paint, index, vec3f(1.0 - position, position, 0.0), FAR_AWAY);
+    return PaintPoint(paint, index, vec3f(1.0 - position, position, 0.0), FAR_AWAY);
 }
 
 // Where a ray meets a lattice.
@@ -218,11 +218,11 @@ fn lattice_normal(o: u32, hit: LatticeHit, p: vec3f) -> vec3f {
     return shape_normal(read_shape(object_data(o), hit.item), hit.part, p);
 }
 
-fn lattice_color(o: u32, hit: LatticeHit, p: vec3f) -> vec4f {
+fn lattice_paint(o: u32, hit: LatticeHit, p: vec3f) -> PaintPoint {
     if hit.part == CUT {
-        return triangle_color(clip_triangles(o), clip_paint(o), hit.item, p, FAR_AWAY);
+        return triangle_paint(clip_triangles(o), clip_paint(o), hit.item, p, FAR_AWAY);
     }
-    return shape_color(object_paint(o), hit.item, read_shape(object_data(o), hit.item), p);
+    return shape_paint(object_paint(o), hit.item, read_shape(object_data(o), hit.item), p);
 }
 
 // Joins the stretches of the parts that overlap. Returns the first joined stretch that ends after
@@ -257,7 +257,8 @@ fn first_shape_hit(o: u32, ray: LocalRay, index: u32, from_t: f32) -> LatticeHit
     let spans = shape_spans(ray, shape);
     let keep_inside = (object_flags(o) & KEEP_INSIDE) != 0u;
     var after = from_t;
-    for (var i = 0u; i < 3u; i++) {
+    // At most three times. A fixed number would make the compiler repeat the code
+    loop {
         let span = next_span(spans, after);
         if span.x >= span.y {
             break;
@@ -267,20 +268,26 @@ fn first_shape_hit(o: u32, ray: LocalRay, index: u32, from_t: f32) -> LatticeHit
         if (shape.kind & UNCUT) != 0u {
             return at_start;
         }
-        var winding = cross_mesh(ray, clip_triangles(o), clip_nodes(o), start, span.y);
-        if (winding > 0) == keep_inside {
-            return at_start;
-        }
+        var winding = 0;
+        var from_crossing = from_depth(start);
         for (var round = 0u; round < MAX_CROSSING_ROUNDS; round++) {
+            let around = cross_mesh(ray, clip_triangles(o), clip_nodes(o), from_crossing, span.y);
+            if round == 0u {
+                winding = around;
+                if (winding > 0) == keep_inside {
+                    return at_start;
+                }
+            }
             for (var c = 0u; c < crossing_count; c++) {
                 winding += crossings[c].winding;
                 if (winding > 0) == keep_inside {
                     return LatticeHit(crossings[c].t, CUT, crossings[c].triangle);
                 }
             }
-            if !next_crossings(ray, clip_triangles(o), clip_nodes(o), span.y) {
+            if !has_more_crossings {
                 break;
             }
+            from_crossing = crossings[MAX_CROSSINGS - 1u];
         }
         after = span.y;
     }
@@ -342,7 +349,7 @@ fn fragment_uncut_lattice(in: BoxOut) -> RayOut {
     if !is_at_section(kept, t) {
         normal = usable_normal(transform_normal(o, shape_normal(shape, u32(span.z), p)), view);
     }
-    let color = object_color(o, shape_color(object_paint(o), in.item, shape, p));
+    let color = object_color(o, paint_color(shape_paint(object_paint(o), in.item, shape, p)));
     return draw_ray_point(object_node(o), color, normal, view, t);
 }
 
@@ -363,6 +370,6 @@ fn fragment_cut_lattice(in: BoxOut) -> RayOut {
     if !is_at_section(kept, hit.t) {
         normal = usable_normal(transform_normal(o, lattice_normal(o, hit, p)), view);
     }
-    let color = object_color(o, lattice_color(o, hit, p));
+    let color = object_color(o, paint_color(lattice_paint(o, hit, p)));
     return draw_ray_point(object_node(o), color, normal, view, hit.t);
 }

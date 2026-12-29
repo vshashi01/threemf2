@@ -9,6 +9,21 @@ const COLORS: u32 = 2u;
 const TEXTURE: u32 = 3u;
 const MULTI: u32 = 4u;
 
+// Compilers copy every function to all places that call it, so what looks up colors and textures is only
+// called from one place. Otherwise, browsers take many seconds to prepare the shaders.
+
+// What to find a color for: a point between the corners of a triangle, or the ends of a beam.
+struct PaintPoint {
+    // 0 for no color
+    paint: u32,
+    item: u32,
+    weights: vec3f,
+    // The area of the whole triangle in pixels, to find how large the texels are
+    pixel_area: f32,
+}
+
+const NOT_PAINTED: PaintPoint = PaintPoint(0u, 0u, vec3f(1.0, 0.0, 0.0), 1.0);
+
 // A negative alpha stands for no color.
 const NO_COLOR: vec4f = vec4f(0.0, 0.0, 0.0, -1.0);
 
@@ -61,18 +76,20 @@ fn sample_texture(texture: u32, coordinates: vec2f, area: f32) -> vec4f {
     // The coordinates start at the lower left corner, the image at the upper left one
     let position = vec2f(coordinates.x, 1.0 - coordinates.y);
     let scaled = position * vec2f(image.xy);
-    var color: vec4f;
-    if words[texture + 3u] == 1u {
-        color = texel(texture, image, vec2i(floor(scaled)));
-    } else {
-        let corner = floor(scaled - 0.5);
-        let part = scaled - 0.5 - corner;
-        let c = vec2i(corner);
-        color = mix(
-            mix(texel(texture, image, c), texel(texture, image, c + vec2i(1, 0)), part.x),
-            mix(texel(texture, image, c + vec2i(0, 1)), texel(texture, image, c + vec2i(1, 1)), part.x),
-            part.y,
-        );
+    // The nearest texel, or the four around the point
+    var corner = floor(scaled);
+    var part = vec2f(0.0);
+    var count = 1u;
+    if words[texture + 3u] != 1u {
+        corner = floor(scaled - 0.5);
+        part = scaled - 0.5 - corner;
+        count = 4u;
+    }
+    var color = vec4f(0.0);
+    for (var i = 0u; i < count; i++) {
+        let offset = vec2u(i & 1u, i >> 1u);
+        let weight = select(1.0 - part, part, offset == vec2u(1u));
+        color += texel(texture, image, vec2i(corner) + vec2i(offset)) * (weight.x * weight.y);
     }
 
     // Beyond the edge there is only the color, which matters where layers are blended
@@ -116,57 +133,59 @@ fn sample_group(group: u32, indices: vec3u, weights: vec3f, pixel_area: f32) -> 
     return a * weights.x + b * weights.y + c * weights.z;
 }
 
-// Returns the color of a layer of a multi-property in linear space.
-fn sample_layer(
-    palette: u32,
-    group: u32,
-    layer: u32,
-    indices: vec3u,
-    weights: vec3f,
-    pixel_area: f32,
-) -> vec4f {
-    let layer_group = words[words[group + 5u] + layer * 2u];
-    if layer_group == NONE {
+// Returns the color at a point, or `NO_COLOR`.
+fn paint_color(point: PaintPoint) -> vec4f {
+    let paint = point.paint;
+    if paint == 0u || globals.settings.model_colors == 0u {
         return NO_COLOR;
     }
-    let entries = words[group + 2u];
-    let entry = entries + indices * words[group + 4u] + layer;
-    let corners = vec3u(words[entry.x], words[entry.y], words[entry.z]);
-    let color = sample_group(palette + layer_group * GROUP_SIZE, corners, weights, pixel_area);
-    if color.a < 0.0 {
+    let palette = words[paint];
+    // A single entry applies to all items
+    let entry = paint + PAINT_HEADER + select(0u, point.item, words[paint + 1u] == 1u) * 4u;
+    if words[entry] == NONE {
         return NO_COLOR;
     }
-    return vec4f(to_linear(color.rgb), min(color.a, 1.0));
-}
+    let group = palette + words[entry] * GROUP_SIZE;
+    let indices = vec3u(words[entry + 1u], words[entry + 2u], words[entry + 3u]);
 
-fn sample_multi(palette: u32, group: u32, indices: vec3u, weights: vec3f, pixel_area: f32) -> vec4f {
-    let layer_count = words[group + 4u];
+    // A multi-property has several layers, everything else is a single one
+    let is_multi = words[group] == MULTI;
     let layers = words[group + 5u];
-    if any(indices >= vec3u(words[group + 1u])) || layer_count == 0u {
-        return NO_COLOR;
+    var layer_count = 1u;
+    if is_multi {
+        layer_count = words[group + 4u];
+        if any(indices >= vec3u(words[group + 1u])) {
+            return NO_COLOR;
+        }
     }
-    let bottom = sample_layer(palette, group, 0u, indices, weights, pixel_area);
-    if bottom.a < 0.0 {
-        return NO_COLOR;
-    }
-
+    var bottom = vec3f(0.0);
+    var color = NO_COLOR;
     // The layers above a material are blended first, and then cover it
-    var color = vec4f(bottom.rgb, 1.0);
-    var next = 1u;
-    let bottom_kind = words[palette + words[layers] * GROUP_SIZE];
-    if bottom_kind <= COMPOSITE_MATERIALS && layer_count > 1u {
-        color = sample_layer(palette, group, 1u, indices, weights, pixel_area);
-        next = 2u;
-        if color.a < 0.0 {
-            return NO_COLOR;
+    var has_material = false;
+    for (var i = 0u; i < layer_count; i++) {
+        var layer_group = group;
+        var corners = indices;
+        if is_multi {
+            if words[layers + i * 2u] == NONE {
+                return NO_COLOR;
+            }
+            layer_group = palette + words[layers + i * 2u] * GROUP_SIZE;
+            let first = words[group + 2u] + indices * words[group + 4u] + i;
+            corners = vec3u(words[first.x], words[first.y], words[first.z]);
         }
-    }
-    for (var i = next; i < layer_count; i++) {
-        let layer = sample_layer(palette, group, i, indices, weights, pixel_area);
-        if layer.a < 0.0 {
-            return NO_COLOR;
+        let sampled = sample_group(layer_group, corners, point.weights, point.pixel_area);
+        if !is_multi || sampled.a < 0.0 {
+            return sampled;
         }
-        if words[layers + i * 2u + 1u] == 1u {
+
+        let layer = vec4f(to_linear(sampled.rgb), min(sampled.a, 1.0));
+        if i == 0u {
+            bottom = layer.rgb;
+            color = vec4f(bottom, 1.0);
+            has_material = words[layer_group] <= COMPOSITE_MATERIALS;
+        } else if i == 1u && has_material {
+            color = layer;
+        } else if words[layers + i * 2u + 1u] == 1u {
             color = color * layer;
         } else {
             color = vec4f(
@@ -175,41 +194,24 @@ fn sample_multi(palette: u32, group: u32, indices: vec3u, weights: vec3f, pixel_
             );
         }
     }
-    return vec4f(to_srgb(mix(bottom.rgb, color.rgb, color.a)), 1.0);
-}
-
-// Returns the color of a triangle, beam or ball at a point between its corners, or `NO_COLOR`.
-//
-// `pixel_area` is the area of the whole triangle in pixels, to find how large the texels are.
-fn paint_color(paint: u32, item: u32, weights: vec3f, pixel_area: f32) -> vec4f {
-    if paint == 0u || globals.settings.model_colors == 0u {
+    if layer_count == 0u {
         return NO_COLOR;
     }
-    let palette = words[paint];
-    // A single entry applies to all items
-    let entry = paint + PAINT_HEADER + select(0u, item, words[paint + 1u] == 1u) * 4u;
-    if words[entry] == NONE {
-        return NO_COLOR;
-    }
-    let group = palette + words[entry] * GROUP_SIZE;
-    let indices = vec3u(words[entry + 1u], words[entry + 2u], words[entry + 3u]);
-    if words[group] == MULTI {
-        return sample_multi(palette, group, indices, weights, pixel_area);
-    }
-    return sample_group(group, indices, weights, pixel_area);
+    return vec4f(to_srgb(mix(bottom, color.rgb, color.a)), 1.0);
 }
 
-// Returns the color of the inside of a mesh, where it is cut: the one that all of its surface has.
-fn solid_color(paint: u32) -> vec4f {
+// Returns where to find the color of the inside of a mesh, where it is cut: the one that all of its surface
+// has.
+fn solid_paint(paint: u32) -> PaintPoint {
     if paint == 0u || words[paint + 1u] == 1u {
-        return NO_COLOR;
+        return NOT_PAINTED;
     }
     let indices = paint + PAINT_HEADER + 1u;
     let first = words[indices];
     if words[indices + 1u] != first || words[indices + 2u] != first {
-        return NO_COLOR;
+        return NOT_PAINTED;
     }
-    return paint_color(paint, 0u, vec3f(1.0, 0.0, 0.0), FAR_AWAY);
+    return PaintPoint(paint, 0u, vec3f(1.0, 0.0, 0.0), FAR_AWAY);
 }
 
 // Returns the color to draw: the one the object has as a whole, the given one, or the default. The alpha is

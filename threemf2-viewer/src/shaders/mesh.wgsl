@@ -72,8 +72,8 @@ fn fragment_mesh(in: MeshOut) -> MeshPoint {
     let toward = dot(in.normal, view);
     let pixel = pixel_size(in.world);
     let pixel_area = 0.5 * abs(toward) / (pixel * pixel);
-    let paint = paint_color(object_paint(in.object), in.triangle, in.weights, pixel_area);
-    var color = object_color(in.object, paint);
+    let point = PaintPoint(object_paint(in.object), in.triangle, in.weights, pixel_area);
+    var color = object_color(in.object, paint_color(point));
     var normal = in.normal;
     if toward > 0.0 {
         // Other kinds of objects do not show their inside either
@@ -122,10 +122,10 @@ fn fragment_mesh_section(in: BoxOut) -> RayOut {
     }
     let ray = to_local(world, o);
     // Everything that the ray leaves behind the plane without entering it there is cut open
-    if cross_mesh(ray, object_data(o), object_nodes(o), t, t) <= 0 {
+    if cross_mesh(ray, object_data(o), object_nodes(o), from_depth(t), t) <= 0 {
         discard;
     }
-    let color = object_color(o, solid_color(object_paint(o)));
+    let color = object_color(o, paint_color(solid_paint(object_paint(o))));
     let normal = globals.settings.section.xyz;
     return draw_ray_point(object_node(o), color, normal, normalize(world.direction), t);
 }
