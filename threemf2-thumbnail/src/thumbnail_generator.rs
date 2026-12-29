@@ -316,10 +316,9 @@ impl ThumbnailGenerator {
         camera.fit_to_bounds(bounding_box.delta(), self.config.padding);
         let camera_matrix = camera.view_projection_matrix();
 
-        let light_data = camera.get_directional_light_data(&bounding_box, 10.0, 0.5);
         let lighting = Lighting {
-            light_dir: light_data.light_dir,
-            camera_pos: camera.position(),
+            light_dir: camera.light_direction(),
+            view_dir: camera.view_direction(),
         };
         let view = View::new(&camera_matrix, lighting, [width, height]);
         let model_colors = self.config.enable_model_colors;
@@ -342,7 +341,6 @@ impl ThumbnailGenerator {
                     ColoredMesh {
                         mesh_color: color.unwrap_or(self.config.mesh_color),
                         back_face_color: self.config.back_face_color,
-                        view_direction: camera_matrix.row(2).truncate(),
                         area,
                         paint: paint.filter(|paint| !paint.is_uniform()).map(|paint| {
                             TrianglePaint {
@@ -1221,6 +1219,93 @@ mod implicit_tests {
             }
         }
         assert!(found.is_empty(), "{} views: {found:?}", found.len());
+    }
+
+    /// Seen from the front, the right side of a mesh is on the right and its top is at the top.
+    #[test]
+    fn test_images_are_not_mirrored() {
+        let plate = cuboid([0.0, 0.0, 0.0], [10.0, 1.0, 10.0]).mesh();
+        let bump = cuboid([7.0, -1.0, 8.0], [9.0, 0.0, 9.0]).mesh();
+        let config = ThumbnailConfig::default()
+            .with_camera_angles(90.0, 0.0)
+            .with_background_color(0, 0, 255, 255);
+        let scene = Scene::new()
+            .with_colored_mesh(&plate, None, Rgba([255, 0, 0, 255]))
+            .with_colored_mesh(&bump, None, Rgba([0, 255, 0, 255]));
+        let (color, _) = ThumbnailGenerator::new(config)
+            .render_buffers(&scene)
+            .unwrap();
+
+        let width = config.width as usize;
+        let center = |channel: usize| {
+            let pixels = color.raw().iter().enumerate();
+            let (count, x, y) = pixels
+                .filter(|(_, pixel)| pixel.0[channel] > 100 && pixel.0[2] < 100)
+                .fold((0, 0, 0), |(count, x, y), (i, _)| {
+                    (count + 1, x + i % width, y + i / width)
+                });
+            assert!(count > 0, "channel {channel} is not visible");
+            (x / count, y / count)
+        };
+        let (plate, bump) = (center(0), center(1));
+        assert!(bump.0 > plate.0 + 20, "{bump:?} is not right of {plate:?}");
+        assert!(bump.1 + 20 < plate.1, "{bump:?} is not above {plate:?}");
+    }
+
+    /// The highlights do not depend on the size of the model.
+    #[test]
+    fn test_light_is_the_same_for_every_size() {
+        let render = |radius: f64| {
+            let mesh = sphere([0.0; 3], radius, 24).mesh();
+            let config = ThumbnailConfig::default().with_camera_angles(35.0, -30.0);
+            let scene = Scene::new().with_mesh(&mesh, None);
+            let (color, _) = ThumbnailGenerator::new(config)
+                .render_buffers(&scene)
+                .unwrap();
+            color.raw().to_vec()
+        };
+        let expected = render(1.0);
+        for radius in [0.125, 128.0, 1024.0] {
+            let image = render(radius);
+            let different = image
+                .iter()
+                .zip(&expected)
+                .filter(|(a, b)| (0..3).any(|i| a.0[i].abs_diff(b.0[i]) > 2))
+                .count();
+            // The outline may round to another pixel
+            assert!(different < 10, "radius {radius}: {different} pixels");
+        }
+    }
+
+    /// Triangles without an area draw nothing, whatever corners they have in common.
+    #[test]
+    fn test_triangles_without_an_area_are_not_drawn() {
+        let mut surface = cuboid([0.0; 3], [10.0; 3]);
+        let render = |surface: &Polyhedron| {
+            let mesh = surface.mesh();
+            let config = ThumbnailConfig::default().with_camera_angles(35.0, -30.0);
+            let scene = Scene::new().with_mesh(&mesh, None);
+            let (color, _) = ThumbnailGenerator::new(config)
+                .render_buffers(&scene)
+                .unwrap();
+            color.raw().to_vec()
+        };
+        let expected = render(&surface);
+
+        // The middle of the box's diagonal and of a diagonal of its top, between their ends
+        let first = surface.vertices.len();
+        surface.vertices.extend([[5.0; 3], [5.0, 5.0, 10.0]]);
+        let corner = |p: [f64; 3]| surface.vertices.iter().position(|v| *v == p).unwrap();
+        let [low, high] = [corner([0.0, 0.0, 10.0]), corner([10.0; 3])];
+        let bottom = corner([0.0; 3]);
+        surface.triangles.extend([
+            [low, first + 1, high],
+            [high, first + 1, low],
+            [low, high, high],
+            [bottom, first, high],
+            [low, low, low],
+        ]);
+        assert!(render(&surface) == expected);
     }
 
     /// An open box shows its inside in the color of back faces, lit like its outside.

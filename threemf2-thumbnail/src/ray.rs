@@ -195,7 +195,7 @@ impl View {
                 let depth = hit.depth as f32;
                 if depth < depths[x] {
                     depths[x] = depth;
-                    colors[x] = self.shade(hit.color.unwrap_or(base_color), x, y, &hit);
+                    colors[x] = self.shade(hit.color.unwrap_or(base_color), &hit);
                 }
             }
         };
@@ -231,16 +231,13 @@ impl View {
         });
     }
 
-    fn shade(&self, color: Rgba, x: usize, y: usize, hit: &Hit) -> Rgba {
-        let clip = self.clip_position(x, y).with_z(hit.depth);
-        let world_pos = (self.world_from_clip * clip).truncate();
+    fn shade(&self, color: Rgba, hit: &Hit) -> Rgba {
         let to_camera = -self.world_from_clip.z_axis.truncate();
         let normal = hit
             .normal
             .and_then(|n| n.try_normalize())
             .unwrap_or_else(|| to_camera.normalize());
-        self.lighting
-            .shade(color, world_pos.as_vec3(), normal.as_vec3())
+        self.lighting.shade(color, normal.as_vec3())
     }
 }
 

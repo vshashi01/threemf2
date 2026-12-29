@@ -109,11 +109,11 @@ impl Rasterizer for Triangles {
                 let ca = sub([a[0], a[1], a[3]], c);
                 let cb = sub([b[0], b[1], b[3]], c);
                 let n = cross(ca, cb);
-                let rec_det = if magnitude_squared(n) > 0.0 {
-                    1.0 / dot(n, c).min(-core::f32::EPSILON)
-                } else {
-                    1.0
-                };
+                if magnitude_squared(n) == 0.0 {
+                    // Seen from the side or without an area, it has no weights to interpolate with
+                    return;
+                }
+                let rec_det = 1.0 / dot(n, c).min(-core::f32::EPSILON);
 
                 matmul(
                     [cross(cb, c), cross(c, ca), n].map(|v| v.map(|e| e * rec_det)),

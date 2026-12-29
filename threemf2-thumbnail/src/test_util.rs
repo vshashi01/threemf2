@@ -298,7 +298,7 @@ pub fn view(config: &ThumbnailConfig, scene: &Scene) -> View {
     camera.fit_to_bounds(bbox.delta(), config.padding);
     let lighting = Lighting {
         light_dir: glam::Vec3::X,
-        camera_pos: glam::Vec3::ZERO,
+        view_dir: glam::Vec3::X,
     };
     let size = [config.width as usize, config.height as usize];
     View::new(&camera.view_projection_matrix(), lighting, size)

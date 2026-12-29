@@ -20,6 +20,7 @@ const BACK_FACE_DEPTH_BIAS: f32 = 1e-6;
 #[derive(Debug)]
 pub struct VertexIn {
     pub pos: Vec3,
+    /// Normal of the triangle, zero if it has no area.
     pub normal: Vec3,
     /// Position of the triangle in the mesh.
     pub triangle: u32,
@@ -29,7 +30,6 @@ pub struct VertexIn {
 
 #[derive(Debug, Clone, Copy)]
 pub struct SurfaceVertexOut {
-    pub world_pos: Vec3,
     pub world_normal: Vec3,
     pub color: Rgba,
     pub is_back_face: bool,
@@ -40,7 +40,6 @@ pub struct SurfaceVertexOut {
 
 impl WeightedSum for SurfaceVertexOut {
     fn weighted_sum<const N: usize>(values: [Self; N], weights: [f32; N]) -> Self {
-        let mut world_pos = Vec3::ZERO;
         let mut world_normal = Vec3::ZERO;
         let mut corner_weights = Vec3::ZERO;
         let mut r: f32 = 0.0;
@@ -50,7 +49,6 @@ impl WeightedSum for SurfaceVertexOut {
 
         for i in 0..N {
             let w = weights[i];
-            world_pos += values[i].world_pos * w;
             world_normal += values[i].world_normal * w;
             corner_weights += values[i].weights * w;
             r += values[i].color.0[0] as f32 * w;
@@ -60,7 +58,6 @@ impl WeightedSum for SurfaceVertexOut {
         }
 
         Self {
-            world_pos,
             world_normal,
             color: Rgba([r as u8, g as u8, b as u8, a as u8]),
             is_back_face: values[0].is_back_face,
@@ -91,8 +88,6 @@ pub struct ColoredMesh<'a> {
     pub mesh_color: Rgba,
     /// Used for the triangles that are seen from behind.
     pub back_face_color: Rgba,
-    /// The direction in which the camera looks, in world space.
-    pub view_direction: Vec3,
     /// The pixels that the triangles can cover.
     pub area: ScreenRect,
     /// Used instead of `mesh_color` where it has a color.
@@ -128,11 +123,10 @@ impl<'r> Pipeline<'r> for ColoredMesh<'_> {
 
         // ---- Model → World
         let world_pos4 = self.model * local_pos;
-        let world_pos = world_pos4.xyz();
 
         // ---- Normal → World
-        let mut world_normal = (self.normal_matrix * vs_in.normal).normalize();
-        let is_back_face = world_normal.dot(self.view_direction) > 0.0;
+        let mut world_normal = (self.normal_matrix * vs_in.normal).normalize_or_zero();
+        let is_back_face = world_normal.dot(self.lighting.view_dir) > 0.0;
         if is_back_face {
             // Lit from the side that is seen
             world_normal = -world_normal;
@@ -145,10 +139,15 @@ impl<'r> Pipeline<'r> for ColoredMesh<'_> {
             clip_pos.z += BACK_FACE_DEPTH_BIAS * clip_pos.w;
         }
 
+        if vs_in.normal == Vec3::ZERO {
+            // All corners in one place, which the rasterizer leaves out: rounding could give the
+            // triangle an area on the screen, but it has no side to light
+            clip_pos = glam::Vec4::W;
+        }
+
         (
             [clip_pos.x, clip_pos.y, clip_pos.z, clip_pos.w],
             SurfaceVertexOut {
-                world_pos,
                 world_normal,
                 color: if is_back_face {
                     self.back_face_color
@@ -171,11 +170,8 @@ impl<'r> Pipeline<'r> for ColoredMesh<'_> {
                 .paint
                 .color(triangle, vs_out.weights.to_array(), area)
         });
-        self.lighting.shade(
-            own_color.unwrap_or(vs_out.color),
-            vs_out.world_pos,
-            vs_out.world_normal,
-        )
+        self.lighting
+            .shade(own_color.unwrap_or(vs_out.color), vs_out.world_normal)
     }
 
     fn blend(&self, _old: Self::Pixel, new: Self::Fragment) -> Self::Pixel {
@@ -195,7 +191,8 @@ impl<'r> Pipeline<'r> for ColoredMesh<'_> {
     ) -> <<Self::Primitives as euc::primitives::PrimitiveKind<Self::VertexData>>::Rasterizer as euc::rasterizer::Rasterizer>::Config{
         TriangleConfig {
             cull_mode: CullMode::None,
-            mirrored: self.model.determinant() < 0.0,
+            // The camera mirrors as well, because clip space has another handedness
+            mirrored: (self.model.determinant() < 0.0) == (self.view_proj.determinant() < 0.0),
         }
     }
 }

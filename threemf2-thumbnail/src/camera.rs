@@ -1,9 +1,10 @@
 use glam::{Mat4, Vec3};
 
-use crate::bbox::BoundingBox;
-
 /// Distance of the camera from the point it looks at.
 const CAMERA_DISTANCE: f32 = 10.0;
+
+/// How far to the right the light is, as a fraction of its distance.
+const LIGHT_OFFSET: f32 = 0.025;
 
 #[derive(Debug, Clone, Copy)]
 pub struct OrthographicCamera {
@@ -30,7 +31,7 @@ impl OrthographicCamera {
             view_height: 2.0,
             near: -1000.0,
             far: 1000.0,
-            up: Vec3::NEG_Z,  //to make the camera oriented with Z axis upwards
+            up: Vec3::Z,
             zoom_factor: 1.0, //the limit should be (0.1, 2.0)
         }
     }
@@ -66,14 +67,15 @@ impl OrthographicCamera {
         self.near = CAMERA_DISTANCE - depth;
     }
 
+    /// Returns the matrix from world to clip space, where y points down like the rows of the image.
     pub fn view_projection_matrix(&self) -> Mat4 {
         let pos = self.position();
         let view = glam::camera::rh::view::look_at_mat4(pos, self.target, self.up);
         let proj = glam::camera::rh::proj::directx::orthographic(
             -self.view_width * 0.5,
             self.view_width * 0.5,
-            -self.view_height * 0.5,
             self.view_height * 0.5,
+            -self.view_height * 0.5,
             self.near,
             self.far,
         );
@@ -91,62 +93,18 @@ impl OrthographicCamera {
         self.target - direction * CAMERA_DISTANCE
     }
 
-    pub fn get_directional_light_data(
-        &self,
-        scene_bounds: &BoundingBox,
-        back_offset: f32,
-        right_offset: f32,
-    ) -> LightData {
-        let camera_position = self.position();
-
-        // Get camera direction and calculate orthogonal vectors
-        let forward = (self.target - camera_position).normalize(); // Where camera looks
-        let up = glam::Vec3::NEG_Z; // Same as camera
-        let right = forward.cross(up).normalize(); // Camera's right vector
-
-        // Light from back of camera (opposite to forward), slightly to the right
-        let back_offset = -forward * back_offset; // Behind camera (negative forward)
-        let right_offset = right * right_offset; // Slightly to the right
-        let light_pos = camera_position + back_offset + right_offset;
-
-        let light_dir = (self.target - light_pos).normalize(); // Direction from light to center
-
-        let light_view =
-            glam::camera::rh::view::look_at_mat4(light_pos, self.target, glam::Vec3::NEG_Z);
-
-        // Use orthographic projection for the shadow map
-        // 2. Transform the scene bounding box corners to light space
-        let mut min = glam::Vec3::MAX;
-        let mut max = glam::Vec3::MIN;
-        for corner in scene_bounds.corners() {
-            let light_space = light_view.transform_point3(corner);
-            min = min.min(light_space);
-            max = max.max(light_space);
-        }
-
-        // 3. Create orthographic projection covering the bounds
-        let light_proj = glam::camera::rh::proj::directx::orthographic(
-            min.x,
-            max.x,
-            min.y,
-            max.y,
-            min.z - 10.0, // near (add margin behind the light)
-            max.z + 10.0, // far (add margin beyond the scene)
-        );
-        let light_view_proj = light_proj * light_view;
-
-        LightData {
-            light_pos,
-            light_dir,
-            light_view_proj,
-        }
+    /// Returns the direction in which the camera looks.
+    pub fn view_direction(&self) -> Vec3 {
+        (self.target - self.position()).normalize()
     }
-}
 
-pub struct LightData {
-    pub light_pos: glam::Vec3,
-    pub light_dir: glam::Vec3,
-    pub light_view_proj: glam::Mat4,
+    /// Returns the direction of the light, which comes from behind the camera and slightly from
+    /// the right.
+    pub fn light_direction(&self) -> Vec3 {
+        let forward = self.view_direction();
+        let right = forward.cross(self.up).normalize();
+        (forward - right * LIGHT_OFFSET).normalize()
+    }
 }
 
 #[cfg(test)]
