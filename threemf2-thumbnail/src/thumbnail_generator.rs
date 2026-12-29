@@ -196,7 +196,10 @@ impl ThumbnailGenerator {
     }
 
     /// Renders a scene into a color and a depth buffer.
-    fn render_buffers(&self, scene: &Scene) -> Result<(Buffer2d<Rgba>, Buffer2d<f32>), Error> {
+    pub(crate) fn render_buffers(
+        &self,
+        scene: &Scene,
+    ) -> Result<(Buffer2d<Rgba>, Buffer2d<f32>), Error> {
         if scene.is_empty() {
             return Err(Error::ThumbnailError(
                 "Model contains no renderable geometry".to_string(),
@@ -291,7 +294,7 @@ impl ThumbnailGenerator {
     }
 
     /// Calculates the bounding box of everything in the scene
-    fn calculate_bounding_box(&self, scene: &Scene) -> Result<BoundingBox, Error> {
+    pub(crate) fn calculate_bounding_box(&self, scene: &Scene) -> Result<BoundingBox, Error> {
         let mut total_bbox = BoundingBox::default();
 
         for entry in &scene.meshes {
@@ -700,7 +703,7 @@ mod implicit_tests {
     use super::*;
     use crate::euc::texture::Texture;
     use crate::implicit::{Bounds, ImplicitSurface, from_fn};
-    use crate::test_util::{box_mesh, distortion, mesh, translation};
+    use crate::test_util::{box_mesh, distortion, mesh, translation, view};
 
     const BACKGROUND: Rgba = Rgba([255, 0, 0, 255]);
     const BLUE: Rgba = Rgba([0, 0, 255, 255]);
@@ -729,18 +732,6 @@ mod implicit_tests {
         ThumbnailGenerator::new(ThumbnailConfig::default().with_camera_angles(-135.0, 30.0))
     }
 
-    fn view(generator: &ThumbnailGenerator, scene: &Scene) -> View {
-        let bbox = generator.calculate_bounding_box(scene).unwrap();
-        let mut camera = OrthographicCamera::looking_at(bbox.center())
-            .with_angles(generator.config.yaw_angle, generator.config.pitch_angle);
-        camera.fit_to_bounds(bbox.delta(), generator.config.padding);
-        let lighting = Lighting {
-            light_dir: Vec3::X,
-            camera_pos: Vec3::ZERO,
-        };
-        View::new(&camera.view_projection_matrix(), lighting, [256, 256])
-    }
-
     fn drawn(depth: &Buffer2d<f32>) -> usize {
         depth.raw().iter().filter(|d| **d < 1.0).count()
     }
@@ -750,7 +741,7 @@ mod implicit_tests {
         let generator = generator();
         let scene = Scene::new().with_implicit(&sphere, transform);
         let (_, depth) = generator.render_buffers(&scene).unwrap();
-        let view = view(&generator, &scene);
+        let view = view(&generator.config, &scene);
         let local = view.local(&scene.implicits[0].transform).unwrap();
 
         let mut hits = 0;
@@ -1012,7 +1003,7 @@ mod implicit_tests {
         let generator = generator();
         let scene = Scene::new().with_implicit(&half, None);
         let (_, depth) = generator.render_buffers(&scene).unwrap();
-        let view = view(&generator, &scene);
+        let view = view(&generator.config, &scene);
         let local = view.local(&glam::Mat4::IDENTITY).unwrap();
 
         assert!(drawn(&depth) > 1000);

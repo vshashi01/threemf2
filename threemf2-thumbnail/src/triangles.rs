@@ -1,0 +1,392 @@
+//! The solid inside a closed mesh: where rays enter and leave it, and how far away it is.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use glam::{DVec2, DVec3, Vec3};
+use threemf2::model::domain::mesh::Mesh;
+use threemf2::package::Error;
+
+use crate::bvh::{Aabb, Bvh};
+use crate::implicit::{Bounds, ImplicitSurface};
+use crate::ray::Ray;
+use crate::scene::vertex_position;
+
+/// A direction that is unlikely to run along the triangles of a mesh.
+const WINDING_DIRECTION: DVec3 = DVec3::new(0.531_7, 0.342_9, 0.774_3);
+
+/// The triangles of a mesh, sorted into a tree.
+///
+/// What is inside follows the positive fill rule of the 3MF core specification: the points that
+/// the mesh winds around a positive number of times.
+#[derive(Debug, Clone)]
+pub struct TriangleTree {
+    triangles: Vec<[Vec3; 3]>,
+    tree: Bvh,
+}
+
+/// A place where a ray goes through a triangle.
+#[derive(Debug, Clone, Copy)]
+pub struct Crossing {
+    pub depth: f64,
+    /// How the winding number changes: 1 where the ray goes in, -1 where it comes out.
+    pub winding: i32,
+    pub triangle: usize,
+}
+
+impl TriangleTree {
+    pub fn new(mesh: &Mesh) -> Result<Self, Error> {
+        let mut triangles = Vec::with_capacity(mesh.triangles.triangle.len());
+        for triangle in &mesh.triangles.triangle {
+            let corners = [
+                vertex_position(mesh, triangle.v1)?,
+                vertex_position(mesh, triangle.v2)?,
+                vertex_position(mesh, triangle.v3)?,
+            ];
+            if !corners.iter().all(|corner| corner.is_finite()) {
+                return Err(Error::ThumbnailError(
+                    "A vertex of the mesh is not finite".to_string(),
+                ));
+            }
+            triangles.push(corners);
+        }
+
+        let boxes: Vec<Aabb> = triangles
+            .iter()
+            .map(|corners| {
+                let mut bounds = Aabb::EMPTY;
+                corners.iter().for_each(|corner| bounds.include(*corner));
+                bounds
+            })
+            .collect();
+        let (tree, order) = Bvh::build(&boxes);
+        let triangles = order.iter().map(|&i| triangles[i as usize]).collect();
+
+        Ok(Self { triangles, tree })
+    }
+
+    pub fn bounds(&self) -> Bounds {
+        let Aabb { min, max } = self.tree.bounds();
+        Bounds::new(min.to_array(), max.to_array())
+    }
+
+    pub fn triangles(&self) -> &[[Vec3; 3]] {
+        &self.triangles
+    }
+
+    /// Returns the outward normal of a triangle, not normalized.
+    pub fn normal(&self, triangle: usize) -> DVec3 {
+        let [a, b, c] = self.triangles[triangle].map(|corner| corner.as_dvec3());
+        (b - a).cross(c - a)
+    }
+
+    /// Adds the places where the ray goes through the mesh before `end`, in no order.
+    ///
+    /// A ray through an edge or a corner that triangles share goes through exactly one of the
+    /// triangles on each side, so in a closed mesh every way in has a way out.
+    pub fn crossings(&self, ray: &Ray, end: f64, crossings: &mut Vec<Crossing>) {
+        // Shear space so that the ray becomes the z axis, with the depth as z
+        let direction = ray.direction.to_array();
+        let z = ray.direction.abs().max_position();
+        let (x, y) = ((z + 1) % 3, (z + 2) % 3);
+        let to_depth = direction[z].recip();
+        let shear = DVec2::new(direction[x], direction[y]);
+        let transform = |corner: Vec3| {
+            let offset = (corner.as_dvec3() - ray.origin).to_array();
+            let depth = offset[z] * to_depth;
+            (DVec2::new(offset[x], offset[y]) - shear * depth, depth)
+        };
+
+        self.tree.along_ray(ray, end, |items: Range<usize>| {
+            for triangle in items {
+                let [a, b, c] = self.triangles[triangle].map(transform);
+                let weights = [(b.0, c.0), (c.0, a.0), (a.0, b.0)].map(|(p, q)| p.perp_dot(q));
+                let sides = [
+                    side(weights[0], b.0, c.0),
+                    side(weights[1], c.0, a.0),
+                    side(weights[2], a.0, b.0),
+                ];
+                if sides[0] == 0 || sides[0] != sides[1] || sides[1] != sides[2] {
+                    continue;
+                }
+
+                let area = weights[0] + weights[1] + weights[2];
+                let depth = if area == 0.0 {
+                    a.1
+                } else {
+                    (weights[0] * a.1 + weights[1] * b.1 + weights[2] * c.1) / area
+                };
+                if depth < end {
+                    let forward = if to_depth > 0.0 { 1 } else { -1 };
+                    crossings.push(Crossing {
+                        depth,
+                        winding: -sides[0] * forward,
+                        triangle,
+                    });
+                }
+            }
+        });
+    }
+
+    /// Returns true if the point is inside the solid.
+    fn contains(&self, point: Vec3) -> bool {
+        let bounds = self.tree.bounds();
+        if point.cmplt(bounds.min).any() || point.cmpgt(bounds.max).any() {
+            return false;
+        }
+
+        let ray = Ray {
+            origin: point.as_dvec3(),
+            direction: WINDING_DIRECTION,
+        };
+        let mut crossings = Vec::new();
+        self.crossings(&ray, f64::INFINITY, &mut crossings);
+        // Every way out that has no way in ahead of the point means that the point is inside
+        let ahead = crossings.iter().filter(|crossing| crossing.depth > 0.0);
+        ahead.map(|crossing| -crossing.winding).sum::<i32>() > 0
+    }
+
+    fn nearest(&self, point: Vec3) -> Option<(usize, f32)> {
+        self.tree
+            .nearest(point, |i| distance_to_triangle(point, &self.triangles[i]))
+    }
+}
+
+/// Returns on which side of the edge from `p` to `q` the origin is: 1 for the left, -1 for the
+/// right. Swapping the ends always gives the opposite result.
+///
+/// An origin on the line counts as moved by a tiny distance along x and a much tinier one along y,
+/// the same for every edge.
+fn side(cross: f64, p: DVec2, q: DVec2) -> i32 {
+    let sign = |value: f64| {
+        if value > 0.0 {
+            1
+        } else if value < 0.0 {
+            -1
+        } else {
+            0
+        }
+    };
+    match (sign(cross), sign(p.y - q.y)) {
+        (0, 0) => sign(q.x - p.x),
+        (0, along) => along,
+        (cross, _) => cross,
+    }
+}
+
+/// Returns the distance from a point to a triangle (Ericson, Real-Time Collision Detection).
+fn distance_to_triangle(p: Vec3, &[a, b, c]: &[Vec3; 3]) -> f32 {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return ap.length();
+    }
+
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return bp.length();
+    }
+
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return (ap - ab * (d1 / (d1 - d3))).length();
+    }
+
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return cp.length();
+    }
+
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return (ap - ac * (d2 / (d2 - d6))).length();
+    }
+
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        let along = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (bp - (c - b) * along).length();
+    }
+
+    let normal = ab.cross(ac);
+    (ap.dot(normal) / normal.length()).abs()
+}
+
+/// The distance to a mesh, negative inside it.
+///
+/// What is inside follows the positive fill rule. The mesh should be closed: for a mesh with holes,
+/// inside is not well defined.
+#[derive(Debug, Clone)]
+pub struct MeshDistance {
+    tree: Arc<TriangleTree>,
+}
+
+impl MeshDistance {
+    /// Creates the surface for the triangles of a mesh.
+    ///
+    /// Fails if they refer to missing vertices or a vertex is not finite.
+    pub fn new(mesh: &Mesh) -> Result<Self, Error> {
+        Ok(Self::from_tree(Arc::new(TriangleTree::new(mesh)?)))
+    }
+
+    pub(crate) fn from_tree(tree: Arc<TriangleTree>) -> Self {
+        Self { tree }
+    }
+}
+
+impl ImplicitSurface for MeshDistance {
+    fn value(&self, p: [f32; 3]) -> f32 {
+        let p = p.into();
+        match self.tree.nearest(p) {
+            Some((_, distance)) if self.tree.contains(p) => -distance,
+            Some((_, distance)) => distance,
+            None => f32::INFINITY,
+        }
+    }
+
+    fn bounds(&self) -> Bounds {
+        self.tree.bounds()
+    }
+
+    fn gradient(&self, p: [f32; 3]) -> Option<[f32; 3]> {
+        let (nearest, _) = self.tree.nearest(p.into())?;
+        let normal = self.tree.normal(nearest).try_normalize()?;
+        Some(normal.as_vec3().to_array())
+    }
+
+    fn max_slope(&self) -> Option<f32> {
+        Some(1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::test_util::{Random, box_mesh, inverted, joined, mesh, sphere_mesh, winds_around};
+
+    fn meshes() -> Vec<Mesh> {
+        let shell = |min: f64, max: f64| box_mesh([min; 3], [max; 3]);
+        vec![
+            shell(-1.0, 1.0),
+            sphere_mesh([0.5, 0.0, -0.5], 3.0, 9),
+            // A cavity
+            joined(&[shell(-3.0, 3.0), inverted(sphere_mesh([0.0; 3], 2.0, 6))]),
+            // Shells that overlap, and one inside another
+            joined(&[shell(-3.0, 1.0), shell(-1.0, 3.0), shell(-0.5, 0.5)]),
+            // Inside out, which encloses nothing according to the fill rule
+            inverted(shell(-1.0, 1.0)),
+        ]
+    }
+
+    #[test]
+    fn test_distance_to_meshes() {
+        let mut random = Random::new();
+        for mesh in meshes() {
+            let surface = MeshDistance::new(&mesh).unwrap();
+            for _ in 0..3000 {
+                let p = random.point(&surface.bounds(), 1.0).as_vec3();
+                let value = surface.value(p.to_array());
+                let nearest = surface
+                    .tree
+                    .triangles()
+                    .iter()
+                    .map(|triangle| distance_to_triangle(p, triangle))
+                    .fold(f32::INFINITY, f32::min);
+                assert_eq!(value.abs(), nearest);
+                if nearest > 1e-4 {
+                    assert_eq!(value < 0.0, winds_around(&mesh, p.as_dvec3()), "{p}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_distance_to_triangle() {
+        let mut random = Random::new();
+        let unit = Bounds::new([-1.0; 3], [1.0; 3]);
+        for _ in 0..300 {
+            let triangle: [Vec3; 3] = std::array::from_fn(|_| random.point(&unit, 0.0).as_vec3());
+            let p = random.point(&unit, 1.0).as_vec3();
+            let mut expected = f32::INFINITY;
+            for i in 0..=100 {
+                for j in 0..=100 - i {
+                    let (u, v) = (i as f32 / 100.0, j as f32 / 100.0);
+                    let point = triangle[0] * (1.0 - u - v) + triangle[1] * u + triangle[2] * v;
+                    expected = expected.min(p.distance(point));
+                }
+            }
+            let actual = distance_to_triangle(p, &triangle);
+            assert!(actual <= expected + 1e-5 && actual > expected - 0.03);
+        }
+    }
+
+    /// Rays exactly through corners and along edges and faces still go in as often as they come
+    /// out.
+    #[test]
+    fn test_crossings_through_corners_and_edges() {
+        let coordinates = [-1.0, -0.5, 0.0, 0.5, 1.0];
+        let directions = [
+            DVec3::X,
+            DVec3::NEG_Y,
+            DVec3::Z,
+            DVec3::new(1.0, 1.0, 0.0),
+            DVec3::new(-1.0, 1.0, 1.0),
+            DVec3::new(0.0, -1.0, 2.0),
+        ];
+        for mesh in meshes() {
+            let tree = TriangleTree::new(&mesh).unwrap();
+            for direction in directions {
+                for x in coordinates {
+                    for y in coordinates {
+                        for z in coordinates {
+                            let ray = Ray {
+                                origin: DVec3::new(x, y, z) - direction * 20.0,
+                                direction,
+                            };
+                            let mut crossings = Vec::new();
+                            tree.crossings(&ray, f64::INFINITY, &mut crossings);
+                            let sum: i32 = crossings.iter().map(|c| c.winding).sum();
+                            assert_eq!(sum, 0, "{ray:?}: {crossings:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_crossings_have_depth_and_direction() {
+        let tree = TriangleTree::new(&box_mesh([-1.0; 3], [1.0; 3])).unwrap();
+        for direction in DVec3::AXES.into_iter().flat_map(|axis| [axis, -axis]) {
+            let ray = Ray {
+                origin: direction * -5.0 + DVec3::new(0.1, 0.2, 0.3) * (1.0 - direction.abs()),
+                direction: direction * 2.0,
+            };
+            let mut crossings = Vec::new();
+            tree.crossings(&ray, f64::INFINITY, &mut crossings);
+            crossings.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+            let rounded = |c: &Crossing| ((c.depth * 1e9).round() / 1e9, c.winding);
+            let found: Vec<_> = crossings.iter().map(rounded).collect();
+            assert_eq!(found, [(2.0, 1), (3.0, -1)]);
+            assert!(tree.normal(crossings[0].triangle).dot(direction) < 0.0);
+
+            crossings.clear();
+            tree.crossings(&ray, 2.5, &mut crossings);
+            assert_eq!(crossings.len(), 1);
+        }
+    }
+
+    #[test]
+    fn test_empty_and_invalid_meshes() {
+        let empty = MeshDistance::new(&mesh(&[], &[])).unwrap();
+        assert!(empty.bounds().is_empty());
+        assert_eq!(empty.value([0.0; 3]), f32::INFINITY);
+
+        assert!(MeshDistance::new(&mesh(&[[0.0; 3]], &[[0, 0, 1]])).is_err());
+        assert!(MeshDistance::new(&mesh(&[[f64::NAN; 3]], &[[0, 0, 0]])).is_err());
+    }
+}

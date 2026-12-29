@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
+use threemf2::model::domain::beamlattice::{BeamLattice, ClippingMode};
 use threemf2::model::domain::mesh::Mesh;
 use threemf2::model::domain::model::Model;
 use threemf2::model::domain::object::Object;
@@ -11,8 +12,10 @@ use threemf2::model::domain::types::ResourceId;
 use threemf2::package::Error;
 
 use crate::beam_lattice::BeamLatticeSurface;
+use crate::clipped::Clipped;
 use crate::implicit::ImplicitSurface;
 use crate::rgba::Rgba;
+use crate::triangles::{MeshDistance, TriangleTree};
 
 /// A mesh placed in a [`Scene`].
 #[derive(Debug, Clone)]
@@ -67,6 +70,7 @@ impl<'a> Scene<'a> {
             resources: &model.resources,
             path: Vec::new(),
             lattices: HashMap::new(),
+            trees: HashMap::new(),
         };
 
         for item in &model.build.item {
@@ -153,6 +157,8 @@ struct Collector<'a> {
     path: Vec<ResourceId>,
     /// The beam lattices by the id of their object, built once however often they are placed.
     lattices: HashMap<ResourceId, Arc<dyn ImplicitSurface>>,
+    /// The triangles by the id of their object.
+    trees: HashMap<ResourceId, Arc<TriangleTree>>,
 }
 
 impl<'a> Collector<'a> {
@@ -177,8 +183,8 @@ impl<'a> Collector<'a> {
                 color: None,
             });
 
-            if mesh.beamlattice.is_some() {
-                let surface = self.lattice(id, mesh)?;
+            if let Some(lattice) = &mesh.beamlattice {
+                let surface = self.lattice(id, mesh, lattice)?;
                 scene.lattices.push(ImplicitEntry {
                     surface,
                     transform,
@@ -198,14 +204,70 @@ impl<'a> Collector<'a> {
         Ok(())
     }
 
-    /// Returns the beam lattice of a mesh object.
-    fn lattice(&mut self, id: ResourceId, mesh: &Mesh) -> Result<Arc<dyn ImplicitSurface>, Error> {
-        if let Some(lattice) = self.lattices.get(&id) {
-            return Ok(lattice.clone());
+    /// Returns the beam lattice of a mesh object, cut to its clipping mesh.
+    fn lattice(
+        &mut self,
+        id: ResourceId,
+        mesh: &Mesh,
+        lattice: &BeamLattice,
+    ) -> Result<Arc<dyn ImplicitSurface>, Error> {
+        if let Some(surface) = self.lattices.get(&id) {
+            return Ok(surface.clone());
         }
-        let lattice: Arc<dyn ImplicitSurface> = Arc::new(BeamLatticeSurface::new(mesh)?);
-        self.lattices.insert(id, lattice.clone());
-        Ok(lattice)
+
+        let surface = BeamLatticeSurface::new(mesh)?;
+        let surface: Arc<dyn ImplicitSurface> = match lattice.clippingmode {
+            None | Some(ClippingMode::None) => Arc::new(surface),
+            Some(ClippingMode::Inside) => {
+                Arc::new(Clipped::inside(surface, self.clipping_mesh(id, lattice)?))
+            }
+            Some(ClippingMode::Outside) => {
+                Arc::new(Clipped::outside(surface, self.clipping_mesh(id, lattice)?))
+            }
+        };
+        self.lattices.insert(id, surface.clone());
+        Ok(surface)
+    }
+
+    /// Returns the clipping mesh of the beam lattice of the object with the given id.
+    fn clipping_mesh(
+        &mut self,
+        id: ResourceId,
+        lattice: &BeamLattice,
+    ) -> Result<MeshDistance, Error> {
+        let error = |message: String| {
+            Error::ThumbnailError(format!("The beam lattice of object {id} {message}"))
+        };
+
+        let clip_id = lattice
+            .clippingmesh
+            .get()
+            .ok_or_else(|| error("is clipped but has no clipping mesh".to_string()))?;
+        if clip_id == id {
+            return Err(error("uses its own object as clipping mesh".to_string()));
+        }
+        let mesh = self.find_object(clip_id)?.get_mesh().ok_or_else(|| {
+            error(format!(
+                "uses object {clip_id} as clipping mesh, which is not a mesh"
+            ))
+        })?;
+        if mesh.beamlattice.is_some() {
+            return Err(error(format!(
+                "uses object {clip_id} as clipping mesh, which has a beam lattice itself"
+            )));
+        }
+
+        Ok(MeshDistance::from_tree(self.tree(clip_id, mesh)?))
+    }
+
+    /// Returns the triangles of a mesh object.
+    fn tree(&mut self, id: ResourceId, mesh: &Mesh) -> Result<Arc<TriangleTree>, Error> {
+        if let Some(tree) = self.trees.get(&id) {
+            return Ok(tree.clone());
+        }
+        let tree = Arc::new(TriangleTree::new(mesh)?);
+        self.trees.insert(id, tree.clone());
+        Ok(tree)
     }
 
     /// Adds an object to the current path of references, unless it is already on it.

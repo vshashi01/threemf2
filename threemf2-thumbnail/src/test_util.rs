@@ -10,7 +10,14 @@ use threemf2::model::domain::resources::Resources;
 use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::{Double, OptionalResourceId, OptionalResourceIndex};
 
+use crate::camera::OrthographicCamera;
+use crate::euc::buffer::Buffer2d;
+use crate::euc::texture::Texture;
 use crate::implicit::Bounds;
+use crate::lighting::Lighting;
+use crate::ray::View;
+use crate::scene::Scene;
+use crate::{ThumbnailConfig, ThumbnailGenerator};
 
 pub fn mesh(vertices: &[[f64; 3]], triangles: &[[u32; 3]]) -> Mesh {
     Mesh {
@@ -281,4 +288,108 @@ impl Random {
             self.next(bounds.min[i] as f64 - margin, bounds.max[i] as f64 + margin)
         }))
     }
+}
+
+/// Joins meshes into one.
+pub fn joined(meshes: &[Mesh]) -> Mesh {
+    let mut result = mesh(&[], &[]);
+    for mesh in meshes {
+        let offset = result.vertices.vertex.len() as u32;
+        result.vertices.vertex.extend(mesh.vertices.vertex.clone());
+        for triangle in &mesh.triangles.triangle {
+            result.triangles.triangle.push(Triangle {
+                v1: triangle.v1 + offset,
+                v2: triangle.v2 + offset,
+                v3: triangle.v3 + offset,
+                ..triangle.clone()
+            });
+        }
+    }
+    result
+}
+
+/// Turns the mesh inside out, for example to make it a cavity of another one.
+pub fn inverted(mut mesh: Mesh) -> Mesh {
+    for triangle in &mut mesh.triangles.triangle {
+        std::mem::swap(&mut triangle.v1, &mut triangle.v2);
+    }
+    mesh
+}
+
+/// Returns true if the mesh winds around the point a positive number of times, from the solid
+/// angles of all triangles.
+pub fn winds_around(mesh: &Mesh, p: DVec3) -> bool {
+    let corner = |i: u32| {
+        let v = &mesh.vertices.vertex[i as usize];
+        DVec3::new(v.x.value(), v.y.value(), v.z.value()) - p
+    };
+    let angle: f64 = mesh
+        .triangles
+        .triangle
+        .iter()
+        .map(|t| {
+            let (a, b, c) = (corner(t.v1), corner(t.v2), corner(t.v3));
+            let (la, lb, lc) = (a.length(), b.length(), c.length());
+            let y = a.dot(b.cross(c));
+            let x = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb;
+            2.0 * y.atan2(x)
+        })
+        .sum();
+    angle > std::f64::consts::TAU
+}
+
+/// The camera that the generator uses for the scene.
+pub fn view(config: &ThumbnailConfig, scene: &Scene) -> View {
+    let bbox = ThumbnailGenerator::new(*config)
+        .calculate_bounding_box(scene)
+        .unwrap();
+    let mut camera = OrthographicCamera::looking_at(bbox.center())
+        .with_angles(config.yaw_angle, config.pitch_angle)
+        .with_zoom_factor(config.zoom_factor)
+        .with_aspect_ratio(config.aspect_ratio);
+    camera.fit_to_bounds(bbox.delta(), config.padding);
+    let lighting = Lighting {
+        light_dir: glam::Vec3::X,
+        camera_pos: glam::Vec3::ZERO,
+    };
+    let size = [config.width as usize, config.height as usize];
+    View::new(&camera.view_projection_matrix(), lighting, size)
+}
+
+/// Compares a rendered depth buffer with an inside test, given in the coordinates of an object
+/// placed with `transform`. Returns the number of pixels that show the object.
+pub fn check_depth(
+    config: &ThumbnailConfig,
+    scene: &Scene,
+    transform: &glam::Mat4,
+    depth: &Buffer2d<f32>,
+    contains: impl Fn(DVec3) -> bool,
+) -> usize {
+    const SAMPLES: usize = 400;
+    let view = view(config, scene);
+    let local = view.local(transform).unwrap();
+    let mut hits = 0;
+
+    for y in (0..config.height as usize).step_by(5) {
+        for x in (0..config.width as usize).step_by(5) {
+            let ray = view.ray(&local, x, y);
+            let hit = depth.read([x, y]) as f64;
+            // Nothing is inside ahead of the hit, or anywhere without one
+            for i in 0..SAMPLES {
+                let sample = i as f64 / SAMPLES as f64;
+                if sample > hit - 1e-5 {
+                    break;
+                }
+                assert!(!contains(ray.at(sample)), "{x}, {y}: missed at {sample}");
+            }
+            if hit < 1.0 {
+                assert!(
+                    [1e-6, 1e-5, 5e-5].iter().any(|d| contains(ray.at(hit + d))),
+                    "{x}, {y}: nothing at {hit}"
+                );
+                hits += 1;
+            }
+        }
+    }
+    hits
 }
