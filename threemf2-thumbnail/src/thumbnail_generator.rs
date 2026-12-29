@@ -1,18 +1,21 @@
 use threemf2::model::domain::mesh::Mesh;
 use threemf2::model::domain::model::Model;
-use threemf2::model::domain::resources::Resources;
-use threemf2::model::domain::transform::Transform;
-use threemf2::model::domain::types::ResourceId;
-use threemf2::package::Error;
 use threemf2::package::domain::thumbnail_handle::{ImageFormat, ThumbnailHandle};
+use threemf2::package::{Error, ThreemfPackage};
 
 use crate::bbox::BoundingBox;
-use crate::beam_lattice_pipeline::{BeamVertexIn, ColoredBeamLattice};
+use crate::boolean::BooleanTracer;
 use crate::camera::OrthographicCamera;
 use crate::euc::buffer::Buffer2d;
 use crate::euc::pipeline::Pipeline;
-use crate::mesh_pipeline::{ColoredMesh, VertexIn, WireframeMesh};
+use crate::implicit::Bounds;
+use crate::lighting::Lighting;
+use crate::march::{MAX_STEPS, Marcher};
+use crate::mesh_pipeline::{ColoredMesh, TrianglePaint, VertexIn, WireframeMesh};
+use crate::ray::{Hit, View};
 use crate::rgba::Rgba;
+use crate::scene::{ImplicitEntry, Scene, vertex_position};
+use crate::smoothing::shrink;
 
 use image::ImageEncoder;
 use image::codecs::png::PngEncoder;
@@ -20,6 +23,8 @@ use image::codecs::png::PngEncoder;
 const DEFAULT_WIDTH: u32 = 256;
 const DEFAULT_HEIGHT: u32 = 256;
 const DEFAULT_PADDING: f32 = 0.001; // 1% padding
+const DEFAULT_IMPLICIT_STEPS: u32 = 256;
+const MAX_SMOOTHING: u32 = 4;
 
 /// Configuration for thumbnail generation
 #[derive(Debug, Clone, Copy)]
@@ -34,22 +39,40 @@ pub struct ThumbnailConfig {
     pub zoom_factor: f32,
     /// Background color as RGBA
     pub background_color: Rgba,
-    /// Mesh color as Rgba
+    /// Color of everything without a color of its own, except beam lattices
     pub mesh_color: Rgba,
+    /// Color of the triangles of meshes that are seen from behind, whatever color their front has. They
+    /// show where a mesh is open or inside out. Boolean shapes, beam lattices and implicit surfaces are
+    /// solid and have no back faces
+    pub back_face_color: Rgba,
     /// Wireframe color as Rgba
     pub wireframe_color: Rgba,
-    /// Beam Lattice color as Rgba
+    /// Color of beam lattices without a color of their own
     pub beam_lattice_color: Rgba,
+    /// Draws the objects of the model with their own colors: base and composite materials, color
+    /// groups, textures and multi-properties. Textures need the whole package, see
+    /// [`ThumbnailGenerator::generate_from_package`]
+    pub enable_model_colors: bool,
     /// Camera yaw angle in degrees (about the Z axis)
     pub yaw_angle: f32,
     /// Camera patch angle in degrees (about the XY plane)
     pub pitch_angle: f32,
-    /// Aspect ratio of the camera
-    pub aspect_ratio: f32,
-    /// Draws the wireframe of the mesh
+    /// Aspect ratio of the camera, width by height. `None` uses the one of the image. Any other
+    /// ratio stretches the model
+    pub aspect_ratio: Option<f32>,
+    /// Draws the wireframe of the mesh. Boolean shapes, beam lattices and
+    /// implicit surfaces have none and ignore it
     pub enable_wireframe: bool,
-    /// Draws the surface of the mesh
+    /// Draws the surface of meshes, boolean shapes and implicit surfaces. Beam lattices are always
+    /// drawn
     pub enable_surface: bool,
+    /// Steps across the longest side of an implicit surface. More steps find thinner details but
+    /// take longer. Surfaces that know how fast their value changes do not use it.
+    pub implicit_steps: u32,
+    /// Smooths edges and thin parts by drawing the image this many times larger in both directions
+    /// and shrinking it, up to 4. 1 turns it off. The time grows with the square: 2 takes up to 4
+    /// times as long.
+    pub smoothing: u32,
 }
 
 impl Default for ThumbnailConfig {
@@ -61,13 +84,17 @@ impl Default for ThumbnailConfig {
             zoom_factor: 1.0,
             background_color: Rgba([255, 0, 0, 255]), // Red
             mesh_color: Rgba([100, 149, 237, 255]),   // Cornflower blue
+            back_face_color: Rgba([128, 128, 128, 255]), // Gray
             wireframe_color: Rgba([0, 0, 0, 255]),    //black
             beam_lattice_color: Rgba([255, 255, 0, 255]), //yellow
+            enable_model_colors: true,
             yaw_angle: 0.0,
             pitch_angle: 0.0,
-            aspect_ratio: 1.0,
+            aspect_ratio: None,
             enable_wireframe: false,
             enable_surface: true,
+            implicit_steps: DEFAULT_IMPLICIT_STEPS,
+            smoothing: 1,
         }
     }
 }
@@ -108,6 +135,13 @@ impl ThumbnailConfig {
         self
     }
 
+    /// Sets the color of the triangles of meshes that are seen from behind, see
+    /// [`Self::back_face_color`]
+    pub fn with_back_face_color(mut self, r: u8, g: u8, b: u8, a: u8) -> Self {
+        self.back_face_color = Rgba([r, g, b, a]);
+        self
+    }
+
     /// Sets the wireframe color
     pub fn with_wireframe_color(mut self, r: u8, g: u8, b: u8, a: u8) -> Self {
         self.wireframe_color = Rgba([r, g, b, a]);
@@ -120,6 +154,13 @@ impl ThumbnailConfig {
         self
     }
 
+    /// Enable or disable the colors of the model. Without them, everything has the colors of this
+    /// configuration
+    pub fn with_model_colors(mut self, enable: bool) -> Self {
+        self.enable_model_colors = enable;
+        self
+    }
+
     /// Sets the camera angles
     pub fn with_camera_angles(mut self, yaw_deg: f32, pitch_deg: f32) -> Self {
         self.yaw_angle = yaw_deg;
@@ -127,10 +168,17 @@ impl ThumbnailConfig {
         self
     }
 
-    /// Sets the aspect ratio of the thumbnail
+    /// Sets the aspect ratio of the camera, for images whose pixels are not square. Without it, the
+    /// camera has the aspect ratio of the image
     pub fn with_aspect_ratio(mut self, ratio: f32) -> Self {
-        self.aspect_ratio = ratio;
+        self.aspect_ratio = Some(ratio);
         self
+    }
+
+    pub(crate) fn camera_aspect_ratio(&self) -> f32 {
+        self.aspect_ratio
+            .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+            .unwrap_or(self.width.max(1) as f32 / self.height.max(1) as f32)
     }
 
     /// Enable or disable the wireframe rendering for supported entities
@@ -143,6 +191,24 @@ impl ThumbnailConfig {
     pub fn with_surface(mut self, enable: bool) -> Self {
         self.enable_surface = enable;
         self
+    }
+
+    /// Sets the number of steps across the longest side of an implicit surface (1 to 8192)
+    pub fn with_implicit_steps(mut self, steps: u32) -> Self {
+        self.implicit_steps = steps.clamp(1, MAX_STEPS);
+        self
+    }
+
+    /// Sets how much edges and thin parts are smoothed, from 1 for not at all to 4, see
+    /// [`Self::smoothing`]
+    pub fn with_smoothing(mut self, smoothing: u32) -> Self {
+        self.smoothing = smoothing.clamp(1, MAX_SMOOTHING);
+        self
+    }
+
+    /// Returns how many times larger the image is drawn.
+    fn smoothing_factor(&self) -> usize {
+        self.smoothing.clamp(1, MAX_SMOOTHING) as usize
     }
 }
 
@@ -158,7 +224,25 @@ impl ThumbnailGenerator {
         Self { config }
     }
 
+    /// Generates a thumbnail from a 3MF package, with the objects of all its model parts
+    ///
+    /// The package has to be read with its sub models. This is a shortcut for
+    /// [`Scene::from_package`] followed by [`Self::render`].
+    ///
+    /// # Returns
+    /// A `ThumbnailHandle` containing the PNG-encoded thumbnail image
+    pub fn generate_from_package(
+        &self,
+        package: &ThreemfPackage,
+    ) -> Result<ThumbnailHandle, Error> {
+        self.render(&Scene::from_package(package)?)
+    }
+
     /// Generates a thumbnail from a 3MF model
+    ///
+    /// Fails if the model refers to objects in other model parts, see
+    /// [`Self::generate_from_package`]. This is a shortcut for [`Scene::from_model`] followed by
+    /// [`Self::render`].
     ///
     /// # Arguments
     /// * `model` - The 3MF model to render
@@ -166,237 +250,204 @@ impl ThumbnailGenerator {
     /// # Returns
     /// A `ThumbnailHandle` containing the PNG-encoded thumbnail image
     pub fn generate(&self, model: &Model) -> Result<ThumbnailHandle, Error> {
-        // Collect all meshes with their transforms from the model
-        let meshes_with_transforms = self.collect_meshes(model)?;
+        self.render(&Scene::from_model(model)?)
+    }
 
-        if meshes_with_transforms.is_empty() {
+    /// Renders a scene
+    ///
+    /// # Returns
+    /// A `ThumbnailHandle` containing the PNG-encoded thumbnail image
+    pub fn render(&self, scene: &Scene) -> Result<ThumbnailHandle, Error> {
+        let (color_buffer, _) = self.render_buffers(scene)?;
+        let data = match self.config.smoothing_factor() {
+            1 => self.encode_png(color_buffer.raw())?,
+            factor => {
+                let width = self.config.width as usize * factor;
+                self.encode_png(&shrink(color_buffer.raw(), width, factor))?
+            }
+        };
+
+        Ok(ThumbnailHandle {
+            data,
+            format: ImageFormat::Png,
+        })
+    }
+
+    /// Renders a scene into a color and a depth buffer. They are larger than the image if it is
+    /// smoothed.
+    pub(crate) fn render_buffers(
+        &self,
+        scene: &Scene,
+    ) -> Result<(Buffer2d<Rgba>, Buffer2d<f32>), Error> {
+        if scene.is_empty() {
             return Err(Error::ThumbnailError(
                 "Model contains no renderable geometry".to_string(),
             ));
         }
 
-        // Calculate bounding box of all transformed vertices
-        let bounding_box = self.calculate_bounding_box(&meshes_with_transforms);
-        let (center, size) = self.get_bounding_box_size(&bounding_box);
-
-        // Setup camera with auto-fit
-        let mut camera = OrthographicCamera::looking_at(center)
-            .with_angles(self.config.yaw_angle, self.config.pitch_angle)
-            .with_zoom_factor(self.config.zoom_factor)
-            .with_aspect_ratio(self.config.aspect_ratio);
-
-        camera.fit_to_bounds(size, self.config.padding);
-        let camera_matrix = camera.view_projection_matrix();
-
-        let light_data = camera.get_directional_light_data(&bounding_box, 10.0, 0.5);
-        // Create render buffers
-        let width = self.config.width as usize;
-        let height = self.config.height as usize;
+        let smoothing = self.config.smoothing_factor();
+        let width = self.config.width as usize * smoothing;
+        let height = self.config.height as usize * smoothing;
         let mut color_buffer = Buffer2d::fill([width, height], self.config.background_color);
         let mut depth_buffer = Buffer2d::fill([width, height], 1.0);
 
-        for (mesh, transform) in meshes_with_transforms {
-            let mut triangle_vertices: Vec<VertexIn> =
-                Vec::with_capacity(mesh.triangles.triangle.len() * 3);
+        let bounding_box = self.calculate_bounding_box(scene)?;
+        if bounding_box.is_empty() {
+            // Nothing is left to look at, for example only meshes without vertices
+            return Ok((color_buffer, depth_buffer));
+        }
 
-            for triangle in &mesh.triangles.triangle {
-                let p0 = glam::Vec3::new(
-                    mesh.vertices.vertex[triangle.v1 as usize].x.value() as f32,
-                    mesh.vertices.vertex[triangle.v1 as usize].y.value() as f32,
-                    mesh.vertices.vertex[triangle.v1 as usize].z.value() as f32,
-                );
-                let p1 = glam::Vec3::new(
-                    mesh.vertices.vertex[triangle.v2 as usize].x.value() as f32,
-                    mesh.vertices.vertex[triangle.v2 as usize].y.value() as f32,
-                    mesh.vertices.vertex[triangle.v2 as usize].z.value() as f32,
-                );
-                let p2 = glam::Vec3::new(
-                    mesh.vertices.vertex[triangle.v3 as usize].x.value() as f32,
-                    mesh.vertices.vertex[triangle.v3 as usize].y.value() as f32,
-                    mesh.vertices.vertex[triangle.v3 as usize].z.value() as f32,
-                );
+        // Setup camera with auto-fit
+        let mut camera = OrthographicCamera::looking_at(bounding_box.center())
+            .with_angles(self.config.yaw_angle, self.config.pitch_angle)
+            .with_zoom_factor(self.config.zoom_factor)
+            .with_aspect_ratio(self.config.camera_aspect_ratio());
+        camera.fit_to_bounds(bounding_box.delta(), self.config.padding);
+        let camera_matrix = camera.view_projection_matrix();
 
-                //all threemf Mesh is expected to have CCW winding order (Right hand rule)
-                let normal = (p1 - p0).cross(p2 - p0).normalize();
+        let light_data = camera.get_directional_light_data(&bounding_box, 10.0, 0.5);
+        let lighting = Lighting {
+            light_dir: light_data.light_dir,
+            camera_pos: camera.position(),
+        };
+        let view = View::new(&camera_matrix, lighting, [width, height]);
+        let model_colors = self.config.enable_model_colors;
 
-                triangle_vertices.push(VertexIn { pos: p0, normal });
-                triangle_vertices.push(VertexIn { pos: p1, normal });
-                triangle_vertices.push(VertexIn { pos: p2, normal });
+        for entry in scene.meshes.iter().filter(|_| self.config.enable_surface) {
+            let triangle_vertices = triangle_vertices(entry.mesh)?;
+            let paint = entry.paint.as_deref().filter(|_| model_colors);
+            let color = entry.color.or_else(|| paint?.default_color());
+            ColoredMesh {
+                mesh_color: color.unwrap_or(self.config.mesh_color),
+                back_face_color: self.config.back_face_color,
+                view_direction: camera_matrix.row(2).truncate(),
+                paint: paint
+                    .filter(|paint| !paint.is_uniform())
+                    .map(|paint| TrianglePaint {
+                        paint,
+                        pixel_areas: pixel_areas(&view, &entry.transform, &triangle_vertices),
+                    }),
+                model: entry.transform,
+                view_proj: camera_matrix,
+                normal_matrix: glam::Mat3::from_mat4(entry.transform.inverse().transpose()),
+                light_view_proj: light_data.light_view_proj,
+                lighting,
             }
+            .render(&triangle_vertices, &mut color_buffer, &mut depth_buffer);
+        }
 
-            if self.config.enable_surface {
-                ColoredMesh {
-                    mesh_color: self.config.mesh_color,
-                    model: transform,
-                    view_proj: camera_matrix,
-                    normal_matrix: glam::Mat3::from_mat4(transform.inverse().transpose()),
-                    light_view_proj: light_data.light_view_proj,
-                    light_dir: light_data.light_dir,
-                    camera_pos: camera.position(),
-                }
-                .render(&triangle_vertices, &mut color_buffer, &mut depth_buffer);
+        for entry in scene.booleans.iter().filter(|_| self.config.enable_surface) {
+            let bounds = entry.solid.bounding_box(&entry.transform);
+            let bounds = Bounds::new(bounds.min.to_array(), bounds.max.to_array());
+            let tracer = BooleanTracer::new(
+                &entry.solid,
+                &entry.transform,
+                &view,
+                self.config.implicit_steps,
+            );
+            view.draw(
+                view.screen_rect(&glam::Mat4::IDENTITY, &bounds),
+                self.config.mesh_color,
+                &mut color_buffer,
+                &mut depth_buffer,
+                |x, y, end| {
+                    let hit = tracer.first_hit(&view, x, y, end)?;
+                    let color = hit.color.filter(|_| model_colors);
+                    Some(Hit { color, ..hit })
+                },
+            );
+        }
+
+        // The slowest kinds come last, as they can skip what is already hidden
+        let mut draw_implicit = |entry: &ImplicitEntry, default_color: Rgba, own_colors: bool| {
+            let own_colors = own_colors && entry.color.is_none();
+            let Some(marcher) = Marcher::new(&entry.surface, self.config.implicit_steps) else {
+                return;
+            };
+            let Some(local) = view.local(&entry.transform) else {
+                return;
+            };
+            view.draw(
+                view.screen_rect(&entry.transform, &entry.surface.bounds()),
+                entry.color.unwrap_or(default_color),
+                &mut color_buffer,
+                &mut depth_buffer,
+                |x, y, end| {
+                    let ray = view.ray(&local, x, y);
+                    let mut hit = marcher.first_hit(&ray, end)?;
+                    if own_colors {
+                        hit.color = marcher.color(&ray, hit.depth);
+                    }
+                    Some(local.hit_to_world(hit))
+                },
+            );
+        };
+        for entry in &scene.lattices {
+            draw_implicit(entry, self.config.beam_lattice_color, model_colors);
+        }
+        if self.config.enable_surface {
+            for entry in &scene.implicits {
+                draw_implicit(entry, self.config.mesh_color, true);
             }
+        }
 
-            if self.config.enable_wireframe {
-                WireframeMesh {
-                    wireframe_color: self.config.wireframe_color,
-                    view_proj: camera_matrix,
-                    model: transform,
-                }
-                .render(&triangle_vertices, &mut color_buffer, &mut depth_buffer);
-            }
-
-            if let Some(bl) = &mesh.beamlattice {
-                let mut bl_vertices = Vec::with_capacity(bl.beams.beam.len() * 2);
-                for beam in &bl.beams.beam {
-                    let p0 = glam::Vec3::new(
-                        mesh.vertices.vertex[beam.v1 as usize].x.value() as f32,
-                        mesh.vertices.vertex[beam.v1 as usize].y.value() as f32,
-                        mesh.vertices.vertex[beam.v1 as usize].z.value() as f32,
+        // The wireframe comes last, so that every kind of surface can hide it
+        if self.config.enable_wireframe {
+            let pixel = glam::Vec2::new(2.0 / width as f32, 2.0 / height as f32);
+            for entry in &scene.meshes {
+                let triangle_vertices = triangle_vertices(entry.mesh)?;
+                for offset in line_offsets(smoothing) {
+                    WireframeMesh {
+                        wireframe_color: self.config.wireframe_color,
+                        view_proj: camera_matrix,
+                        model: entry.transform,
+                        depth_bias: wireframe_depth_bias(&camera_matrix, self.config.width),
+                        offset: offset * pixel,
+                    }
+                    .render(
+                        &triangle_vertices,
+                        &mut color_buffer,
+                        &mut depth_buffer,
                     );
-                    let p1 = glam::Vec3::new(
-                        mesh.vertices.vertex[beam.v2 as usize].x.value() as f32,
-                        mesh.vertices.vertex[beam.v2 as usize].y.value() as f32,
-                        mesh.vertices.vertex[beam.v2 as usize].z.value() as f32,
-                    );
-
-                    bl_vertices.push(BeamVertexIn { pos: p0 });
-                    bl_vertices.push(BeamVertexIn { pos: p1 });
                 }
-
-                ColoredBeamLattice {
-                    transform,
-                    view_proj: camera_matrix,
-                    color: self.config.beam_lattice_color,
-                }
-                .render(&bl_vertices, &mut color_buffer, &mut depth_buffer);
             }
         }
 
-        // Encode as PNG
-        let png_data = self.encode_png(color_buffer.raw())?;
-
-        Ok(ThumbnailHandle {
-            data: png_data,
-            format: ImageFormat::Png,
-        })
+        Ok((color_buffer, depth_buffer))
     }
 
-    /// Collects all meshes from the model, applying transforms
-    fn collect_meshes<'b>(&self, model: &'b Model) -> Result<Vec<(&'b Mesh, glam::Mat4)>, Error> {
-        let mut meshes = Vec::new();
-
-        // Process each build item
-        for item in &model.build.item {
-            let object_id = item.objectid;
-            let base_transform = item
-                .transform
-                .as_ref()
-                .map(|t| self.transform_to_mat4(t))
-                .unwrap_or_else(|| glam::Mat4::IDENTITY);
-
-            self.collect_object_meshes(&model.resources, object_id, base_transform, &mut meshes)?;
-        }
-
-        Ok(meshes)
-    }
-
-    /// Recursively collects meshes from an object and its components
-    fn collect_object_meshes<'b>(
-        &self,
-        resources: &'b Resources,
-        object_id: ResourceId,
-        transform: glam::Mat4,
-        meshes: &mut Vec<(&'b Mesh, glam::Mat4)>,
-    ) -> Result<(), Error> {
-        let object = resources
-            .object
-            .iter()
-            .find(|o| o.id == object_id)
-            .ok_or_else(|| {
-                Error::ResourceNotFound(format!("Object with ID {} not found", object_id))
-            })?;
-
-        // If the object has a mesh, add it
-        if let Some(mesh) = object.get_mesh() {
-            meshes.push((mesh, transform));
-        }
-
-        // If the object has components, recursively process them
-        if let Some(components) = object.get_components_object() {
-            for component in &components.component {
-                let component_transform = component
-                    .transform
-                    .as_ref()
-                    .map(|t| self.transform_to_mat4(t))
-                    .unwrap_or_else(|| glam::Mat4::IDENTITY);
-                let combined_transform = transform * component_transform;
-
-                self.collect_object_meshes(
-                    resources,
-                    component.objectid,
-                    combined_transform,
-                    meshes,
-                )?;
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Converts a 3MF Transform to a Mat4
-    fn transform_to_mat4(&self, transform: &Transform) -> glam::Mat4 {
-        glam::Mat4::from_cols_array_2d(&[
-            [
-                transform.0[0] as f32,
-                transform.0[1] as f32,
-                transform.0[2] as f32,
-                0.0,
-            ],
-            [
-                transform.0[3] as f32,
-                transform.0[4] as f32,
-                transform.0[5] as f32,
-                0.0,
-            ],
-            [
-                transform.0[6] as f32,
-                transform.0[7] as f32,
-                transform.0[8] as f32,
-                0.0,
-            ],
-            [
-                transform.0[9] as f32,
-                transform.0[10] as f32,
-                transform.0[11] as f32,
-                1.0,
-            ],
-        ])
-    }
-
-    /// Calculates the bounding box of all vertices
-    fn calculate_bounding_box(&self, meshes: &[(&Mesh, glam::Mat4)]) -> BoundingBox {
+    /// Calculates the bounding box of everything in the scene
+    pub(crate) fn calculate_bounding_box(&self, scene: &Scene) -> Result<BoundingBox, Error> {
         let mut total_bbox = BoundingBox::default();
 
-        for (mesh, transform) in meshes {
-            for vertex in &mesh.vertices.vertex {
-                let pos = glam::Vec3::new(
-                    vertex.x.value() as f32,
-                    vertex.y.value() as f32,
-                    vertex.z.value() as f32,
-                );
-
-                let transformed = transform.transform_point3(pos);
-                total_bbox.expand_to_include(&transformed);
+        for entry in &scene.meshes {
+            for triangle in &entry.mesh.triangles.triangle {
+                // Vertices without a triangle are not visible
+                for index in [triangle.v1, triangle.v2, triangle.v3] {
+                    let pos = vertex_position(entry.mesh, index)?;
+                    total_bbox.expand_to_include(&entry.transform.transform_point3(pos));
+                }
             }
         }
 
-        total_bbox
-    }
+        for entry in &scene.booleans {
+            total_bbox.unite(&entry.solid.bounding_box(&entry.transform));
+        }
 
-    /// Gets the center and size from a bounding box
-    fn get_bounding_box_size(&self, bbox: &BoundingBox) -> (glam::Vec3, glam::Vec3) {
-        (bbox.center(), bbox.delta())
+        for entry in scene.lattices.iter().chain(&scene.implicits) {
+            let bounds = entry.surface.bounds();
+            if bounds.is_empty() {
+                continue;
+            }
+            if !bounds.is_finite() {
+                return Err(Error::ThumbnailError(format!(
+                    "The bounds of an implicit surface are not finite: {bounds:?}"
+                )));
+            }
+            total_bbox.expand_to_include_bounds(&bounds, &entry.transform);
+        }
+
+        Ok(total_bbox)
     }
 
     /// Encodes the pixel buffer as a PNG image
@@ -420,6 +471,63 @@ impl ThumbnailGenerator {
     }
 }
 
+/// Returns how much nearer the wireframe is drawn. A line is up to a pixel away from the edge it
+/// stands for, where a sloped surface already has another depth.
+fn wireframe_depth_bias(view_projection: &glam::Mat4, width: u32) -> f32 {
+    let clip_x_per_length = view_projection.row(0).truncate().length();
+    let depth_per_length = view_projection.row(2).truncate().length();
+    let pixel_size = 2.0 / (width.max(1) as f32 * clip_x_per_length);
+    2.0 * pixel_size * depth_per_length
+}
+
+/// Returns where to draw the wireframe, in pixels of the larger image, so that its lines are still
+/// a pixel wide after shrinking it.
+fn line_offsets(smoothing: usize) -> impl Iterator<Item = glam::Vec2> {
+    let center = (smoothing / 2) as f32;
+    (0..smoothing).flat_map(move |i| {
+        let offset = i as f32 - center;
+        let across = glam::Vec2::new(offset, 0.0);
+        let along = (offset != 0.0).then_some(glam::Vec2::new(0.0, offset));
+        std::iter::once(across).chain(along)
+    })
+}
+
+/// Returns the corners of all triangles of the mesh, with the normals of the triangles.
+fn triangle_vertices(mesh: &Mesh) -> Result<Vec<VertexIn>, Error> {
+    let mut vertices = Vec::with_capacity(mesh.triangles.triangle.len() * 3);
+
+    for (index, triangle) in mesh.triangles.triangle.iter().enumerate() {
+        let p0 = vertex_position(mesh, triangle.v1)?;
+        let p1 = vertex_position(mesh, triangle.v2)?;
+        let p2 = vertex_position(mesh, triangle.v3)?;
+
+        //all threemf Mesh is expected to have CCW winding order (Right hand rule)
+        let normal = (p1 - p0).cross(p2 - p0).normalize();
+
+        vertices.extend([(p0, 0), (p1, 1), (p2, 2)].map(|(pos, corner)| VertexIn {
+            pos,
+            normal,
+            triangle: index as u32,
+            corner,
+        }));
+    }
+
+    Ok(vertices)
+}
+
+/// Returns the area of every triangle on the screen, in pixels.
+fn pixel_areas(view: &View, transform: &glam::Mat4, vertices: &[VertexIn]) -> Vec<f32> {
+    let local = view.local(transform);
+    let area = |triangle: &[VertexIn]| {
+        let [a, b, c] = [0, 1, 2].map(|i| triangle[i].pos.as_dvec3());
+        let normal = (b - a).cross(c - a);
+        local
+            .as_ref()
+            .map_or(f32::INFINITY, |local| view.pixel_area(local, normal))
+    };
+    vertices.chunks_exact(3).map(area).collect()
+}
+
 impl Default for ThumbnailGenerator {
     fn default() -> Self {
         Self::new(ThumbnailConfig::default())
@@ -429,13 +537,14 @@ impl Default for ThumbnailGenerator {
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
-    use threemf2::model::domain::model::ThreemfExtensions;
 
     use super::*;
-    use threemf2::model::domain::build::Build;
-    use threemf2::model::domain::resources::Resources;
-    use threemf2::model::domain::types::UuidResource;
-    use threemf2::package::ThreemfPackage;
+
+    use crate::implicit::from_fn;
+    use crate::test_util::{
+        Polyhedron, add_boolean, add_grid, add_mesh, build_model, cuboid, root_model, sphere,
+    };
+    use threemf2::model::domain::boolean::BooleanOperation;
 
     use std::cmp::Ordering;
     use std::fs::File;
@@ -468,11 +577,10 @@ mod tests {
         let reader = File::open(path).unwrap();
 
         let package = ThreemfPackage::from_reader(reader, false).unwrap();
-        let generator = ThumbnailGenerator::default();
-        let meshes = generator.collect_meshes(&package.root).unwrap();
+        let scene = Scene::from_model(&package.root).unwrap();
 
         // 2 torus and 1 pyramid
-        assert_eq!(meshes.len(), 3);
+        assert_eq!(scene.meshes.len(), 3);
     }
 
     #[test]
@@ -482,10 +590,10 @@ mod tests {
 
         let package = ThreemfPackage::from_reader(reader, false).unwrap();
         let generator = ThumbnailGenerator::default();
-        let meshes = generator.collect_meshes(&package.root).unwrap();
-        let bbox = generator.calculate_bounding_box(&meshes);
+        let scene = Scene::from_model(&package.root).unwrap();
+        let bbox = generator.calculate_bounding_box(&scene).unwrap();
 
-        let (center, size) = generator.get_bounding_box_size(&bbox);
+        let (center, size) = (bbox.center(), bbox.delta());
 
         assert_eq!(glam::Vec3::new(125.000046, 133.29489, 36.7928), center);
         assert_eq!(glam::Vec3::new(88.251495, 69.66521, 53.5856), size);
@@ -498,6 +606,7 @@ mod tests {
 
         let package = ThreemfPackage::from_reader(reader, false).unwrap();
         let config = ThumbnailConfig::default()
+            .with_model_colors(false)
             .with_wireframe(false)
             .with_surface(true)
             .with_camera_angles(-135.0, 30.0);
@@ -540,6 +649,7 @@ mod tests {
 
         let package = ThreemfPackage::from_reader(reader, false).unwrap();
         let config = ThumbnailConfig::default()
+            .with_model_colors(false)
             .with_zoom(2.0)
             .with_wireframe(false)
             .with_surface(true)
@@ -584,6 +694,7 @@ mod tests {
 
         let package = ThreemfPackage::from_reader(reader, false).unwrap();
         let config = ThumbnailConfig::default()
+            .with_model_colors(false)
             .with_wireframe(false)
             .with_surface(true)
             .with_camera_angles(-135.0, 30.0);
@@ -669,6 +780,7 @@ mod tests {
 
         let package = ThreemfPackage::from_reader(reader, false).unwrap();
         let config = ThumbnailConfig::default()
+            .with_model_colors(false)
             .with_wireframe(false)
             .with_surface(true)
             .with_camera_angles(-135.0, 30.0);
@@ -704,42 +816,698 @@ mod tests {
         }
     }
 
+    /// Compares an image with a reference image.
+    fn assert_matches(scene: &Scene, config: ThumbnailConfig, reference: &str) {
+        let thumbnail = ThumbnailGenerator::new(config).render(scene).unwrap();
+        let image =
+            image::load_from_memory_with_format(&thumbnail.data, image::ImageFormat::Png).unwrap();
+        let path = PathBuf::from("tests/data/golden_files").join(reference);
+
+        // image.save(&path).unwrap();
+        let [image, reference] = [image, image::open(path).unwrap()].map(|image| {
+            nv_flip::FlipImageRgb8::with_data(config.width, config.height, &image.to_rgb8())
+        });
+        let flip_result = nv_flip::flip(reference, image, 0.01);
+        let mean = nv_flip::FlipPool::from_image(&flip_result).mean();
+        assert!(mean <= 0.01, "Mean error {mean}");
+    }
+
+    /// A cube and a sphere intersected, with a cylinder cut out three times
+    #[test]
+    fn test_generate_thumbnail_with_boolean_shape() {
+        let path = PathBuf::from("../threemf2/tests/data/mesh-booleans-operations-material.3mf");
+        let package = ThreemfPackage::from_reader(File::open(path).unwrap(), false).unwrap();
+        let scene = Scene::from_model(&package.root).unwrap();
+        assert_eq!(scene.booleans.len(), 1);
+
+        let config = ThumbnailConfig::default().with_camera_angles(-135.0, 30.0);
+        assert_matches(&scene, config.with_model_colors(false), "boolean-shape.png");
+        let config = config.with_background_color(245, 245, 245, 255);
+        assert_matches(&scene, config, "boolean-shape-colors.png");
+        assert_matches(&scene, config.with_smoothing(3), "boolean-shape-smooth.png");
+    }
+
+    /// A mesh, a beam lattice, a boolean shape and a gyroid that pass through each other
+    #[test]
+    fn test_generate_thumbnail_with_every_kind_of_object() {
+        let mut model = root_model();
+        let mut add = |surface: Polyhedron| add_mesh(&mut model, |mesh| surface.add_to(mesh));
+        let block = add(cuboid([-8.0, 2.0, 0.0], [12.0, 28.0, 20.0]));
+        let ball = add(sphere([-8.0, 2.0, 20.0], 13.0, 24));
+        let plate = add(cuboid([-12.0, -12.0, 8.0], [32.0, 32.0, 10.0]));
+        let operands = [(ball, None)];
+        let shape = add_boolean(&mut model, block, BooleanOperation::Difference, &operands);
+        let lattice = add_mesh(&mut model, |mesh| add_grid(mesh, 3, 1.5));
+        let model = build_model(model, &[shape, lattice, plate]);
+
+        let scale = std::f32::consts::TAU / 12.0;
+        let bounds = Bounds::new([5.0, -10.0, -2.0], [30.0, 12.0, 24.0]);
+        let gyroid = from_fn(bounds, move |p| {
+            let [x, y, z] = p.map(|e| e * scale);
+            (x.sin() * y.cos() + y.sin() * z.cos() + z.sin() * x.cos()).abs() - 0.4
+        });
+        let scene = Scene::from_model(&model).unwrap().with_colored_implicit(
+            gyroid,
+            None,
+            Rgba([60, 200, 90, 255]),
+        );
+
+        let config = ThumbnailConfig::default()
+            .with_camera_angles(35.0, 30.0)
+            .with_background_color(240, 240, 240, 255);
+        assert_matches(&scene, config, "every-kind-of-object.png");
+    }
+
+    /// Lines are as strong as without smoothing, and nothing else changes
+    #[test]
+    fn test_smoothing_keeps_size_and_wireframe() {
+        let mesh = cuboid([0.0; 3], [10.0; 3]).mesh();
+        let scene = Scene::new().with_mesh(&mesh, None);
+        let darkness = |smoothing| {
+            let config = ThumbnailConfig::default()
+                .with_dimensions(120, 80)
+                .with_camera_angles(20.0, 30.0)
+                .with_background_color(255, 255, 255, 255)
+                .with_surface(false)
+                .with_wireframe(true)
+                .with_smoothing(smoothing);
+            let thumbnail = ThumbnailGenerator::new(config).render(&scene).unwrap();
+            let image = image::load_from_memory(&thumbnail.data).unwrap().to_rgba8();
+            assert_eq!(image.dimensions(), (120, 80));
+            let dark = |c: u8| 1.0 - crate::materials::srgb_to_linear(c as f32 / 255.0);
+            image.pixels().map(|pixel| dark(pixel.0[0])).sum::<f32>()
+        };
+        let plain = darkness(1);
+        for smoothing in [2, 3, 4] {
+            let ratio = darkness(smoothing) / plain;
+            assert!((0.9..1.5).contains(&ratio), "{smoothing}: {ratio}");
+        }
+        assert_eq!(ThumbnailConfig::new().with_smoothing(0).smoothing, 1);
+        assert_eq!(ThumbnailConfig::new().with_smoothing(9).smoothing, 4);
+    }
+
     #[test]
     fn test_empty_model_error() {
-        let model = Model {
-            lang: None,
-            unit: None,
-            metadata: vec![],
-            resources: Resources {
-                object: vec![],
-                basematerials: vec![],
-                slicestack: vec![],
-                colorgroup: vec![],
-                compositematerials: vec![],
-                texture2dgroup: vec![],
-                multiproperties: vec![],
-                texture2d: vec![],
-                disp2dgroup: vec![],
-                toolpathresource: Default::default(),
-                normvectorgroup: vec![],
-                displacement2d: vec![],
-                any_extensions: Default::default(),
-            },
-            build: Build {
-                uuid: None,
-                toolpathid: Default::default(),
-                item: vec![],
-                any_extensions: Default::default(),
-            },
-            requiredextensions: ThreemfExtensions::default(),
-            recommendedextensions: ThreemfExtensions::default(),
-            any_extensions: Default::default(),
-        };
+        let model = build_model(root_model(), &[]);
 
         let generator = ThumbnailGenerator::default();
         let result = generator.generate(&model);
 
         assert!(result.is_err());
+        assert!(matches!(result, Err(Error::ThumbnailError(_))));
+    }
+}
+
+#[cfg(test)]
+mod implicit_tests {
+    use glam::{DVec3, Vec3};
+    use pretty_assertions::assert_eq;
+    use threemf2::model::domain::transform::Transform;
+
+    use super::*;
+    use crate::euc::texture::Texture;
+    use crate::implicit::{Bounds, ImplicitSurface, from_fn};
+    use crate::test_util::{Polyhedron, cuboid, distortion, inverted, sphere, translation, view};
+
+    const BACKGROUND: Rgba = Rgba([255, 0, 0, 255]);
+    const BLUE: Rgba = Rgba([0, 0, 255, 255]);
+    const GREEN: Rgba = Rgba([0, 255, 0, 255]);
+
+    struct Sphere {
+        radius: f32,
+        slope: Option<f32>,
+    }
+
+    impl ImplicitSurface for Sphere {
+        fn value(&self, p: [f32; 3]) -> f32 {
+            Vec3::from(p).length() - self.radius
+        }
+
+        fn bounds(&self) -> Bounds {
+            Bounds::new([-self.radius; 3], [self.radius; 3])
+        }
+
+        fn max_slope(&self) -> Option<f32> {
+            self.slope
+        }
+    }
+
+    fn generator() -> ThumbnailGenerator {
+        ThumbnailGenerator::new(ThumbnailConfig::default().with_camera_angles(-135.0, 30.0))
+    }
+
+    fn drawn(depth: &Buffer2d<f32>) -> usize {
+        depth.raw().iter().filter(|d| **d < 1.0).count()
+    }
+
+    /// Compares a sphere, placed with a transform, with its exact outline and depth.
+    fn check_sphere(sphere: Sphere, transform: Option<&Transform>) {
+        let generator = generator();
+        let scene = Scene::new().with_implicit(&sphere, transform);
+        let (_, depth) = generator.render_buffers(&scene).unwrap();
+        let view = view(&generator.config, &scene);
+        let local = view.local(&scene.implicits[0].transform).unwrap();
+
+        let mut hits = 0;
+        for y in 0..256 {
+            for x in 0..256 {
+                let ray = view.ray(&local, x, y);
+                let (a, b) = (
+                    ray.direction.length_squared(),
+                    ray.origin.dot(ray.direction),
+                );
+                let radius = sphere.radius as f64;
+                let c = ray.origin.length_squared() - radius * radius;
+                let discriminant = b * b - a * c;
+                // How deep the ray goes into the sphere, to leave out rays that only touch it
+                let inside = radius - (ray.origin - ray.direction * (b / a)).length();
+                let actual = depth.read([x, y]) as f64;
+                if inside > radius * 1e-3 {
+                    let expected = (-b - discriminant.sqrt()) / a;
+                    assert!(
+                        (actual - expected).abs() < 1e-5,
+                        "{x}, {y}: {actual} instead of {expected}"
+                    );
+                    hits += 1;
+                } else if inside < -radius * 1e-3 {
+                    assert_eq!(actual, 1.0, "{x}, {y}");
+                }
+            }
+        }
+        assert!(hits > 5000);
+    }
+
+    #[test]
+    fn test_sphere_with_fixed_steps() {
+        check_sphere(
+            Sphere {
+                radius: 20.0,
+                slope: None,
+            },
+            None,
+        );
+    }
+
+    #[test]
+    fn test_sphere_with_known_slope() {
+        check_sphere(
+            Sphere {
+                radius: 20.0,
+                slope: Some(1.0),
+            },
+            None,
+        );
+    }
+
+    #[test]
+    fn test_small_sphere() {
+        check_sphere(
+            Sphere {
+                radius: 0.01,
+                slope: Some(1.0),
+            },
+            None,
+        );
+    }
+
+    /// Spheres stay round and fully visible in images of any shape
+    #[test]
+    fn test_sphere_is_round_in_wide_and_tall_images() {
+        for (width, height) in [(200, 200), (400, 200), (200, 400), (600, 200)] {
+            let config = ThumbnailConfig::default().with_dimensions(width, height);
+            let sphere = Sphere {
+                radius: 3.0,
+                slope: Some(1.0),
+            };
+            let scene = Scene::new().with_implicit(sphere, None);
+            let (_, depth) = ThumbnailGenerator::new(config)
+                .render_buffers(&scene)
+                .unwrap();
+
+            let (mut columns, mut rows) = (Vec::new(), Vec::new());
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    if depth.read([x, y]) < 1.0 {
+                        columns.push(x);
+                        rows.push(y);
+                    }
+                }
+            }
+            let extent =
+                |values: &[usize]| values.iter().max().unwrap() - values.iter().min().unwrap() + 1;
+            // A sphere covers 1 / sqrt(3) of the diagonal of its box
+            for size in [extent(&columns), extent(&rows)] {
+                assert!((114..=117).contains(&size), "{width}x{height}: {size}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_distorted_sphere() {
+        for slope in [None, Some(1.0)] {
+            check_sphere(
+                Sphere {
+                    radius: 20.0,
+                    slope,
+                },
+                Some(&distortion()),
+            );
+        }
+    }
+
+    /// A small mesh used to be cut away by the planes of the camera.
+    #[test]
+    fn test_small_mesh_is_drawn() {
+        let cube = cuboid([-0.5; 3], [0.5; 3]).mesh();
+        let scene = Scene::new().with_mesh(&cube, None);
+        let (_, depth) = generator().render_buffers(&scene).unwrap();
+        assert!(drawn(&depth) > 10_000);
+    }
+
+    /// Every pixel on an edge or corner of a closed mesh belongs to one of its front faces, also
+    /// where the rounding errors of the triangles add up.
+    #[test]
+    fn test_closed_meshes_have_no_gaps() {
+        let cube = cuboid([-1.0; 3], [1.0; 3]).mesh();
+        let ball = sphere([0.0; 3], 1.0, 16).mesh();
+        let mut found = Vec::new();
+        for (name, mesh) in [("cube", &cube), ("ball", &ball)] {
+            for transform in [None, Some(distortion())] {
+                let scene = Scene::new().with_mesh(mesh, transform.as_ref());
+                for (width, smoothing) in [(64, 1), (128, 1)] {
+                    for yaw in (0..360).step_by(45) {
+                        for pitch in [-45, -30, 0, 45, 60] {
+                            let config = ThumbnailConfig::default()
+                                .with_dimensions(width, width)
+                                .with_smoothing(smoothing)
+                                .with_camera_angles(yaw as f32, pitch as f32)
+                                .with_background_color(0, 0, 255, 255)
+                                .with_mesh_color(255, 0, 0, 255)
+                                .with_back_face_color(0, 255, 0, 255);
+                            let (color, _) = ThumbnailGenerator::new(config)
+                                .render_buffers(&scene)
+                                .unwrap();
+                            let gaps = color.raw().iter().filter(|c| c.0[1] > 0).count();
+                            if gaps > 0 {
+                                found.push((name, width, smoothing, yaw, pitch, gaps));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{} views: {found:?}", found.len());
+    }
+
+    /// An open box shows its inside in the color of back faces, lit like its outside.
+    #[test]
+    fn test_back_face_color() {
+        let mut open = cuboid([-1.0; 3], [1.0; 3]);
+        // Without the top, which is made of the third and fourth triangle
+        open.triangles.drain(2..4);
+        let inside_out = inverted(open.clone());
+        let colors = |surface: &Polyhedron, transform: Option<&Transform>| {
+            let mesh = surface.mesh();
+            let config = ThumbnailConfig::default()
+                .with_camera_angles(35.0, -90.0)
+                .with_background_color(0, 0, 255, 255)
+                .with_back_face_color(0, 255, 0, 255);
+            let scene = Scene::new().with_colored_mesh(&mesh, transform, Rgba([255, 0, 0, 255]));
+            let (color, _) = ThumbnailGenerator::new(config)
+                .render_buffers(&scene)
+                .unwrap();
+            let count = |channel: usize| color.raw().iter().filter(|c| c.0[channel] > 60).count();
+            (count(0), count(1))
+        };
+        let (front, back) = colors(&open, None);
+        let (front_inside_out, back_inside_out) = colors(&inside_out, None);
+        // Only the inside of the bottom is seen from above, except for a few pixels of the rim
+        assert!(front < 20 && back > 20_000, "{front}, {back}");
+        assert!(back_inside_out < 20 && front_inside_out > 20_000);
+
+        // Mirroring does not turn a mesh inside out
+        let mirror = Transform([-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+        let closed = cuboid([-1.0; 3], [1.0; 3]);
+        assert_eq!(colors(&closed, Some(&mirror)).1, 0);
+        assert_eq!(colors(&inverted(closed), Some(&mirror)).0, 0);
+    }
+
+    /// The same box as a mesh and as an implicit surface: the same pixels, depth and color.
+    #[test]
+    fn test_box_matches_mesh() {
+        // At rounder angles, the edges run exactly through the sample points
+        let generator =
+            ThumbnailGenerator::new(ThumbnailConfig::default().with_camera_angles(-131.0, 27.0));
+        let cube = cuboid([-10.0; 3], [10.0; 3]).mesh();
+        let bounds = Bounds::new([-11.0; 3], [11.0; 3]);
+        let implicit =
+            from_fn(bounds, |p| Vec3::from(p).abs().max_element() - 10.0).with_max_slope(1.0);
+        // An empty surface makes the camera the same for both
+        let empty = from_fn(bounds, |_| 1.0);
+
+        for transform in [None, Some(&distortion())] {
+            let of_mesh = Scene::new()
+                .with_mesh(&cube, transform)
+                .with_implicit(&empty, transform);
+            let of_implicit = Scene::new().with_implicit(&implicit, transform);
+            let (mesh_color, mesh_depth) = generator.render_buffers(&of_mesh).unwrap();
+            let (color, depth) = generator.render_buffers(&of_implicit).unwrap();
+
+            let mut outline = 0;
+            let mut other_color = 0;
+            for i in 0..depth.raw().len() {
+                let (a, b) = (mesh_depth.raw()[i], depth.raw()[i]);
+                if (a < 1.0) != (b < 1.0) {
+                    outline += 1;
+                    continue;
+                }
+                assert!((a - b).abs() < 1e-5, "{a} and {b}");
+                let (a, b) = (mesh_color.raw()[i].0, color.raw()[i].0);
+                if (0..4).any(|c| a[c].abs_diff(b[c]) > 3) {
+                    other_color += 1;
+                }
+            }
+            assert!(outline < 10, "{outline} pixels of the outline differ");
+            // The rasterizer blends the colors along edges
+            assert!(other_color < 700, "{other_color} colors differ");
+        }
+    }
+
+    /// A mesh and an implicit surface that pass through each other: at every pixel, the nearer one
+    /// of the two is drawn.
+    #[test]
+    fn test_mesh_and_implicit_hide_each_other() {
+        let plate = cuboid([-20.0, -20.0, -1.0], [20.0, 20.0, 1.0]).mesh();
+        let sphere = Sphere {
+            radius: 12.0,
+            slope: Some(1.0),
+        };
+        let bounds = Bounds::new([-20.0; 3], [20.0; 3]);
+        let empty = from_fn(bounds, |_| 1.0);
+        let base = || Scene::new().with_implicit(&empty, None);
+
+        let (_, plate_depth) = generator()
+            .render_buffers(&base().with_mesh(&plate, None))
+            .unwrap();
+        let (_, sphere_depth) = generator()
+            .render_buffers(&base().with_implicit(&sphere, None))
+            .unwrap();
+        let mesh_first = base()
+            .with_colored_mesh(&plate, None, BLUE)
+            .with_colored_implicit(&sphere, None, GREEN);
+        let implicit_first = base()
+            .with_colored_implicit(&sphere, None, GREEN)
+            .with_colored_mesh(&plate, None, BLUE);
+
+        for scene in [mesh_first, implicit_first] {
+            let (color, depth) = generator().render_buffers(&scene).unwrap();
+            let mut counts = [0; 2];
+            for i in 0..depth.raw().len() {
+                let (plate, sphere) = (plate_depth.raw()[i], sphere_depth.raw()[i]);
+                assert_eq!(depth.raw()[i], plate.min(sphere));
+                let Rgba([_, green, blue, _]) = color.raw()[i];
+                if sphere < plate {
+                    assert_eq!(blue, 0);
+                    counts[0] += 1;
+                } else if plate < 1.0 {
+                    assert_eq!(green, 0);
+                    counts[1] += 1;
+                }
+            }
+            assert!(counts[0] > 1000 && counts[1] > 1000, "{counts:?}");
+        }
+    }
+
+    /// Edges behind a surface stay hidden, edges in front of it are drawn.
+    #[test]
+    fn test_wireframe_is_hidden_behind_surfaces() {
+        let generator = ThumbnailGenerator::new(
+            ThumbnailConfig::default()
+                .with_camera_angles(0.0, 0.0)
+                .with_wireframe(true)
+                .with_wireframe_color(255, 255, 255, 255),
+        );
+        let sphere = Sphere {
+            radius: 10.0,
+            slope: Some(1.0),
+        };
+        // A narrow triangle, seen from its side at x = -20 (in front) or x = 20 (behind)
+        let triangle = Polyhedron::new(
+            &[[0.0, -1.0, -5.0], [0.0, 1.0, -5.0], [0.0, 0.0, 5.0]],
+            &[[0, 1, 2]],
+        )
+        .mesh();
+        let white = |x: f64| {
+            let scene = Scene::new()
+                .with_implicit(&sphere, None)
+                .with_mesh(&triangle, Some(&translation(x, 0.0, 0.0)));
+            let (color, _) = generator.render_buffers(&scene).unwrap();
+            let white = Rgba([255; 4]);
+            color.raw().iter().filter(|c| **c == white).count()
+        };
+
+        assert!(white(-20.0) > 50);
+        assert_eq!(white(20.0), 0);
+    }
+
+    /// The front of the box is a flat face where it cuts through the solid.
+    #[test]
+    fn test_surface_is_capped_at_its_box() {
+        let solid = from_fn(Bounds::new([-10.0; 3], [10.0; 3]), |_| -1.0);
+        let cube = cuboid([-10.0; 3], [10.0; 3]).mesh();
+        let (color, depth) = generator()
+            .render_buffers(&Scene::new().with_implicit(&solid, None))
+            .unwrap();
+        let (mesh_color, mesh_depth) = generator()
+            .render_buffers(&Scene::new().with_mesh(&cube, None))
+            .unwrap();
+
+        let mut different = 0;
+        for i in 0..depth.raw().len() {
+            let (a, b) = (mesh_color.raw()[i].0, color.raw()[i].0);
+            if (depth.raw()[i] - mesh_depth.raw()[i]).abs() > 1e-5
+                || (0..4).any(|c| a[c].abs_diff(b[c]) > 3)
+            {
+                different += 1;
+            }
+        }
+        assert!(different < 700, "{different} pixels differ");
+    }
+
+    #[test]
+    fn test_empty_and_undefined_surfaces_draw_nothing() {
+        let bounds = Bounds::new([-10.0; 3], [10.0; 3]);
+        let functions: [fn([f32; 3]) -> f32; 3] = [|_| 1.0, |_| f32::NAN, |_| 0.0];
+        for function in functions {
+            let surface = from_fn(bounds, function);
+            let (color, depth) = generator()
+                .render_buffers(&Scene::new().with_implicit(&surface, None))
+                .unwrap();
+            assert_eq!(drawn(&depth), 0);
+            assert!(color.raw().iter().all(|c| *c == BACKGROUND));
+        }
+
+        // A box without any points leaves nothing to look at
+        let empty = from_fn(Bounds::new([1.0; 3], [-1.0; 3]), |_| -1.0);
+        let (_, depth) = generator()
+            .render_buffers(&Scene::new().with_implicit(&empty, None))
+            .unwrap();
+        assert_eq!(drawn(&depth), 0);
+    }
+
+    /// Only half of the sphere is defined.
+    #[test]
+    fn test_partly_undefined_surface() {
+        let half = from_fn(Bounds::new([-10.0; 3], [10.0; 3]), |p| {
+            if p[2] > 0.0 {
+                f32::NAN
+            } else {
+                Vec3::from(p).length() - 9.0
+            }
+        });
+        let generator = generator();
+        let scene = Scene::new().with_implicit(&half, None);
+        let (_, depth) = generator.render_buffers(&scene).unwrap();
+        let view = view(&generator.config, &scene);
+        let local = view.local(&glam::Mat4::IDENTITY).unwrap();
+
+        assert!(drawn(&depth) > 1000);
+        for y in 0..256 {
+            for x in 0..256 {
+                let depth = depth.read([x, y]) as f64;
+                if depth < 1.0 {
+                    let point: DVec3 = view.ray(&local, x, y).at(depth);
+                    assert!(point.z < 1e-3 && point.length() < 9.001, "{point}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_min_feature_size_finds_thin_walls() {
+        let wall = from_fn(Bounds::new([-10.0; 3], [10.0; 3]), |p| {
+            (p[0] - 0.123).abs() - 0.02
+        });
+        let count = |wall: &dyn ImplicitSurface| {
+            let scene = Scene::new().with_implicit(wall, None);
+            drawn(&generator().render_buffers(&scene).unwrap().1)
+        };
+        let (coarse, fine) = (count(&wall), count(&wall.with_min_feature_size(0.04)));
+        assert!(fine > 5000 && coarse < fine * 9 / 10, "{coarse}, {fine}");
+    }
+
+    #[test]
+    fn test_infinite_bounds_are_an_error() {
+        let surface = from_fn(Bounds::new([f32::NEG_INFINITY; 3], [1.0; 3]), |_| -1.0);
+        let result = generator().render(&Scene::new().with_implicit(&surface, None));
+        assert!(matches!(result, Err(Error::ThumbnailError(_))));
+    }
+
+    #[test]
+    fn test_flattened_surface_draws_nothing() {
+        let sphere = Sphere {
+            radius: 10.0,
+            slope: None,
+        };
+        let flat = Transform([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let scene = Scene::new().with_implicit(&sphere, Some(&flat));
+        assert_eq!(drawn(&generator().render_buffers(&scene).unwrap().1), 0);
+    }
+}
+
+#[cfg(test)]
+mod lattice_tests {
+    use pretty_assertions::assert_eq;
+    use threemf2::model::domain::beamlattice::{BallMode, CapMode};
+
+    use super::*;
+    use crate::BeamLatticeSurface;
+    use crate::implicit::ImplicitSurface;
+    use crate::test_util::{
+        Polyhedron, add_grid, add_mesh, build_model, build_placed, distortion, grid_mesh,
+        root_model,
+    };
+    use threemf2::model::builder::MeshBuilder;
+
+    fn generator() -> ThumbnailGenerator {
+        ThumbnailGenerator::new(ThumbnailConfig::default().with_camera_angles(-125.0, 25.0))
+    }
+
+    fn drawn(depth: &Buffer2d<f32>) -> usize {
+        depth.raw().iter().filter(|d| **d < 1.0).count()
+    }
+
+    /// A model that builds one mesh.
+    fn single_mesh(build: impl FnOnce(&mut MeshBuilder)) -> Model {
+        let mut model = root_model();
+        let object = add_mesh(&mut model, build);
+        build_model(model, &[object])
+    }
+
+    /// Lattices need no triangles, and stretching stretches the beams with them.
+    #[test]
+    fn test_lattice_of_a_model_with_a_distorting_transform() {
+        let mut model = root_model();
+        let lattice = add_mesh(&mut model, |mesh| add_grid(mesh, 3, 1.5));
+        let model = build_placed(model, lattice, Some(&distortion()));
+
+        let scene = Scene::from_model(&model).unwrap();
+        assert_eq!(scene.lattices.len(), 1);
+        let (_, depth) = generator().render_buffers(&scene).unwrap();
+        assert!(drawn(&depth) > 5000);
+
+        // Without the known slope, fixed steps have to find the same surface
+        struct Slow(BeamLatticeSurface);
+        impl ImplicitSurface for Slow {
+            fn value(&self, p: [f32; 3]) -> f32 {
+                self.0.value(p)
+            }
+            fn bounds(&self) -> crate::Bounds {
+                self.0.bounds()
+            }
+        }
+        let slow = Slow(BeamLatticeSurface::new(&grid_mesh(3, 1.5)).unwrap());
+        let slow_scene = Scene::new().with_implicit(&slow, Some(&distortion()));
+        let (_, slow_depth) = generator().render_buffers(&slow_scene).unwrap();
+        let different = depth
+            .raw()
+            .iter()
+            .zip(slow_depth.raw())
+            .filter(|(a, b)| (*a - *b).abs() > 1e-4)
+            .count();
+        assert!(different < drawn(&depth) / 100, "{different} differ");
+    }
+
+    #[test]
+    fn test_lattice_is_shared_and_colored() {
+        let mut model = root_model();
+        let lattice = add_mesh(&mut model, |mesh| add_grid(mesh, 2, 1.0));
+        let model = build_model(model, &[lattice, lattice]);
+        let scene = Scene::from_model(&model).unwrap();
+        let [a, b] = &scene.lattices[..] else {
+            panic!("two lattices expected");
+        };
+        assert!(std::sync::Arc::ptr_eq(&a.surface, &b.surface));
+
+        // The default color of lattices is yellow
+        let (color, depth) = generator().render_buffers(&scene).unwrap();
+        for (color, depth) in color.raw().iter().zip(depth.raw()) {
+            if *depth < 1.0 {
+                assert_eq!((color.0[0], color.0[2]), (color.0[1], 0));
+            }
+        }
+    }
+
+    /// The camera fits the thickness of the beams, not only their ends.
+    #[test]
+    fn test_thick_beam_is_not_cropped() {
+        let model = single_mesh(|mesh| {
+            mesh.add_vertices(&[[0.0; 3], [1.0, 0.0, 0.0]])
+                .add_beam_lattice(|lattice| {
+                    lattice
+                        .radius(8.0)
+                        .cap(CapMode::Butt)
+                        .ballmode(BallMode::All)
+                        .ballradius(9.0)
+                        .add_beam(0, 1);
+                });
+        });
+        let scene = Scene::from_model(&model).unwrap();
+        let (_, depth) = generator().render_buffers(&scene).unwrap();
+        let depth = depth.raw();
+        for i in 0..256 {
+            for border in [i, 255 * 256 + i, 256 * i, 256 * i + 255] {
+                assert_eq!(depth[border], 1.0);
+            }
+        }
+        assert!(depth.iter().filter(|d| **d < 1.0).count() > 10_000);
+    }
+
+    #[test]
+    fn test_lattice_without_beams_draws_nothing() {
+        let model = single_mesh(|mesh| {
+            mesh.add_vertices(&[[0.0; 3], [1.0, 0.0, 0.0]])
+                .add_beam_lattice(|lattice| {
+                    lattice.radius(1.0).minlength(100.0).add_beam(0, 1);
+                });
+        });
+        let scene = Scene::from_model(&model).unwrap();
+        assert_eq!(drawn(&generator().render_buffers(&scene).unwrap().1), 0);
+    }
+
+    #[test]
+    fn test_invalid_vertices_are_errors() {
+        let lattice_model = single_mesh(|mesh| {
+            mesh.add_vertex(&[0.0; 3]).add_beam_lattice(|lattice| {
+                lattice.radius(1.0).add_beam(0, 1);
+            });
+        });
+        let result = generator().generate(&lattice_model);
+        assert!(matches!(result, Err(Error::ThumbnailError(_))));
+
+        let mesh_model =
+            single_mesh(|mesh| Polyhedron::new(&[[0.0; 3]], &[[0, 0, 1]]).add_to(mesh));
+        let result = generator().generate(&mesh_model);
         assert!(matches!(result, Err(Error::ThumbnailError(_))));
     }
 }
