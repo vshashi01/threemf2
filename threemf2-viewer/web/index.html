@@ -22,6 +22,8 @@
   <select id="mode" aria-label="What to show" disabled>
     <option value="build">Build: final result</option>
     <option value="objects">Objects: as stored</option>
+    <option value="slices">Slices</option>
+    <option value="toolpaths">Toolpaths</option>
   </select>
   <select id="object" aria-label="Object" hidden></select>
   <select id="view" aria-label="View">
@@ -35,21 +37,21 @@
     <option value="90,-90">Bottom</option>
   </select>
   <button id="fit">Fit</button>
-  <label>Click selects
+  <label class="scene-only">Click selects
     <select id="selection-mode">
       <option value="item">Item</option>
       <option value="object" selected>Object</option>
       <option value="part">Part</option>
     </select>
   </label>
-  <label><input id="only-selected" type="checkbox"> Only selection</label>
-  <label><input id="show-tree" type="checkbox" checked> Tree</label>
+  <label class="scene-only"><input id="only-selected" type="checkbox"> Only selection</label>
+  <label class="scene-only"><input id="show-tree" type="checkbox" checked> Tree</label>
   <label><input id="perspective" type="checkbox"> Perspective</label>
-  <label><input id="colors" type="checkbox" checked> Model colors</label>
-  <label><input id="surface" type="checkbox" checked> Surface</label>
-  <label><input id="wireframe" type="checkbox"> Wireframe</label>
-  <button id="see-through" title="For the selection, or everything if nothing is selected">See-through</button>
-  <label>Section
+  <label class="scene-only"><input id="colors" type="checkbox" checked> Model colors</label>
+  <label class="scene-only"><input id="surface" type="checkbox" checked> Surface</label>
+  <label class="scene-only"><input id="wireframe" type="checkbox"> Wireframe</label>
+  <button id="see-through" class="scene-only" title="For the selection, or everything if nothing is selected">See-through</button>
+  <label class="scene-only">Section
     <select id="section">
       <option value="" selected>Off</option>
       <option value="1,0,0">Across X</option>
@@ -58,7 +60,7 @@
       <option value="view">Across the view</option>
     </select>
   </label>
-  <span id="section-settings" hidden>
+  <span id="section-settings" class="scene-only" hidden>
     <input id="section-position" type="range" min="0" max="1" step="0.001" value="0.5" aria-label="Position of the section">
     <label><input id="section-flip" type="checkbox"> Other side</label>
   </span>
@@ -72,9 +74,31 @@
 </header>
 <main>
   <nav id="tree" aria-label="Objects"></nav>
+  <div id="content">
   <div id="view-area">
   <canvas id="canvas" tabindex="0" aria-label="3D view. Drag to turn, drag with the right button or Shift to move, scroll to zoom."></canvas>
   <p id="message" role="status">Open a 3MF file, or drop one here.</p>
+  </div>
+  <section id="layers" aria-label="Layers" hidden>
+    <div class="layer-row">
+      <button id="layer-down" aria-label="One layer down">−</button>
+      <input id="layer" type="range" min="0" step="1" aria-label="Highest layer">
+      <button id="layer-up" aria-label="One layer up">+</button>
+      <output id="layer-text"></output>
+    </div>
+    <div class="layer-row">
+      <label><input id="only-layer" type="checkbox"> Only this layer</label>
+      <label id="line-colors-label">Colors
+        <select id="line-colors">
+          <option value="profile" selected>Profile</option>
+          <option value="laser">Laser</option>
+          <option value="kind">Kind of line</option>
+        </select>
+      </label>
+      <ul id="legend"></ul>
+      <small id="layer-notes"></small>
+    </div>
+  </section>
   </div>
 </main>
 </body>

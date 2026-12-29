@@ -52,13 +52,19 @@ impl Camera {
     /// Creates a camera for a scene, with the view that thumbnails have by default. Call
     /// [`Self::fit`] to show all of the scene.
     pub fn new(scene: &SceneData) -> Self {
+        Self::around(scene.bounds())
+    }
+
+    /// Creates a camera like [`Self::new`] for something of the given size, such as
+    /// [`LayerData::bounds`](crate::LayerData::bounds).
+    pub fn around(bounds: &SceneBounds) -> Self {
         Self {
             target: Vec3::ZERO,
             yaw: Self::DEFAULT_YAW,
             pitch: Self::DEFAULT_PITCH,
             height: 1.0,
             perspective: false,
-            bounds: *scene.bounds(),
+            bounds: *bounds,
         }
     }
 

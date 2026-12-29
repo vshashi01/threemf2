@@ -3,9 +3,12 @@
 //! It draws the same [`Scene`](threemf2_thumbnail::Scene) as the thumbnails of `threemf2-thumbnail`, with
 //! the same colors and lighting. Meshes are drawn as triangles. Beam lattices, boolean shapes and implicit
 //! surfaces are found by a ray for every pixel, and are never turned into meshes.
+//!
+//! [`LayerData`] shows the slices or toolpaths of a file instead, layer by layer.
 
 mod camera;
 mod error;
+mod layers;
 mod objects;
 mod renderer;
 mod scene_data;
@@ -16,6 +19,9 @@ mod web;
 
 pub use camera::Camera;
 pub use error::Error;
+pub use layers::{
+    LayerData, LayerKind, LayerView, LegendEntry, LineColors, has_slices, has_toolpaths,
+};
 pub use objects::{ObjectInfo, ObjectKind, list_objects};
 pub use renderer::{Renderer, Section, Settings, request_device};
 pub use scene_data::{SceneBounds, SceneBox, SceneData};

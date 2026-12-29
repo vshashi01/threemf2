@@ -52,7 +52,23 @@ button:hover, .button:hover { background: var(--hover); }
 label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 #section-settings { display: inline-flex; align-items: center; gap: 8px; }
 main { display: flex; flex: 1; min-height: 0; }
-#view-area { position: relative; flex: 1; min-width: 0; min-height: 0; }
+#content { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+#view-area { position: relative; flex: 1; min-height: 0; }
+.shows-layers .scene-only { display: none; }
+#layers {
+  display: grid;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+}
+.layer-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+#layer { flex: 1; min-width: 120px; }
+#layer-text { min-width: 210px; font-variant-numeric: tabular-nums; }
+#legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 0; list-style: none; max-height: 80px; overflow: auto; }
+#legend li { display: inline-flex; align-items: center; gap: 5px; }
+#legend span { width: 12px; height: 12px; border-radius: 3px; }
+#layer-notes { color: var(--muted); }
 #tree {
   width: 280px;
   flex: none;

@@ -20,6 +20,9 @@ pub enum Error {
     /// Boolean shapes are nested in each other more deeply than the shader supports.
     #[error("boolean shapes are nested in more than {0} levels")]
     NestedTooDeeply(usize),
+    /// The slices or toolpaths refer to something that is missing, or make no sense.
+    #[error("the layers cannot be shown: {0}")]
+    InvalidLayers(String),
     /// The scene does not fit in a buffer of this GPU.
     #[error("the scene needs {needed} bytes, but this GPU only allows {available}")]
     TooLarge { needed: u64, available: u64 },

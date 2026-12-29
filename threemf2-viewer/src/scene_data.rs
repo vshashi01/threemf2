@@ -108,6 +108,15 @@ pub struct SceneBounds {
 }
 
 impl SceneBounds {
+    /// Returns the bounds of a box, given by half of its size.
+    pub(crate) fn around_box(half_size: Vec3) -> Self {
+        let views = EXACT_VIEWS.map(|[yaw, pitch]| {
+            let reach = Vec3::from_array(axes(yaw, pitch).map(|axis| axis.abs().dot(half_size)));
+            (-reach, reach)
+        });
+        Self { half_size, views }
+    }
+
     /// Returns half of the size of the scene along the axes.
     pub fn half_size(&self) -> Vec3 {
         self.half_size

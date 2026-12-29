@@ -94,6 +94,7 @@ async function show(name, load, isNew = true) {
     canvas.classList.add("outdated");
   }
   showTree();
+  showLayers();
   // The tree leaves less space than there was before
   resize(1);
   viewer.fit();
@@ -104,6 +105,62 @@ async function show(name, load, isNew = true) {
   busy = false;
   change(() => {});
 }
+
+// ---- Slices and toolpaths
+
+let layerHeights = [];
+
+/// Shows the controls for the layers, if there are any, or those for objects.
+function showLayers() {
+  layerHeights = viewer.layerHeights();
+  const hasLayers = layerHeights.length > 0;
+  document.body.classList.toggle("shows-layers", hasLayers);
+  element("layers").hidden = !hasLayers;
+  if (!hasLayers) return;
+  element("layer").max = layerHeights.length - 1;
+  element("layer").value = layerHeights.length - 1;
+  element("only-layer").checked = false;
+  element("layer-notes").textContent = viewer.layerNotes().join(". ");
+  showLegend(viewer);
+  updateLayers();
+}
+
+function updateLayers() {
+  const last = Number(element("layer").value);
+  const first = element("only-layer").checked ? last : 0;
+  const height = Number(layerHeights[last].toFixed(4));
+  element("layer-text").textContent = `Layer ${last + 1} of ${layerHeights.length}, top at ${height}`;
+  change((viewer) => viewer.setLayers(first, last));
+}
+
+function moveLayer(step) {
+  // The slider keeps it in its range
+  element("layer").value = Number(element("layer").value) + step;
+  updateLayers();
+}
+
+function showLegend(viewer) {
+  const entries = viewer.legend().map(({ name, color }) => {
+    const entry = document.createElement("li");
+    const sample = document.createElement("span");
+    sample.style.background = color;
+    entry.append(sample, name);
+    return entry;
+  });
+  element("legend").replaceChildren(...entries);
+  element("line-colors-label").hidden = entries.length === 0;
+}
+
+element("layer").addEventListener("input", updateLayers);
+element("only-layer").addEventListener("change", updateLayers);
+element("layer-down").addEventListener("click", () => moveLayer(-1));
+element("layer-up").addEventListener("click", () => moveLayer(1));
+element("line-colors").addEventListener("change", ({ target }) =>
+  change((viewer) => {
+    viewer.setLineColors(target.value);
+    showLegend(viewer);
+  }),
+);
 
 // ---- The tree of objects
 
@@ -284,23 +341,30 @@ async function selectAt(x, y, adds) {
   nodes[index].row.scrollIntoView({ block: "nearest" });
 }
 
-/// Starts in the build mode, and offers the objects of the file for the other one.
+/// Starts in the build mode, and offers the others that the file has something for.
 function listObjects() {
   const objects = viewer.objects();
   element("object").replaceChildren(...objects.map((name, index) => new Option(name, index)));
   element("object").hidden = true;
   element("mode").value = "build";
   element("mode").disabled = objects.length === 0;
+  const isMissing = { slices: !viewer.hasSlices(), toolpaths: !viewer.hasToolpaths() };
+  for (const option of element("mode").options) option.disabled = isMissing[option.value] ?? false;
 }
 
 /// Shows what is chosen in the bar.
 function showChoice() {
   const list = element("object");
-  const showsObject = element("mode").value === "objects";
-  list.hidden = !showsObject;
-  const name = showsObject ? list.selectedOptions[0].text : "Build";
+  const mode = element("mode").value;
+  list.hidden = mode !== "objects";
   const index = Number(list.value);
-  show(name, (viewer) => (showsObject ? viewer.showObject(index) : viewer.showBuild()), false);
+  const [name, load] = {
+    build: ["Build", (viewer) => viewer.showBuild()],
+    objects: [list.selectedOptions[0].text, (viewer) => viewer.showObject(index)],
+    slices: ["Slices", async (viewer) => viewer.showSlices()],
+    toolpaths: ["Toolpaths", async (viewer) => viewer.showToolpaths()],
+  }[mode];
+  show(name, load, false);
 }
 
 const openFile = (file) =>
@@ -519,6 +583,12 @@ canvas.addEventListener("keydown", (event) => {
     "-": (viewer) => viewer.zoom(0.8, 0, 0),
     f: (viewer) => viewer.fitSelection(),
   };
+  const layerStep = { PageUp: 1, PageDown: -1 }[event.key];
+  if (layerStep && layerHeights.length > 0) {
+    event.preventDefault();
+    moveLayer(layerStep);
+    return;
+  }
   if (event.key === "Escape") select(undefined, false);
   const action = event.ctrlKey || event.metaKey ? undefined : actions[event.key];
   if (action) {

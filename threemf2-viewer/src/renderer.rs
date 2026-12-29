@@ -9,6 +9,7 @@ use wgpu::util::DeviceExt;
 
 use crate::Error;
 use crate::camera::{Camera, CameraUniform};
+use crate::layers::{CopyRanges, LayerData, LayerKind, LayerView};
 use crate::scene_data::{Draw, SceneBounds, SceneData};
 use crate::surface::ShaderSurface;
 use crate::tree::{ObjectTree, Selection};
@@ -24,6 +25,7 @@ const SCENE: &[&str] = &[
     include_str!("shaders/boolean.wgsl"),
 ];
 const IMPLICIT: &str = include_str!("shaders/implicit.wgsl");
+const LAYERS: &str = include_str!("shaders/layers.wgsl");
 const SEE_THROUGH: &str = include_str!("shaders/see_through.wgsl");
 const RESOLVE: &str = include_str!("shaders/resolve.wgsl");
 
@@ -69,7 +71,9 @@ pub struct Settings {
     pub transparency: bool,
     /// How visible the objects in [`Selection::see_through`] are, from 0.05 to 0.95.
     pub opacity: f32,
-    /// Cuts the scene open.
+    /// Which layers of slices or toolpaths to draw.
+    pub layers: LayerView,
+    /// Cuts the scene open. Slices and toolpaths are not cut.
     pub section: Option<Section>,
     /// Smooths edges and thin parts by drawing the image this many times larger in both directions
     /// and shrinking it, from 1 to 4.
@@ -91,6 +95,7 @@ impl Default for Settings {
             surface: true,
             transparency: false,
             opacity: 0.3,
+            layers: LayerView::default(),
             section: None,
             smoothing: 1,
         }
@@ -171,6 +176,8 @@ struct Globals {
     layer: u32,
     opacity: f32,
     transparency: u32,
+    line_colors: u32,
+    padding: [u32; 3],
 }
 
 impl Globals {
@@ -191,6 +198,8 @@ impl Globals {
             layer: 0,
             opacity: settings.opacity.clamp(0.05, 0.95),
             transparency: 0,
+            line_colors: settings.layers.line_colors as u32,
+            padding: [0; 3],
         }
     }
 }
@@ -216,6 +225,10 @@ pub struct Renderer {
     see_through: wgpu::RenderPipeline,
     resolve: Resolve,
     scene: Option<GpuScene>,
+    /// Drawn instead of a scene.
+    layers: Option<GpuLayers>,
+    /// Only created for the first layers.
+    layer_pipelines: OnceCell<LayerPipelines>,
     target: Option<Target>,
 }
 
@@ -259,6 +272,21 @@ struct GpuScene {
     booleans: Vec<Draw>,
     /// With the pipelines for solid and see-through surfaces.
     surfaces: Vec<(Draw, [wgpu::RenderPipeline; 2])>,
+}
+
+/// Slices or toolpaths.
+struct GpuLayers {
+    bind_group: wgpu::BindGroup,
+    kind: LayerKind,
+    layer_count: usize,
+    copies: Vec<CopyRanges>,
+}
+
+struct LayerPipelines {
+    slice_sides: wgpu::RenderPipeline,
+    slice_fills: wgpu::RenderPipeline,
+    slice_outlines: wgpu::RenderPipeline,
+    toolpaths: wgpu::RenderPipeline,
 }
 
 /// The images that the scene is drawn into.
@@ -336,6 +364,8 @@ impl Renderer {
             see_through,
             resolve,
             scene: None,
+            layers: None,
+            layer_pipelines: OnceCell::new(),
             target: None,
         }
     }
@@ -348,19 +378,12 @@ impl Renderer {
         &self.queue
     }
 
-    /// Replaces the scene.
+    /// Replaces the scene, or the layers.
     ///
     /// Fails without changing it if the new one is too large for the GPU, or if the code of one of its
     /// surfaces does not compile.
     pub async fn set_scene(&mut self, data: &SceneData) -> Result<(), Error> {
-        let limits = self.device.limits();
-        let available = limits
-            .max_buffer_size
-            .min(limits.max_storage_buffer_binding_size);
-        let needed = data.size_in_bytes();
-        if needed > available {
-            return Err(Error::TooLarge { needed, available });
-        }
+        self.check_size(data.size_in_bytes())?;
 
         let mut surfaces = Vec::with_capacity(data.surfaces.len());
         for (draw, surface) in &data.surfaces {
@@ -372,42 +395,13 @@ impl Renderer {
             surfaces.push((*draw, pipelines));
         }
 
-        let words = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("scene"),
-                contents: bytemuck::cast_slice(&data.words),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-        let nodes = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("nodes"),
-                contents: bytemuck::cast_slice(&Selection::default().flags(data.tree())),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            });
-        let bind_group = |globals: &wgpu::Buffer| {
-            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("scene"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: globals.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: words.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: nodes.as_entire_binding(),
-                    },
-                ],
-            })
-        };
+        let words = self.words_buffer(&data.words);
+        let nodes = self.words_buffer(&Selection::default().flags(data.tree()));
+        let bind_group = |globals: &wgpu::Buffer| self.bind_group(globals, &words, &nodes);
+        let bind_groups = self.globals.each_ref().map(bind_group);
+        self.layers = None;
         self.scene = Some(GpuScene {
-            bind_groups: self.globals.each_ref().map(bind_group),
+            bind_groups,
             has_selection: false,
             has_see_through: false,
             has_transparency: data.has_transparency,
@@ -419,6 +413,61 @@ impl Renderer {
             surfaces,
         });
         Ok(())
+    }
+
+    /// Shows slices or toolpaths instead of a scene. [`Settings::layers`] has the layers to draw.
+    ///
+    /// Fails without changing anything if they are too large for the GPU.
+    pub fn set_layers(&mut self, data: &LayerData) -> Result<(), Error> {
+        self.check_size(data.size_in_bytes())?;
+        let words = self.words_buffer(&data.words);
+        let nodes = self.words_buffer(&[0]);
+        self.scene = None;
+        self.layers = Some(GpuLayers {
+            bind_group: self.bind_group(&self.globals[MAIN], &words, &nodes),
+            kind: data.kind(),
+            layer_count: data.heights().len(),
+            copies: data.ranges(),
+        });
+        Ok(())
+    }
+
+    fn check_size(&self, needed: u64) -> Result<(), Error> {
+        let limits = self.device.limits();
+        let available = limits
+            .max_buffer_size
+            .min(limits.max_storage_buffer_binding_size);
+        if needed > available {
+            return Err(Error::TooLarge { needed, available });
+        }
+        Ok(())
+    }
+
+    fn words_buffer(&self, words: &[u32]) -> wgpu::Buffer {
+        self.device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("scene"),
+                contents: bytemuck::cast_slice(words),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            })
+    }
+
+    fn bind_group(
+        &self,
+        globals: &wgpu::Buffer,
+        words: &wgpu::Buffer,
+        nodes: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene"),
+            layout: &self.layout,
+            entries: &[(0, globals), (1, words), (2, nodes)].map(|(binding, buffer)| {
+                wgpu::BindGroupEntry {
+                    binding,
+                    resource: buffer.as_entire_binding(),
+                }
+            }),
+        })
     }
 
     /// Shows a selection. The tree must be the one of the current scene.
@@ -616,6 +665,12 @@ impl Renderer {
         let mut pass = scene_pass(&mut encoder, &target.color, &target.depth, background);
         if let Some(scene) = &self.scene {
             scene.draw(&mut pass, MAIN, &self.pipelines, settings);
+        }
+        if let Some(layers) = &self.layers {
+            let pipelines = self
+                .layer_pipelines
+                .get_or_init(|| LayerPipelines::new(&self.device, &self.pipelines.layout));
+            layers.draw(&mut pass, pipelines, &settings.layers);
         }
         drop(pass);
 
@@ -891,6 +946,62 @@ impl GpuScene {
         // Last, so that every kind of surface can hide it
         if settings.wireframe && !is_second {
             draw_all(&pipelines.wireframe, &self.meshes, 18);
+        }
+    }
+}
+
+impl GpuLayers {
+    fn draw(&self, pass: &mut wgpu::RenderPass, pipelines: &LayerPipelines, view: &LayerView) {
+        let Some(highest) = self.layer_count.checked_sub(1) else {
+            return;
+        };
+        let highest = view.last.min(highest);
+        if view.first > highest {
+            return;
+        }
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        // `is_highest` is part of the instance, see `shaders/layers.wgsl`
+        let parts = [(view.first..highest, 0), (highest..highest + 1, 1)];
+        let mut draw = |pipeline, part: usize, buffer: usize, vertices: u32| {
+            pass.set_pipeline(pipeline);
+            let (layers, is_highest) = &parts[part];
+            for (copy, ranges) in self.copies.iter().enumerate() {
+                let range = ranges.of(layers.clone())[buffer].clone();
+                if !range.is_empty() {
+                    let instance = 2 * copy as u32 + is_highest;
+                    let vertices = range.start * vertices..range.end * vertices;
+                    pass.draw(vertices, instance..instance + 1);
+                }
+            }
+        };
+        const OUTLINES: usize = 0;
+        const FILLS: usize = 1;
+        // From the top, which hides most of what is below
+        for part in [1, 0] {
+            match self.kind {
+                LayerKind::Slices => {
+                    draw(&pipelines.slice_fills, part, FILLS, 3);
+                    draw(&pipelines.slice_sides, part, OUTLINES, 6);
+                }
+                LayerKind::Toolpaths => draw(&pipelines.toolpaths, part, OUTLINES, 6),
+            }
+        }
+        if self.kind == LayerKind::Slices {
+            draw(&pipelines.slice_outlines, 1, OUTLINES, 6);
+        }
+    }
+}
+
+impl LayerPipelines {
+    fn new(device: &wgpu::Device, layout: &wgpu::PipelineLayout) -> Self {
+        let module = shader(device, "layers", &[COMMON[0], LAYERS]);
+        let pipeline =
+            |vertex, fragment| scene_pipeline(device, layout, &module, [vertex, fragment], false);
+        Self {
+            slice_sides: pipeline("vertex_slice_side", "fragment_slice"),
+            slice_fills: pipeline("vertex_slice_fill", "fragment_slice"),
+            slice_outlines: pipeline("vertex_slice_outline", "fragment_line"),
+            toolpaths: pipeline("vertex_toolpath", "fragment_line"),
         }
     }
 }

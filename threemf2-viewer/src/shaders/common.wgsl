@@ -37,6 +37,8 @@ struct Settings {
     opacity: f32,
     // 1 if there are colors of the model to see through
     transparency: u32,
+    // What the colors of toolpaths stand for, see `layers.wgsl`
+    line_colors: u32,
 }
 
 struct Globals {

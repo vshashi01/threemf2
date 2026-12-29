@@ -41,12 +41,28 @@ The page is light or dark like the system, unless another theme is chosen in the
 
 - **Build** shows the final result: every item of the build at its place, with beam lattices clipped and boolean
   operations done.
+- **Slices** and **Toolpaths** show the layers of files that have them, see below.
 - **Objects** shows the data of one object as it is stored: in its own coordinates, with complete beam lattices,
   and boolean shapes as their uncut base and operands. The list has every object in the file, also those that are
   not in the build. Turn off the surface and turn on the wireframe to see parts inside of others.
 
 In JavaScript these are `showBuild()`, `objects()` and `showObject(index)`. In Rust, use `Scene::from_package`, or
 `list_objects` and `ObjectInfo::scene`.
+
+## Slices and toolpaths
+
+A slider goes through the layers, and `Page Up` and `Page Down` move it by one. All layers up to the chosen one are
+shown, which stands out from the others, or only that one.
+
+- **Slices** are drawn as solids with straight sides, at the place of their object in the build. They are filled
+  where contours go around, except for holes in the other direction. Contours that are not closed only get sides.
+  Objects without slices are left out, as are tilted ones, whose slices do not fit anymore.
+- **Toolpaths** are drawn as lines, as wide as the bead or laser spot of their profile, but at least one pixel.
+  Their colors stand for the profile, the laser or the kind of line. Jumps between lines are not shown.
+
+There is no selection, section or see-through in these modes. In JavaScript, use `hasSlices()`, `showSlices()`,
+`hasToolpaths()`, `showToolpaths()`, `layerHeights()`, `layerNotes()`, `setLayers(first, last)`,
+`setLineColors(colors)` and `legend()`. In Rust, use `LayerData`, `Renderer::set_layers` and `Settings::layers`.
 
 ## Tree and selection
 

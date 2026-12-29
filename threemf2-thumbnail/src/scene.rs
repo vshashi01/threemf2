@@ -792,7 +792,7 @@ impl<'a> Collector<'a> {
 }
 
 /// Returns true if the path is the one of the root model.
-fn is_root_part(package: &ThreemfPackage, path: &PathResource) -> bool {
+pub fn is_root_part(package: &ThreemfPackage, path: &PathResource) -> bool {
     package
         .relationships
         .iter()

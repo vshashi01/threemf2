@@ -22,7 +22,7 @@ pub mod parts {
         BooleanEntry, ImplicitEntry, Lattice, LatticeClip, MeshEntry, NodeRole, SceneMesh,
         SceneNode,
     };
-    pub use crate::scene::{to_mat4, vertex_position};
+    pub use crate::scene::{is_root_part, to_mat4, vertex_position};
     pub use crate::texture::Texture;
     pub use crate::triangles::TriangleTree;
 }

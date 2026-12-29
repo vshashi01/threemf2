@@ -9,8 +9,9 @@ use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
 use crate::{
-    Camera, Error, NodeRole, ObjectInfo, ObjectTree, Renderer, SceneBounds, SceneBox, SceneData,
-    Section, Selection, SelectionMode, Settings, ShaderSurface, list_objects, request_device,
+    Camera, Error, LayerData, LayerKind, LineColors, NodeRole, ObjectInfo, ObjectTree, Renderer,
+    SceneBounds, SceneBox, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface,
+    has_slices, has_toolpaths, list_objects, request_device,
 };
 
 /// Shows 3MF files in a canvas. Nothing is drawn until `render` is called.
@@ -29,10 +30,20 @@ pub struct Viewer {
     /// Boxes around the nodes of the tree, to look at them.
     boxes: Vec<SceneBox>,
     bounds: Option<SceneBounds>,
+    /// The slices or toolpaths, if they are shown.
+    layers: Option<Layers>,
     /// The normal and position of the section view.
     section: Option<([f32; 3], f32)>,
     perspective: bool,
     settings: Settings,
+}
+
+/// What the page needs to know about the layers.
+struct Layers {
+    kind: LayerKind,
+    heights: Vec<f64>,
+    notes: Vec<String>,
+    legends: [Vec<crate::LegendEntry>; 3],
 }
 
 impl From<Error> for JsValue {
@@ -86,6 +97,7 @@ impl Viewer {
             selection: Selection::default(),
             boxes: Vec::new(),
             bounds: None,
+            layers: None,
             section: None,
             perspective: false,
             settings: Settings {
@@ -136,6 +148,80 @@ impl Viewer {
         self.show(&data).await
     }
 
+    #[wasm_bindgen(js_name = hasSlices)]
+    pub fn has_slices(&self) -> bool {
+        self.package.as_ref().is_some_and(has_slices)
+    }
+
+    #[wasm_bindgen(js_name = hasToolpaths)]
+    pub fn has_toolpaths(&self) -> bool {
+        self.package.as_ref().is_some_and(has_toolpaths)
+    }
+
+    /// Shows the slices of everything in the build. There is no tree for them, and nothing to select.
+    #[wasm_bindgen(js_name = showSlices)]
+    pub fn show_slices(&mut self) -> Result<(), JsValue> {
+        let package = self.package.as_ref().ok_or(Error::Empty)?;
+        self.show_layers(&LayerData::from_slices(package)?)
+    }
+
+    /// Shows the toolpaths of the build. There is no tree for them, and nothing to select.
+    #[wasm_bindgen(js_name = showToolpaths)]
+    pub fn show_toolpaths(&mut self) -> Result<(), JsValue> {
+        let package = self.package.as_ref().ok_or(Error::Empty)?;
+        self.show_layers(&LayerData::from_toolpaths(package)?)
+    }
+
+    /// Returns the top of every layer that is shown, from the bottom up. It is empty for other modes.
+    #[wasm_bindgen(js_name = layerHeights)]
+    pub fn layer_heights(&self) -> Vec<f64> {
+        let layers = self.layers.as_ref();
+        layers.map_or(vec![], |layers| layers.heights.clone())
+    }
+
+    /// Returns what is missing from the layers, as texts for the user.
+    #[wasm_bindgen(js_name = layerNotes)]
+    pub fn layer_notes(&self) -> Vec<String> {
+        let layers = self.layers.as_ref();
+        layers.map_or(vec![], |layers| layers.notes.clone())
+    }
+
+    /// Draws the layers from `first` to `last`, which stands out from the others.
+    #[wasm_bindgen(js_name = setLayers)]
+    pub fn set_layers(&mut self, first: usize, last: usize) {
+        self.settings.layers.first = first;
+        self.settings.layers.last = last;
+    }
+
+    /// Sets what the colors of toolpaths stand for: `profile`, `laser` or `kind`.
+    #[wasm_bindgen(js_name = setLineColors)]
+    pub fn set_line_colors(&mut self, colors: &str) -> Result<(), JsValue> {
+        self.settings.layers.line_colors = match colors {
+            "profile" => LineColors::Profile,
+            "laser" => LineColors::Laser,
+            "kind" => LineColors::Kind,
+            _ => return Err(JsError::new("the colors are not profile, laser or kind").into()),
+        };
+        Ok(())
+    }
+
+    /// Returns what the colors of the toolpaths stand for, as an array of `{ name, color }` with colors
+    /// for CSS. It is empty if there are none.
+    pub fn legend(&self) -> js_sys::Array {
+        let layers = self.layers.as_ref();
+        let layers = layers.filter(|layers| layers.kind == LayerKind::Toolpaths);
+        let legend =
+            layers.map(|layers| &layers.legends[self.settings.layers.line_colors as usize]);
+        let entry = |entry: &crate::LegendEntry| {
+            let [r, g, b] = entry.color;
+            js_object([
+                ("name", entry.name.as_str().into()),
+                ("color", format!("rgb({r}, {g}, {b})").into()),
+            ])
+        };
+        legend.into_iter().flatten().map(entry).collect()
+    }
+
     /// Shows an implicit surface given by WGSL code with a function
     /// `surface_value(p: vec3f) -> f32`, which is negative inside the solid.
     ///
@@ -181,19 +267,13 @@ impl Viewer {
                 NodeRole::Base => "base",
                 NodeRole::Operand => "operand",
             };
-            let result = js_sys::Object::new();
-            let fields: [(&str, JsValue); 5] = [
+            js_object([
                 ("name", name.into()),
                 ("kind", object.kind.to_string().into()),
                 ("description", object.to_string().into()),
                 ("role", role.into()),
                 ("depth", (node.depth as u32).into()),
-            ];
-            for (key, value) in fields {
-                // This cannot fail for a new object
-                let _ = js_sys::Reflect::set(&result, &key.into(), &value);
-            }
-            result
+            ])
         };
         self.tree.nodes().iter().map(node).collect()
     }
@@ -421,11 +501,47 @@ impl Viewer {
     }
 }
 
+/// Creates a JavaScript object.
+fn js_object<const N: usize>(fields: [(&str, JsValue); N]) -> js_sys::Object {
+    let result = js_sys::Object::new();
+    for (key, value) in fields {
+        // This cannot fail for a new object
+        let _ = js_sys::Reflect::set(&result, &key.into(), &value);
+    }
+    result
+}
+
 impl Viewer {
     /// Shows a scene from the angles of the last one, if there is one.
     async fn show(&mut self, data: &SceneData) -> Result<(), JsValue> {
         self.renderer.set_scene(data).await?;
-        let mut camera = Camera::new(data);
+        self.tree = data.tree().clone();
+        self.boxes = data.boxes().to_vec();
+        self.layers = None;
+        self.look_at(data.bounds());
+        Ok(())
+    }
+
+    /// Shows slices or toolpaths, all of them at first.
+    fn show_layers(&mut self, data: &LayerData) -> Result<(), JsValue> {
+        self.renderer.set_layers(data)?;
+        self.tree = ObjectTree::default();
+        self.boxes.clear();
+        self.set_layers(0, usize::MAX);
+        let colors = [LineColors::Profile, LineColors::Laser, LineColors::Kind];
+        self.layers = Some(Layers {
+            kind: data.kind(),
+            heights: data.heights().to_vec(),
+            notes: data.notes().to_vec(),
+            legends: colors.map(|colors| data.legend(colors).to_vec()),
+        });
+        self.look_at(data.bounds());
+        Ok(())
+    }
+
+    /// Points the camera at something new, which has nothing selected yet.
+    fn look_at(&mut self, bounds: &SceneBounds) {
+        let mut camera = Camera::around(bounds);
         if let Some(last) = &self.camera {
             let [yaw, pitch] = last.angles();
             camera.set_angles(yaw, pitch);
@@ -433,15 +549,12 @@ impl Viewer {
         camera.set_perspective(self.perspective);
         camera.fit(self.aspect_ratio());
         self.camera = Some(camera);
-        self.tree = data.tree().clone();
-        self.boxes = data.boxes().to_vec();
-        self.bounds = Some(*data.bounds());
+        self.bounds = Some(*bounds);
         self.update_section();
         self.selection = Selection {
             only_selected: self.selection.only_selected,
             ..Default::default()
         };
-        Ok(())
     }
 
     fn update_section(&mut self) {

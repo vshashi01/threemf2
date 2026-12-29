@@ -21,6 +21,7 @@ threemf2 = { path = "../threemf2", default-features = false, features = ["packag
 threemf2-thumbnail = { path = "../threemf2-thumbnail", features = ["scene-parts"] }
 bytemuck = { version = "1.24.0", features = ["derive"] }
 glam = { version = "0.34.3", features = ["bytemuck"] }
+lyon_tessellation = { version = "1.0.20" }
 thiserror = { version = "2.0.21" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
