@@ -47,8 +47,9 @@ pub struct ThumbnailConfig {
     pub yaw_angle: f32,
     /// Camera patch angle in degrees (about the XY plane)
     pub pitch_angle: f32,
-    /// Aspect ratio of the camera
-    pub aspect_ratio: f32,
+    /// Aspect ratio of the camera, width by height. `None` uses the one of the image. Any other
+    /// ratio stretches the model
+    pub aspect_ratio: Option<f32>,
     /// Draws the wireframe of the mesh. Boolean shapes, beam lattices and
     /// implicit surfaces have none and ignore it
     pub enable_wireframe: bool,
@@ -73,7 +74,7 @@ impl Default for ThumbnailConfig {
             beam_lattice_color: Rgba([255, 255, 0, 255]), //yellow
             yaw_angle: 0.0,
             pitch_angle: 0.0,
-            aspect_ratio: 1.0,
+            aspect_ratio: None,
             enable_wireframe: false,
             enable_surface: true,
             implicit_steps: DEFAULT_IMPLICIT_STEPS,
@@ -136,10 +137,17 @@ impl ThumbnailConfig {
         self
     }
 
-    /// Sets the aspect ratio of the thumbnail
+    /// Sets the aspect ratio of the camera, for images whose pixels are not square. Without it, the
+    /// camera has the aspect ratio of the image
     pub fn with_aspect_ratio(mut self, ratio: f32) -> Self {
-        self.aspect_ratio = ratio;
+        self.aspect_ratio = Some(ratio);
         self
+    }
+
+    pub(crate) fn camera_aspect_ratio(&self) -> f32 {
+        self.aspect_ratio
+            .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+            .unwrap_or(self.width.max(1) as f32 / self.height.max(1) as f32)
     }
 
     /// Enable or disable the wireframe rendering for supported entities
@@ -241,7 +249,7 @@ impl ThumbnailGenerator {
         let mut camera = OrthographicCamera::looking_at(bounding_box.center())
             .with_angles(self.config.yaw_angle, self.config.pitch_angle)
             .with_zoom_factor(self.config.zoom_factor)
-            .with_aspect_ratio(self.config.aspect_ratio);
+            .with_aspect_ratio(self.config.camera_aspect_ratio());
         camera.fit_to_bounds(bounding_box.delta(), self.config.padding);
         let camera_matrix = camera.view_projection_matrix();
 
@@ -916,6 +924,38 @@ mod implicit_tests {
             },
             None,
         );
+    }
+
+    /// Spheres stay round and fully visible in images of any shape
+    #[test]
+    fn test_sphere_is_round_in_wide_and_tall_images() {
+        for (width, height) in [(200, 200), (400, 200), (200, 400), (600, 200)] {
+            let config = ThumbnailConfig::default().with_dimensions(width, height);
+            let sphere = Sphere {
+                radius: 3.0,
+                slope: Some(1.0),
+            };
+            let scene = Scene::new().with_implicit(sphere, None);
+            let (_, depth) = ThumbnailGenerator::new(config)
+                .render_buffers(&scene)
+                .unwrap();
+
+            let (mut columns, mut rows) = (Vec::new(), Vec::new());
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    if depth.read([x, y]) < 1.0 {
+                        columns.push(x);
+                        rows.push(y);
+                    }
+                }
+            }
+            let extent =
+                |values: &[usize]| values.iter().max().unwrap() - values.iter().min().unwrap() + 1;
+            // A sphere covers 1 / sqrt(3) of the diagonal of its box
+            for size in [extent(&columns), extent(&rows)] {
+                assert!((114..=117).contains(&size), "{width}x{height}: {size}");
+            }
+        }
     }
 
     #[test]

@@ -357,7 +357,7 @@ pub fn view(config: &ThumbnailConfig, scene: &Scene) -> View {
     let mut camera = OrthographicCamera::looking_at(bbox.center())
         .with_angles(config.yaw_angle, config.pitch_angle)
         .with_zoom_factor(config.zoom_factor)
-        .with_aspect_ratio(config.aspect_ratio);
+        .with_aspect_ratio(config.camera_aspect_ratio());
     camera.fit_to_bounds(bbox.delta(), config.padding);
     let lighting = Lighting {
         light_dir: glam::Vec3::X,

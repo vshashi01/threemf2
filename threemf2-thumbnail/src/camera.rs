@@ -56,8 +56,10 @@ impl OrthographicCamera {
         let diagonal = bounds_size.length() * (padding_factor / self.zoom_factor);
         let max_dimension = bounds_size.x.max(bounds_size.y).max(bounds_size.z) * padding_factor;
 
-        self.view_width = diagonal.max(max_dimension);
-        self.view_height = self.view_width / self.aspect_ratio;
+        // The bounds have to fit the shorter side of the image
+        let shorter_side = diagonal.max(max_dimension);
+        self.view_width = shorter_side * self.aspect_ratio.max(1.0);
+        self.view_height = shorter_side / self.aspect_ratio.min(1.0);
         let depth = bounds_size.length() * padding_factor + 1.0;
         // The planes are measured from the camera, the bounds from its target
         self.far = CAMERA_DISTANCE + depth;
