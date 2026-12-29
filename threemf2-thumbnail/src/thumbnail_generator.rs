@@ -23,7 +23,9 @@ use image::codecs::png::PngEncoder;
 
 const DEFAULT_WIDTH: u32 = 256;
 const DEFAULT_HEIGHT: u32 = 256;
-const DEFAULT_PADDING: f32 = 0.001; // 1% padding
+const DEFAULT_PADDING: f32 = 0.05;
+const DEFAULT_YAW: f32 = 120.0;
+const DEFAULT_PITCH: f32 = 30.0;
 const DEFAULT_IMPLICIT_STEPS: u32 = 256;
 const MAX_SMOOTHING: u32 = 4;
 
@@ -34,9 +36,10 @@ pub struct ThumbnailConfig {
     pub width: u32,
     /// Height of the thumbnail in pixels
     pub height: u32,
-    /// Padding around the model as a fraction of the model size (0.0 to 0.1)
+    /// Space on each side of the model as a fraction of its size in the image (0.0 to 0.5)
     pub padding: f32,
-    /// Zoom factor to modify the size of the model in the thumbnaul (0.1 to 2.0)
+    /// Zoom factor (0.1 to 2.0). At 1 the model fills the image up to the padding. More than that
+    /// can cut it off
     pub zoom_factor: f32,
     /// Background color as RGBA
     pub background_color: Rgba,
@@ -54,9 +57,11 @@ pub struct ThumbnailConfig {
     /// groups, textures and multi-properties. Textures need the whole package, see
     /// [`ThumbnailGenerator::generate_from_package`]
     pub enable_model_colors: bool,
-    /// Camera yaw angle in degrees (about the Z axis)
+    /// Direction in which the camera looks, in degrees around the Z axis: 0 looks along +X and 90
+    /// along +Y, which is the front view
     pub yaw_angle: f32,
-    /// Camera patch angle in degrees (about the XY plane)
+    /// Angle of the camera above the XY plane in degrees. It looks down on the model if positive, and
+    /// up from below if negative
     pub pitch_angle: f32,
     /// Aspect ratio of the camera, width by height. `None` uses the one of the image. Any other
     /// ratio stretches the model
@@ -83,14 +88,14 @@ impl Default for ThumbnailConfig {
             height: DEFAULT_HEIGHT,
             padding: DEFAULT_PADDING,
             zoom_factor: 1.0,
-            background_color: Rgba([255, 0, 0, 255]), // Red
-            mesh_color: Rgba([100, 149, 237, 255]),   // Cornflower blue
-            back_face_color: Rgba([128, 128, 128, 255]), // Gray
-            wireframe_color: Rgba([0, 0, 0, 255]),    //black
+            background_color: Rgba([245, 245, 245, 255]), // Light gray
+            mesh_color: Rgba([100, 149, 237, 255]),       // Cornflower blue
+            back_face_color: Rgba([128, 128, 128, 255]),  // Gray
+            wireframe_color: Rgba([0, 0, 0, 255]),        //black
             beam_lattice_color: Rgba([255, 255, 0, 255]), //yellow
             enable_model_colors: true,
-            yaw_angle: 0.0,
-            pitch_angle: 0.0,
+            yaw_angle: DEFAULT_YAW,
+            pitch_angle: DEFAULT_PITCH,
             aspect_ratio: None,
             enable_wireframe: false,
             enable_surface: true,
@@ -119,6 +124,7 @@ impl ThumbnailConfig {
         self
     }
 
+    /// Sets the zoom factor, see [`Self::zoom_factor`]
     pub fn with_zoom(mut self, zoom: f32) -> Self {
         self.zoom_factor = zoom.clamp(0.1, 2.0);
         self
@@ -162,7 +168,7 @@ impl ThumbnailConfig {
         self
     }
 
-    /// Sets the camera angles
+    /// Sets the camera angles, see [`Self::yaw_angle`] and [`Self::pitch_angle`]
     pub fn with_camera_angles(mut self, yaw_deg: f32, pitch_deg: f32) -> Self {
         self.yaw_angle = yaw_deg;
         self.pitch_angle = pitch_deg;
@@ -302,24 +308,16 @@ impl ThumbnailGenerator {
         let mut color_buffer = Buffer2d::fill([width, height], self.config.background_color);
         let mut depth_buffer = Buffer2d::fill([width, height], 1.0);
 
-        let bounding_box = self.calculate_bounding_box(scene)?;
-        if bounding_box.is_empty() {
+        let Some(camera) = self.camera(scene)? else {
             // Nothing is left to look at, for example only meshes without vertices
             return Ok((color_buffer, depth_buffer));
-        }
+        };
 
-        // Setup camera with auto-fit
-        let mut camera = OrthographicCamera::looking_at(bounding_box.center())
-            .with_angles(self.config.yaw_angle, self.config.pitch_angle)
-            .with_zoom_factor(self.config.zoom_factor)
-            .with_aspect_ratio(self.config.camera_aspect_ratio());
-        camera.fit_to_bounds(bounding_box.delta(), self.config.padding);
         let camera_matrix = camera.view_projection_matrix();
 
-        let light_data = camera.get_directional_light_data(&bounding_box, 10.0, 0.5);
         let lighting = Lighting {
-            light_dir: light_data.light_dir,
-            camera_pos: camera.position(),
+            light_dir: camera.light_direction(),
+            view_dir: camera.view_direction(),
         };
         let view = View::new(&camera_matrix, lighting, [width, height]);
         let model_colors = self.config.enable_model_colors;
@@ -342,7 +340,6 @@ impl ThumbnailGenerator {
                     ColoredMesh {
                         mesh_color: color.unwrap_or(self.config.mesh_color),
                         back_face_color: self.config.back_face_color,
-                        view_direction: camera_matrix.row(2).truncate(),
                         area,
                         paint: paint.filter(|paint| !paint.is_uniform()).map(|paint| {
                             TrianglePaint {
@@ -441,21 +438,41 @@ impl ThumbnailGenerator {
         Ok((color_buffer, depth_buffer))
     }
 
-    /// Calculates the bounding box of everything in the scene
-    pub(crate) fn calculate_bounding_box(&self, scene: &Scene) -> Result<BoundingBox, Error> {
+    /// Returns the camera that shows the whole scene, or `None` if there is nothing to see.
+    pub(crate) fn camera(&self, scene: &Scene) -> Result<Option<OrthographicCamera>, Error> {
+        let mut camera = OrthographicCamera::new()
+            .with_angles(self.config.yaw_angle, self.config.pitch_angle)
+            .with_zoom_factor(self.config.zoom_factor)
+            .with_aspect_ratio(self.config.camera_aspect_ratio());
+        // Along the axes of the camera, the box is as large as the scene in the image
+        let bounds = self.calculate_bounding_box(scene, &camera.rotation())?;
+        if bounds.is_empty() {
+            return Ok(None);
+        }
+        camera.fit(&bounds, self.config.padding);
+        Ok(Some(camera))
+    }
+
+    /// Calculates the bounding box of everything in the scene, after applying `transform`
+    pub(crate) fn calculate_bounding_box(
+        &self,
+        scene: &Scene,
+        transform: &glam::Mat4,
+    ) -> Result<BoundingBox, Error> {
         let mut total_bbox = BoundingBox::default();
 
         for (mesh, entries) in scene.mesh_copies() {
             let positions = used_positions(mesh)?;
             for entry in entries {
+                let transform = *transform * entry.transform;
                 for position in &positions {
-                    total_bbox.expand_to_include(&entry.transform.transform_point3(*position));
+                    total_bbox.expand_to_include(&transform.transform_point3(*position));
                 }
             }
         }
 
         for entry in &scene.booleans {
-            total_bbox.unite(&entry.solid.bounding_box(&entry.transform));
+            total_bbox.unite(&entry.solid.bounding_box(&(*transform * entry.transform)));
         }
 
         for entry in scene.lattices.iter().chain(&scene.implicits) {
@@ -468,7 +485,15 @@ impl ThumbnailGenerator {
                     "The bounds of an implicit surface are not finite: {bounds:?}"
                 )));
             }
-            total_bbox.expand_to_include_bounds(&bounds, &entry.transform);
+            let transform = *transform * entry.transform;
+            let mut bbox = BoundingBox::default();
+            bbox.expand_to_include_bounds(&bounds, &transform);
+            if let Some(beams) = &entry.beams {
+                bbox.intersect(&beams.bounding_box(&transform));
+            }
+            if !bbox.is_empty() {
+                total_bbox.unite(&bbox);
+            }
         }
 
         Ok(total_bbox)
@@ -619,7 +644,9 @@ mod tests {
         let package = ThreemfPackage::from_reader(reader, false).unwrap();
         let generator = ThumbnailGenerator::default();
         let scene = Scene::from_model(&package.root).unwrap();
-        let bbox = generator.calculate_bounding_box(&scene).unwrap();
+        let bbox = generator
+            .calculate_bounding_box(&scene, &glam::Mat4::IDENTITY)
+            .unwrap();
 
         let (center, size) = (bbox.center(), bbox.delta());
 
@@ -637,7 +664,7 @@ mod tests {
             .with_model_colors(false)
             .with_wireframe(false)
             .with_surface(true)
-            .with_camera_angles(-135.0, 30.0);
+            .with_camera_angles(45.0, 30.0);
         let generator = ThumbnailGenerator::new(config);
         let thumbnail = generator.generate(&package.root).unwrap();
 
@@ -681,7 +708,7 @@ mod tests {
             .with_zoom(2.0)
             .with_wireframe(false)
             .with_surface(true)
-            .with_camera_angles(-135.0, 30.0);
+            .with_camera_angles(45.0, 30.0);
         let generator = ThumbnailGenerator::new(config);
         let thumbnail = generator.generate(&package.root).unwrap();
 
@@ -767,7 +794,7 @@ mod tests {
         let config = ThumbnailConfig::default()
             .with_wireframe(true)
             .with_surface(false)
-            .with_camera_angles(-135.0, 30.0);
+            .with_camera_angles(45.0, 30.0);
         let generator = ThumbnailGenerator::new(config);
         let thumbnail = generator.generate(&package.root).unwrap();
 
@@ -811,7 +838,7 @@ mod tests {
             .with_model_colors(false)
             .with_wireframe(false)
             .with_surface(true)
-            .with_camera_angles(-135.0, 30.0);
+            .with_camera_angles(45.0, 30.0);
         let generator = ThumbnailGenerator::new(config);
         let thumbnail = generator.generate(&package.root).unwrap();
 
@@ -958,8 +985,8 @@ mod implicit_tests {
     use crate::test_util::{
         Polyhedron, cuboid, distortion, inverted, joined, sphere, translation, view,
     };
+    use crate::test_util::{add_grid, add_mesh, build_model, root_model};
 
-    const BACKGROUND: Rgba = Rgba([255, 0, 0, 255]);
     const BLUE: Rgba = Rgba([0, 0, 255, 255]);
     const GREEN: Rgba = Rgba([0, 255, 0, 255]);
 
@@ -1064,7 +1091,9 @@ mod implicit_tests {
     #[test]
     fn test_sphere_is_round_in_wide_and_tall_images() {
         for (width, height) in [(200, 200), (400, 200), (200, 400), (600, 200)] {
-            let config = ThumbnailConfig::default().with_dimensions(width, height);
+            let config = ThumbnailConfig::default()
+                .with_dimensions(width, height)
+                .with_camera_angles(0.0, 0.0);
             let sphere = Sphere {
                 radius: 3.0,
                 slope: Some(1.0),
@@ -1085,9 +1114,9 @@ mod implicit_tests {
             }
             let extent =
                 |values: &[usize]| values.iter().max().unwrap() - values.iter().min().unwrap() + 1;
-            // A sphere covers 1 / sqrt(3) of the diagonal of its box
+            // The box is seen from the front, where the sphere is as large. The padding takes the rest
             for size in [extent(&columns), extent(&rows)] {
-                assert!((114..=117).contains(&size), "{width}x{height}: {size}");
+                assert!((181..=184).contains(&size), "{width}x{height}: {size}");
             }
         }
     }
@@ -1131,7 +1160,7 @@ mod implicit_tests {
             .map(|scene| {
                 let config = ThumbnailConfig::default()
                     .with_dimensions(203, 151)
-                    .with_zoom(2.0)
+                    .with_zoom(1.3)
                     .with_camera_angles(20.0, -60.0);
                 let (color, depth) = ThumbnailGenerator::new(config)
                     .render_buffers(&scene)
@@ -1223,6 +1252,149 @@ mod implicit_tests {
         assert!(found.is_empty(), "{} views: {found:?}", found.len());
     }
 
+    /// Seen from the front, the right side of a mesh is on the right and its top is at the top.
+    #[test]
+    fn test_images_are_not_mirrored() {
+        let plate = cuboid([0.0, 0.0, 0.0], [10.0, 1.0, 10.0]).mesh();
+        let bump = cuboid([7.0, -1.0, 8.0], [9.0, 0.0, 9.0]).mesh();
+        let config = ThumbnailConfig::default()
+            .with_camera_angles(90.0, 0.0)
+            .with_background_color(0, 0, 255, 255);
+        let scene = Scene::new()
+            .with_colored_mesh(&plate, None, Rgba([255, 0, 0, 255]))
+            .with_colored_mesh(&bump, None, Rgba([0, 255, 0, 255]));
+        let (color, _) = ThumbnailGenerator::new(config)
+            .render_buffers(&scene)
+            .unwrap();
+
+        let width = config.width as usize;
+        let center = |channel: usize| {
+            let pixels = color.raw().iter().enumerate();
+            let (count, x, y) = pixels
+                .filter(|(_, pixel)| pixel.0[channel] > 100 && pixel.0[2] < 100)
+                .fold((0, 0, 0), |(count, x, y), (i, _)| {
+                    (count + 1, x + i % width, y + i / width)
+                });
+            assert!(count > 0, "channel {channel} is not visible");
+            (x / count, y / count)
+        };
+        let (plate, bump) = (center(0), center(1));
+        assert!(bump.0 > plate.0 + 20, "{bump:?} is not right of {plate:?}");
+        assert!(bump.1 + 20 < plate.1, "{bump:?} is not above {plate:?}");
+    }
+
+    /// The model fills the image up to the padding, in the middle and without being cut off.
+    #[test]
+    fn test_model_fills_the_image() {
+        let ball = sphere([40.0, -20.0, 5.0], 10.0, 32).mesh();
+        let cube = cuboid([0.0; 3], [10.0; 3]).mesh();
+        let plate = cuboid([0.0; 3], [50.0, 50.0, 1.0]).mesh();
+        let rod = cuboid([-30.0, 0.0, 0.0], [30.0, 1.0, 1.0]).mesh();
+        let mut model = root_model();
+        let lattice = add_mesh(&mut model, |mesh| add_grid(mesh, 3, 1.5));
+        let lattice = build_model(model, &[lattice]);
+
+        let mesh = |mesh| Scene::new().with_mesh(mesh, None);
+        let scenes = [
+            ("ball", mesh(&ball)),
+            ("cube", mesh(&cube)),
+            ("plate", mesh(&plate)),
+            ("rod", mesh(&rod)),
+            ("lattice", Scene::from_model(&lattice).unwrap()),
+        ];
+        for (name, scene) in &scenes {
+            for (width, height) in [(200, 200), (300, 100), (100, 300)] {
+                for (yaw, pitch) in [(120.0, 30.0), (90.0, 0.0), (45.0, -60.0), (10.0, 90.0)] {
+                    let config = ThumbnailConfig::default()
+                        .with_dimensions(width, height)
+                        .with_camera_angles(yaw, pitch)
+                        .with_padding(0.1);
+                    let (_, depth) = ThumbnailGenerator::new(config)
+                        .render_buffers(scene)
+                        .unwrap();
+                    let covered = |x: u32, y: u32| depth.raw()[(y * width + x) as usize] < 1.0;
+                    let ends = |length: u32, covered: &dyn Fn(u32) -> bool| {
+                        let first = (0..length).find(|i| covered(*i)).unwrap();
+                        let last = (0..length).rfind(|i| covered(*i)).unwrap();
+                        (first as f32, (length - 1 - last) as f32, length as f32)
+                    };
+                    let sides = [
+                        ends(width, &|x| (0..height).any(|y| covered(x, y))),
+                        ends(height, &|y| (0..width).any(|x| covered(x, y))),
+                    ];
+
+                    let view = format!("{name}, {width}x{height}, {yaw}, {pitch}: {sides:?}");
+                    for (before, after, _) in sides {
+                        assert!((before - after).abs() <= 3.0, "not centered: {view}");
+                    }
+                    // The space on each side, of the direction that is filled more
+                    let space = sides
+                        .map(|(before, after, length)| (before + after) / 2.0 / length)
+                        .into_iter()
+                        .fold(1.0, f32::min);
+                    let expected = 0.1 / 1.2;
+                    assert!((space - expected).abs() < 0.016, "{space} space: {view}");
+                }
+            }
+        }
+    }
+
+    /// The highlights do not depend on the size of the model.
+    #[test]
+    fn test_light_is_the_same_for_every_size() {
+        let render = |radius: f64| {
+            let mesh = sphere([0.0; 3], radius, 24).mesh();
+            let config = ThumbnailConfig::default().with_camera_angles(35.0, -30.0);
+            let scene = Scene::new().with_mesh(&mesh, None);
+            let (color, _) = ThumbnailGenerator::new(config)
+                .render_buffers(&scene)
+                .unwrap();
+            color.raw().to_vec()
+        };
+        let expected = render(1.0);
+        for radius in [0.125, 128.0, 1024.0] {
+            let image = render(radius);
+            let different = image
+                .iter()
+                .zip(&expected)
+                .filter(|(a, b)| (0..3).any(|i| a.0[i].abs_diff(b.0[i]) > 2))
+                .count();
+            // The outline may round to another pixel
+            assert!(different < 10, "radius {radius}: {different} pixels");
+        }
+    }
+
+    /// Triangles without an area draw nothing, whatever corners they have in common.
+    #[test]
+    fn test_triangles_without_an_area_are_not_drawn() {
+        let mut surface = cuboid([0.0; 3], [10.0; 3]);
+        let render = |surface: &Polyhedron| {
+            let mesh = surface.mesh();
+            let config = ThumbnailConfig::default().with_camera_angles(35.0, -30.0);
+            let scene = Scene::new().with_mesh(&mesh, None);
+            let (color, _) = ThumbnailGenerator::new(config)
+                .render_buffers(&scene)
+                .unwrap();
+            color.raw().to_vec()
+        };
+        let expected = render(&surface);
+
+        // The middle of the box's diagonal and of a diagonal of its top, between their ends
+        let first = surface.vertices.len();
+        surface.vertices.extend([[5.0; 3], [5.0, 5.0, 10.0]]);
+        let corner = |p: [f64; 3]| surface.vertices.iter().position(|v| *v == p).unwrap();
+        let [low, high] = [corner([0.0, 0.0, 10.0]), corner([10.0; 3])];
+        let bottom = corner([0.0; 3]);
+        surface.triangles.extend([
+            [low, first + 1, high],
+            [high, first + 1, low],
+            [low, high, high],
+            [bottom, first, high],
+            [low, low, low],
+        ]);
+        assert!(render(&surface) == expected);
+    }
+
     /// An open box shows its inside in the color of back faces, lit like its outside.
     #[test]
     fn test_back_face_color() {
@@ -1233,7 +1405,7 @@ mod implicit_tests {
         let colors = |surface: &Polyhedron, transform: Option<&Transform>| {
             let mesh = surface.mesh();
             let config = ThumbnailConfig::default()
-                .with_camera_angles(35.0, -90.0)
+                .with_camera_angles(35.0, 90.0)
                 .with_background_color(0, 0, 255, 255)
                 .with_back_face_color(0, 255, 0, 255);
             let scene = Scene::new().with_colored_mesh(&mesh, transform, Rgba([255, 0, 0, 255]));
@@ -1408,7 +1580,8 @@ mod implicit_tests {
                 .render_buffers(&Scene::new().with_implicit(&surface, None))
                 .unwrap();
             assert_eq!(drawn(&depth), 0);
-            assert!(color.raw().iter().all(|c| *c == BACKGROUND));
+            let background = ThumbnailConfig::default().background_color;
+            assert!(color.raw().iter().all(|c| *c == background));
         }
 
         // A box without any points leaves nothing to look at
@@ -1531,7 +1704,9 @@ mod lattice_tests {
             }
         }
         let slow = Slow(BeamLatticeSurface::new(&grid_mesh(3, 1.5)).unwrap());
-        let slow_scene = Scene::new().with_implicit(&slow, Some(&distortion()));
+        let mut slow_scene = Scene::new().with_implicit(&slow, Some(&distortion()));
+        // For the same camera
+        slow_scene.implicits[0].beams = scene.lattices[0].beams.clone();
         let (_, slow_depth) = generator().render_buffers(&slow_scene).unwrap();
         let different = depth
             .raw()

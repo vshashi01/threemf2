@@ -2,11 +2,12 @@
 
 use std::collections::HashMap;
 
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use threemf2::model::domain::beamlattice::{BallMode, BeamLattice, CapMode};
 use threemf2::model::domain::mesh::Mesh;
 use threemf2::package::Error;
 
+use crate::bbox::BoundingBox;
 use crate::bvh::{Aabb, Bvh};
 use crate::implicit::{Bounds, ImplicitSurface};
 use crate::materials::{LatticePaint, LatticePalette};
@@ -71,6 +72,35 @@ impl From<&CapMode> for Cap {
 }
 
 impl BeamLatticeSurface {
+    /// Returns a box around the lattice, placed with `transform`. It is tighter than the box around
+    /// the transformed [`bounds`](ImplicitSurface::bounds).
+    pub(crate) fn bounding_box(&self, transform: &Mat4) -> BoundingBox {
+        // How far a ball with a radius of 1 reaches along each axis
+        let reach = Vec3::from_array([0, 1, 2].map(|i| transform.row(i).truncate().length()));
+        let mut bounds = BoundingBox::default();
+        let mut add = |center: Vec3, radius: f32| {
+            let center = transform.transform_point3(center);
+            bounds.expand_to_include(&(center - reach * radius));
+            bounds.expand_to_include(&(center + reach * radius));
+        };
+        for shape in &self.shapes {
+            match shape {
+                Shape::Ball { center, radius } => add(*center, *radius),
+                Shape::Capsule {
+                    start,
+                    axis,
+                    length,
+                    radius,
+                } => {
+                    add(*start, *radius);
+                    add(*start + *axis * *length, *radius);
+                }
+                Shape::Beam(beam) => (0..2).for_each(|i| add(beam.end(i), beam.radii[i])),
+            }
+        }
+        bounds
+    }
+
     /// Creates the surface for the beam lattice of a mesh.
     ///
     /// Fails if the mesh has no beam lattice, or if the lattice refers to missing vertices or has

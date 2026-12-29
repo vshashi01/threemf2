@@ -269,7 +269,11 @@ fn triangle_vertices(mesh: &Mesh, range: Range<usize>) -> Result<Vec<VertexIn>, 
         let p2 = vertex_position(mesh, triangle.v3)?;
 
         //all threemf Mesh is expected to have CCW winding order (Right hand rule)
-        let normal = (p1 - p0).cross(p2 - p0).normalize();
+        let [a, b, c] = [p0, p1, p2].map(|p| p.as_dvec3());
+        let normal = (b - a)
+            .cross(c - a)
+            .try_normalize()
+            .map_or(glam::Vec3::ZERO, |normal| normal.as_vec3());
 
         vertices.extend([(p0, 0), (p1, 1), (p2, 2)].map(|(pos, corner)| VertexIn {
             pos,

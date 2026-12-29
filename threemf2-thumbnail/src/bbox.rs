@@ -44,6 +44,12 @@ impl BoundingBox {
         self.max = self.max.max(other.max);
     }
 
+    /// Leaves what is in both boxes.
+    pub fn intersect(&mut self, other: &BoundingBox) {
+        self.min = self.min.max(other.min);
+        self.max = self.max.min(other.max);
+    }
+
     pub fn expand_to_include(&mut self, point: &Vec3) {
         self.min = self.min.min(*point);
         self.max = self.max.max(*point);

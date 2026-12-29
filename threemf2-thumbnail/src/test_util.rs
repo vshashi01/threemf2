@@ -288,17 +288,14 @@ pub fn winds_around(surface: &Polyhedron, p: DVec3) -> bool {
 
 /// The camera that the generator uses for the scene.
 pub fn view(config: &ThumbnailConfig, scene: &Scene) -> View {
-    let bbox = ThumbnailGenerator::new(*config)
-        .calculate_bounding_box(scene)
-        .unwrap();
-    let mut camera = OrthographicCamera::looking_at(bbox.center())
-        .with_angles(config.yaw_angle, config.pitch_angle)
-        .with_zoom_factor(config.zoom_factor)
-        .with_aspect_ratio(config.camera_aspect_ratio());
-    camera.fit_to_bounds(bbox.delta(), config.padding);
+    let camera = ThumbnailGenerator::new(*config)
+        .camera(scene)
+        .unwrap()
+        // Without anything to see, any camera will do
+        .unwrap_or_else(OrthographicCamera::new);
     let lighting = Lighting {
         light_dir: glam::Vec3::X,
-        camera_pos: glam::Vec3::ZERO,
+        view_dir: glam::Vec3::X,
     };
     let size = [config.width as usize, config.height as usize];
     View::new(&camera.view_projection_matrix(), lighting, size)
