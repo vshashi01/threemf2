@@ -4,9 +4,11 @@ use threemf2::package::Error;
 use threemf2::package::domain::thumbnail_handle::{ImageFormat, ThumbnailHandle};
 
 use crate::bbox::BoundingBox;
+use crate::boolean::BooleanTracer;
 use crate::camera::OrthographicCamera;
 use crate::euc::buffer::Buffer2d;
 use crate::euc::pipeline::Pipeline;
+use crate::implicit::Bounds;
 use crate::lighting::Lighting;
 use crate::march::{MAX_STEPS, Marcher};
 use crate::mesh_pipeline::{ColoredMesh, VertexIn, WireframeMesh};
@@ -47,9 +49,11 @@ pub struct ThumbnailConfig {
     pub pitch_angle: f32,
     /// Aspect ratio of the camera
     pub aspect_ratio: f32,
-    /// Draws the wireframe of the mesh. Implicit surfaces have none and ignore it.
+    /// Draws the wireframe of the mesh. Boolean shapes, beam lattices and
+    /// implicit surfaces have none and ignore it
     pub enable_wireframe: bool,
-    /// Draws the surface of meshes and implicit surfaces
+    /// Draws the surface of meshes, boolean shapes and implicit surfaces. Beam lattices are always
+    /// drawn
     pub enable_surface: bool,
     /// Steps across the longest side of an implicit surface. More steps find thinner details but
     /// take longer. Surfaces that know how fast their value changes do not use it.
@@ -245,6 +249,24 @@ impl ThumbnailGenerator {
             .render(&triangle_vertices, &mut color_buffer, &mut depth_buffer);
         }
 
+        for entry in scene.booleans.iter().filter(|_| self.config.enable_surface) {
+            let bounds = entry.solid.bounding_box(&entry.transform);
+            let bounds = Bounds::new(bounds.min.to_array(), bounds.max.to_array());
+            let tracer = BooleanTracer::new(
+                &entry.solid,
+                &entry.transform,
+                &view,
+                self.config.implicit_steps,
+            );
+            view.draw(
+                view.screen_rect(&glam::Mat4::IDENTITY, &bounds),
+                self.config.mesh_color,
+                &mut color_buffer,
+                &mut depth_buffer,
+                |x, y, end| tracer.first_hit(&view, x, y, end),
+            );
+        }
+
         // The slowest kinds come last, as they can skip what is already hidden
         let mut draw_implicit = |entry: &ImplicitEntry, default_color: Rgba| {
             let Some(marcher) = Marcher::new(&entry.surface, self.config.implicit_steps) else {
@@ -305,6 +327,10 @@ impl ThumbnailGenerator {
                     total_bbox.expand_to_include(&entry.transform.transform_point3(pos));
                 }
             }
+        }
+
+        for entry in &scene.booleans {
+            total_bbox.unite(&entry.solid.bounding_box(&entry.transform));
         }
 
         for entry in scene.lattices.iter().chain(&scene.implicits) {
@@ -387,6 +413,11 @@ mod tests {
     use threemf2::model::domain::resources::Resources;
     use threemf2::model::domain::types::UuidResource;
     use threemf2::package::ThreemfPackage;
+
+    use crate::implicit::from_fn;
+    use crate::test_util::{boolean_shape, box_mesh, grid, model, object, sphere_mesh};
+    use threemf2::model::domain::boolean::BooleanOperation;
+    use threemf2::model::domain::object::ObjectKind;
 
     use std::cmp::Ordering;
     use std::fs::File;
@@ -652,6 +683,72 @@ mod tests {
             println!("Mean error {}", pool.mean());
             panic!("Something is wrong with Surface only thumbnail")
         }
+    }
+
+    /// Compares an image with a reference image.
+    fn assert_matches(scene: &Scene, config: ThumbnailConfig, reference: &str) {
+        let thumbnail = ThumbnailGenerator::new(config).render(scene).unwrap();
+        let image =
+            image::load_from_memory_with_format(&thumbnail.data, image::ImageFormat::Png).unwrap();
+        let path = PathBuf::from("tests/data/golden_files").join(reference);
+
+        // image.save(&path).unwrap();
+        let [image, reference] = [image, image::open(path).unwrap()].map(|image| {
+            nv_flip::FlipImageRgb8::with_data(config.width, config.height, &image.to_rgb8())
+        });
+        let flip_result = nv_flip::flip(reference, image, 0.01);
+        let mean = nv_flip::FlipPool::from_image(&flip_result).mean();
+        assert!(mean <= 0.01, "Mean error {mean}");
+    }
+
+    /// A cube and a sphere intersected, with a cylinder cut out three times
+    #[test]
+    fn test_generate_thumbnail_with_boolean_shape() {
+        let path = PathBuf::from("../threemf2/tests/data/mesh-booleans-operations-material.3mf");
+        let package = ThreemfPackage::from_reader(File::open(path).unwrap(), false).unwrap();
+        let scene = Scene::from_model(&package.root).unwrap();
+        assert_eq!(scene.booleans.len(), 1);
+
+        let config = ThumbnailConfig::default().with_camera_angles(-135.0, 30.0);
+        assert_matches(&scene, config, "boolean-shape.png");
+    }
+
+    /// A mesh, a beam lattice, a boolean shape and a gyroid that pass through each other
+    #[test]
+    fn test_generate_thumbnail_with_every_kind_of_object() {
+        let plate = box_mesh([-12.0, -12.0, 8.0], [32.0, 32.0, 10.0]);
+        let shape = boolean_shape(1, BooleanOperation::Difference, &[(2, None)]);
+        let objects = vec![
+            object(
+                1,
+                ObjectKind::Mesh(box_mesh([-8.0, 2.0, 0.0], [12.0, 28.0, 20.0])),
+            ),
+            object(
+                2,
+                ObjectKind::Mesh(sphere_mesh([-8.0, 2.0, 20.0], 13.0, 24)),
+            ),
+            object(3, ObjectKind::BooleanShape(shape)),
+            object(4, ObjectKind::Mesh(grid(3, 1.5))),
+            object(5, ObjectKind::Mesh(plate)),
+        ];
+        let model = model(objects, &[3, 4, 5]);
+
+        let scale = std::f32::consts::TAU / 12.0;
+        let bounds = Bounds::new([5.0, -10.0, -2.0], [30.0, 12.0, 24.0]);
+        let gyroid = from_fn(bounds, move |p| {
+            let [x, y, z] = p.map(|e| e * scale);
+            (x.sin() * y.cos() + y.sin() * z.cos() + z.sin() * x.cos()).abs() - 0.4
+        });
+        let scene = Scene::from_model(&model).unwrap().with_colored_implicit(
+            gyroid,
+            None,
+            Rgba([60, 200, 90, 255]),
+        );
+
+        let config = ThumbnailConfig::default()
+            .with_camera_angles(35.0, 30.0)
+            .with_background_color(240, 240, 240, 255);
+        assert_matches(&scene, config, "every-kind-of-object.png");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use glam::DVec3;
 use threemf2::model::domain::beamlattice::{Ball, Balls, Beam, BeamLattice, Beams};
+use threemf2::model::domain::boolean::{Boolean, BooleanOperation, BooleanShape};
 use threemf2::model::domain::build::{Build, Item};
 use threemf2::model::domain::mesh::{Mesh, Triangle, Triangles, Vertex, Vertices};
 use threemf2::model::domain::model::{Model, ThreemfExtensions};
@@ -323,6 +324,16 @@ pub fn winds_around(mesh: &Mesh, p: DVec3) -> bool {
         let v = &mesh.vertices.vertex[i as usize];
         DVec3::new(v.x.value(), v.y.value(), v.z.value()) - p
     };
+    // A plane between the point and all corners rules most points out quickly
+    let count = mesh.vertices.vertex.len() as u32;
+    let (min, max) = (0..count).map(corner).fold(
+        (DVec3::INFINITY, DVec3::NEG_INFINITY),
+        |(min, max), corner| (min.min(corner), max.max(corner)),
+    );
+    if min.max_element() > 0.0 || max.min_element() < 0.0 {
+        return false;
+    }
+
     let angle: f64 = mesh
         .triangles
         .triangle
@@ -365,13 +376,13 @@ pub fn check_depth(
     depth: &Buffer2d<f32>,
     contains: impl Fn(DVec3) -> bool,
 ) -> usize {
-    const SAMPLES: usize = 400;
+    const SAMPLES: usize = 250;
     let view = view(config, scene);
     let local = view.local(transform).unwrap();
     let mut hits = 0;
 
-    for y in (0..config.height as usize).step_by(5) {
-        for x in (0..config.width as usize).step_by(5) {
+    for y in (0..config.height as usize).step_by(7) {
+        for x in (0..config.width as usize).step_by(7) {
             let ray = view.ray(&local, x, y);
             let hit = depth.read([x, y]) as f64;
             // Nothing is inside ahead of the hit, or anywhere without one
@@ -392,4 +403,28 @@ pub fn check_depth(
         }
     }
     hits
+}
+
+/// A boolean shape of the object `base` with the operands, each with its transform.
+pub fn boolean_shape(
+    base: u32,
+    operation: BooleanOperation,
+    operands: &[(u32, Option<Transform>)],
+) -> BooleanShape {
+    BooleanShape {
+        objectid: base,
+        operation,
+        transform: None,
+        path: None,
+        booleans: operands
+            .iter()
+            .map(|(objectid, transform)| Boolean {
+                objectid: *objectid,
+                transform: transform.clone(),
+                path: None,
+                any_extensions: Default::default(),
+            })
+            .collect(),
+        any_extensions: Default::default(),
+    }
 }

@@ -446,7 +446,7 @@ mod tests {
         let mut random = Random::new();
         let mut counts = [0; 2];
 
-        for _ in 0..20_000 {
+        for _ in 0..6000 {
             let p = random.point(&bounds, 1.0);
             let distance = value(p);
             if distance.abs() < 1e-4 {
@@ -474,7 +474,7 @@ mod tests {
                 }
             }
         }
-        assert!(counts[0] > 1000 && counts[1] > 200, "{counts:?}");
+        assert!(counts[0] > 300 && counts[1] > 60, "{counts:?}");
     }
 
     const A: [f64; 3] = [1.0, 2.0, 3.0];

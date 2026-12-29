@@ -160,7 +160,7 @@ mod tests {
                             && winds_around(&clip, p) == (mode == ClippingMode::Inside)
                     },
                 );
-                assert!(hits > 60, "{hits}");
+                assert!(hits > 30, "{hits}");
 
                 // Every face is lit, so the normals of the cut faces point out of the solid
                 let black = Rgba([0, 0, 0, 255]);

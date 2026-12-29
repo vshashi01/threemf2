@@ -10,6 +10,7 @@ pub use triangles::MeshDistance;
 
 mod bbox;
 mod beam_lattice;
+mod boolean;
 mod bvh;
 mod camera;
 mod clipped;

@@ -93,6 +93,39 @@ impl<'s> Marcher<'s> {
         })
     }
 
+    /// Calls `visit` with the start and the depth of the end of every stretch of the ray inside the
+    /// surface. The last one may have no end before `end`.
+    pub fn for_each_span(&self, ray: &Ray, end: f64, mut visit: impl FnMut(Hit, Option<f64>)) {
+        let Some(entry) = self.enter(ray, end) else {
+            return;
+        };
+        let mut value = self.value(ray, entry.start);
+        let mut start = (value < 0.0).then_some(Hit {
+            depth: entry.start,
+            normal: entry.normal,
+        });
+        let mut depth = entry.start;
+
+        while let Some(change) = self.next_change(ray, depth, value, entry.end) {
+            start = match start {
+                Some(start) => {
+                    visit(start, Some(change));
+                    None
+                }
+                None => Some(Hit {
+                    depth: change,
+                    normal: self.normal(ray.at(change)),
+                }),
+            };
+            depth = change;
+            value = self.value(ray, change);
+        }
+        if let Some(start) = start {
+            // The solid ends at its box, unless the ray stops before
+            visit(start, (entry.end < end).then_some(entry.end));
+        }
+    }
+
     /// Clips the ray to the box.
     fn enter(&self, ray: &Ray, end: f64) -> Option<Entry> {
         let mut entry = Entry {

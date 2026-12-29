@@ -3,19 +3,25 @@ use std::fmt;
 use std::sync::Arc;
 
 use threemf2::model::domain::beamlattice::{BeamLattice, ClippingMode};
+use threemf2::model::domain::boolean::BooleanShape;
 use threemf2::model::domain::mesh::Mesh;
 use threemf2::model::domain::model::Model;
-use threemf2::model::domain::object::Object;
+use threemf2::model::domain::object::{Object, ObjectKind};
 use threemf2::model::domain::resources::Resources;
 use threemf2::model::domain::transform::Transform;
-use threemf2::model::domain::types::ResourceId;
+use threemf2::model::domain::types::{PathResource, ResourceId};
 use threemf2::package::Error;
 
 use crate::beam_lattice::BeamLatticeSurface;
+use crate::boolean::{Base, BooleanSolid, Operand};
 use crate::clipped::Clipped;
 use crate::implicit::ImplicitSurface;
 use crate::rgba::Rgba;
 use crate::triangles::{MeshDistance, TriangleTree};
+
+/// Most objects that may be nested in each other. Files with more are damaged or malicious, and could
+/// use up the stack.
+const MAX_NESTING: usize = 256;
 
 /// A mesh placed in a [`Scene`].
 #[derive(Debug, Clone)]
@@ -45,6 +51,23 @@ impl fmt::Debug for ImplicitEntry<'_> {
     }
 }
 
+/// A boolean shape placed in a [`Scene`].
+#[derive(Clone)]
+pub(crate) struct BooleanEntry {
+    pub solid: Arc<BooleanSolid>,
+    pub transform: glam::Mat4,
+}
+
+impl fmt::Debug for BooleanEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BooleanEntry")
+            .field("operation", &self.solid.operation)
+            .field("operands", &self.solid.operands.len())
+            .field("transform", &self.transform)
+            .finish()
+    }
+}
+
 /// The objects to draw in a thumbnail, each with its own transform and an optional color.
 ///
 /// Build it from a model with [`Scene::from_model`], or start from an empty scene with
@@ -52,6 +75,7 @@ impl fmt::Debug for ImplicitEntry<'_> {
 #[derive(Debug, Default)]
 pub struct Scene<'a> {
     pub(crate) meshes: Vec<MeshEntry<'a>>,
+    pub(crate) booleans: Vec<BooleanEntry>,
     /// Drawn with the beam lattice color unless they have their own.
     pub(crate) lattices: Vec<ImplicitEntry<'a>>,
     pub(crate) implicits: Vec<ImplicitEntry<'a>>,
@@ -71,6 +95,7 @@ impl<'a> Scene<'a> {
             path: Vec::new(),
             lattices: HashMap::new(),
             trees: HashMap::new(),
+            booleans: HashMap::new(),
         };
 
         for item in &model.build.item {
@@ -146,7 +171,10 @@ impl<'a> Scene<'a> {
 
     /// Returns true if there is nothing in the scene.
     pub fn is_empty(&self) -> bool {
-        self.meshes.is_empty() && self.lattices.is_empty() && self.implicits.is_empty()
+        self.meshes.is_empty()
+            && self.booleans.is_empty()
+            && self.lattices.is_empty()
+            && self.implicits.is_empty()
     }
 }
 
@@ -159,6 +187,8 @@ struct Collector<'a> {
     lattices: HashMap<ResourceId, Arc<dyn ImplicitSurface>>,
     /// The triangles by the id of their object.
     trees: HashMap<ResourceId, Arc<TriangleTree>>,
+    /// The boolean shapes by the id of their object.
+    booleans: HashMap<ResourceId, Arc<BooleanSolid>>,
 }
 
 impl<'a> Collector<'a> {
@@ -191,6 +221,11 @@ impl<'a> Collector<'a> {
                     color: None,
                 });
             }
+        }
+
+        if let Some(shape) = object.get_boolean_shape_object() {
+            let solid = self.boolean(id, shape)?;
+            scene.booleans.push(BooleanEntry { solid, transform });
         }
 
         if let Some(components) = object.get_components_object() {
@@ -260,6 +295,82 @@ impl<'a> Collector<'a> {
         Ok(MeshDistance::from_tree(self.tree(clip_id, mesh)?))
     }
 
+    /// Returns the boolean shape of an object. The object is already on the path of references.
+    fn boolean(
+        &mut self,
+        id: ResourceId,
+        shape: &BooleanShape,
+    ) -> Result<Arc<BooleanSolid>, Error> {
+        if let Some(solid) = self.booleans.get(&id) {
+            return Ok(solid.clone());
+        }
+
+        let error =
+            |message: String| Error::ThumbnailError(format!("The boolean shape {id} {message}"));
+        let in_this_file = |path: &Option<PathResource>| match path {
+            Some(path) => Err(error(format!(
+                "uses an object of another model file, which is not supported: {}",
+                path.as_str()
+            ))),
+            None => Ok(()),
+        };
+
+        in_this_file(&shape.path)?;
+        let base_id = shape.objectid;
+        let base = match &self.find_object(base_id)?.kind {
+            Some(ObjectKind::Mesh(mesh)) => Base::Mesh {
+                triangles: self.tree(base_id, mesh)?,
+                lattice: match &mesh.beamlattice {
+                    Some(lattice) => Some(self.lattice(base_id, mesh, lattice)?),
+                    None => None,
+                },
+            },
+            Some(ObjectKind::BooleanShape(shape)) => {
+                self.enter(base_id)?;
+                let solid = self.boolean(base_id, shape)?;
+                self.path.pop();
+                Base::Boolean(solid)
+            }
+            _ => {
+                return Err(error(format!(
+                    "uses object {base_id} as its base, which is not a mesh or a boolean shape"
+                )));
+            }
+        };
+
+        let mut operands = Vec::with_capacity(shape.booleans.len());
+        for boolean in &shape.booleans {
+            in_this_file(&boolean.path)?;
+            let operand_id = boolean.objectid;
+            let mesh = self
+                .find_object(operand_id)?
+                .get_mesh()
+                .filter(|mesh| mesh.beamlattice.is_none())
+                .ok_or_else(|| {
+                    error(format!(
+                        "uses object {operand_id} as an operand, which is not a plain mesh"
+                    ))
+                })?;
+            operands.push(Operand {
+                triangles: self.tree(operand_id, mesh)?,
+                transform: to_mat4(boolean.transform.as_ref()),
+            });
+        }
+
+        let solid = Arc::new(BooleanSolid {
+            base,
+            base_transform: to_mat4(shape.transform.as_ref()),
+            operation: shape.operation,
+            operands,
+        });
+        // The base may have been collected before, from another place
+        if solid.depth() > MAX_NESTING {
+            return Err(nested_too_deeply(id));
+        }
+        self.booleans.insert(id, solid.clone());
+        Ok(solid)
+    }
+
     /// Returns the triangles of a mesh object.
     fn tree(&mut self, id: ResourceId, mesh: &Mesh) -> Result<Arc<TriangleTree>, Error> {
         if let Some(tree) = self.trees.get(&id) {
@@ -277,9 +388,16 @@ impl<'a> Collector<'a> {
                 "Object with ID {id} refers back to itself"
             )));
         }
+        if self.path.len() >= MAX_NESTING {
+            return Err(nested_too_deeply(id));
+        }
         self.path.push(id);
         Ok(())
     }
+}
+
+fn nested_too_deeply(id: ResourceId) -> Error {
+    Error::ThumbnailError(format!("Object with ID {id} is nested too deeply"))
 }
 
 fn find_object(resources: &Resources, id: ResourceId) -> Result<&Object, Error> {
