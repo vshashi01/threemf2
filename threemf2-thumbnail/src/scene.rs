@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::fmt;
+use std::ops::Deref;
 use std::sync::Arc;
 
 use threemf2::model::domain::beamlattice::{BeamLattice, ClippingMode};
 use threemf2::model::domain::boolean::BooleanShape;
 use threemf2::model::domain::mesh::Mesh;
 use threemf2::model::domain::model::Model;
-use threemf2::model::domain::object::{Object, ObjectKind};
+use threemf2::model::domain::object::Object;
 use threemf2::model::domain::resources::Resources;
 use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::{PathResource, ResourceId};
@@ -16,6 +17,7 @@ use threemf2::package::{Error, ThreemfPackage};
 use crate::beam_lattice::BeamLatticeSurface;
 use crate::boolean::{Base, BooleanSolid, Operand};
 use crate::clipped::Clipped;
+use crate::displacement::undisplaced;
 use crate::implicit::ImplicitSurface;
 use crate::materials::{LatticePalette, MeshPaint, Palette};
 use crate::rgba::Rgba;
@@ -25,10 +27,28 @@ use crate::triangles::{MeshDistance, TriangleTree};
 /// use up the stack.
 const MAX_NESTING: usize = 256;
 
+/// The mesh of an object, or one that was made from it.
+#[derive(Debug, Clone)]
+pub(crate) enum SceneMesh<'a> {
+    Borrowed(&'a Mesh),
+    Shared(Arc<Mesh>),
+}
+
+impl Deref for SceneMesh<'_> {
+    type Target = Mesh;
+
+    fn deref(&self) -> &Mesh {
+        match self {
+            Self::Borrowed(mesh) => mesh,
+            Self::Shared(mesh) => mesh,
+        }
+    }
+}
+
 /// A mesh placed in a [`Scene`].
 #[derive(Debug, Clone)]
 pub(crate) struct MeshEntry<'a> {
-    pub mesh: &'a Mesh,
+    pub mesh: SceneMesh<'a>,
     pub transform: glam::Mat4,
     /// The colors of the model.
     pub paint: Option<Arc<MeshPaint>>,
@@ -119,6 +139,7 @@ impl<'a> Scene<'a> {
             lattices: HashMap::new(),
             trees: HashMap::new(),
             booleans: HashMap::new(),
+            undisplaced: HashMap::new(),
         };
 
         for item in &root.build.item {
@@ -136,7 +157,7 @@ impl<'a> Scene<'a> {
     /// [`BeamLatticeSurface`] to [`Self::with_colored_implicit`].
     pub fn with_mesh(mut self, mesh: &'a Mesh, transform: Option<&Transform>) -> Self {
         self.meshes.push(MeshEntry {
-            mesh,
+            mesh: SceneMesh::Borrowed(mesh),
             transform: to_mat4(transform),
             paint: None,
             color: None,
@@ -152,7 +173,7 @@ impl<'a> Scene<'a> {
         color: Rgba,
     ) -> Self {
         self.meshes.push(MeshEntry {
-            mesh,
+            mesh: SceneMesh::Borrowed(mesh),
             transform: to_mat4(transform),
             paint: None,
             color: Some(color),
@@ -198,15 +219,16 @@ impl<'a> Scene<'a> {
 
     /// Returns every mesh with the places it is drawn at, in the order in which the meshes first
     /// appear.
-    pub(crate) fn mesh_copies(&self) -> Vec<(&'a Mesh, Vec<&MeshEntry<'a>>)> {
-        let mut copies: Vec<(&'a Mesh, Vec<&MeshEntry<'a>>)> = Vec::new();
+    pub(crate) fn mesh_copies(&self) -> Vec<(&Mesh, Vec<&MeshEntry<'a>>)> {
+        let mut copies: Vec<(&Mesh, Vec<&MeshEntry<'a>>)> = Vec::new();
         let mut positions = HashMap::new();
         for entry in &self.meshes {
+            let mesh: &Mesh = &entry.mesh;
             // The same mesh in memory: comparing the contents would take too long
             let position = *positions
-                .entry(std::ptr::from_ref(entry.mesh))
+                .entry(std::ptr::from_ref(mesh))
                 .or_insert_with(|| {
-                    copies.push((entry.mesh, Vec::new()));
+                    copies.push((mesh, Vec::new()));
                     copies.len() - 1
                 });
             copies[position].1.push(entry);
@@ -260,6 +282,8 @@ struct Collector<'a> {
     trees: HashMap<ObjectKey<'a>, Arc<TriangleTree>>,
     /// The boolean shapes by their object.
     booleans: HashMap<ObjectKey<'a>, Arc<BooleanSolid>>,
+    /// The meshes made from displacement meshes, by their object.
+    undisplaced: HashMap<ObjectKey<'a>, Arc<Mesh>>,
 }
 
 impl<'a> Collector<'a> {
@@ -322,16 +346,16 @@ impl<'a> Collector<'a> {
         let object = self.find_object(key)?;
         self.enter(key)?;
 
-        if let Some(mesh) = object.get_mesh() {
+        if let Some(mesh) = self.mesh(key, object) {
             scene.meshes.push(MeshEntry {
-                mesh,
+                mesh: mesh.clone(),
                 transform,
-                paint: self.paint(key, object, mesh),
+                paint: self.paint(key, object, &mesh),
                 color: None,
             });
 
             if let Some(lattice) = &mesh.beamlattice {
-                let surface = self.lattice(key, object, mesh, lattice)?;
+                let surface = self.lattice(key, object, &mesh, lattice)?;
                 scene.lattices.push(ImplicitEntry {
                     surface,
                     transform,
@@ -356,6 +380,21 @@ impl<'a> Collector<'a> {
 
         self.path.pop();
         Ok(())
+    }
+
+    /// Returns the mesh of a mesh or displacement mesh object.
+    fn mesh(&mut self, key: ObjectKey<'a>, object: &'a Object) -> Option<SceneMesh<'a>> {
+        if let Some(mesh) = object.get_mesh() {
+            return Some(SceneMesh::Borrowed(mesh));
+        }
+        let displacement = object.get_displacement_mesh()?;
+        if let Some(mesh) = self.undisplaced.get(&key) {
+            return Some(SceneMesh::Shared(mesh.clone()));
+        }
+        let palette = self.palette(key.part);
+        let mesh = Arc::new(undisplaced(displacement, palette.as_deref()));
+        self.undisplaced.insert(key, mesh.clone());
+        Some(SceneMesh::Shared(mesh))
     }
 
     /// Returns the property groups of a model part.
@@ -476,26 +515,24 @@ impl<'a> Collector<'a> {
 
         let base_key = self.resolve(key.part, shape.path.as_ref(), shape.objectid)?;
         let base_object = self.find_object(base_key)?;
-        let base = match &base_object.kind {
-            Some(ObjectKind::Mesh(mesh)) => Base::Mesh {
-                triangles: self.tree(base_key, mesh)?,
-                paint: self.paint(base_key, base_object, mesh),
+        let base = if let Some(shape) = base_object.get_boolean_shape_object() {
+            self.enter(base_key)?;
+            let solid = self.boolean(base_key, shape)?;
+            self.path.pop();
+            Base::Boolean(solid)
+        } else if let Some(mesh) = self.mesh(base_key, base_object) {
+            Base::Mesh {
+                triangles: self.tree(base_key, &mesh)?,
+                paint: self.paint(base_key, base_object, &mesh),
                 lattice: match &mesh.beamlattice {
-                    Some(lattice) => Some(self.lattice(base_key, base_object, mesh, lattice)?),
+                    Some(lattice) => Some(self.lattice(base_key, base_object, &mesh, lattice)?),
                     None => None,
                 },
-            },
-            Some(ObjectKind::BooleanShape(shape)) => {
-                self.enter(base_key)?;
-                let solid = self.boolean(base_key, shape)?;
-                self.path.pop();
-                Base::Boolean(solid)
             }
-            _ => {
-                return Err(error(format!(
-                    "uses object {base_key} as its base, which is not a mesh or a boolean shape"
-                )));
-            }
+        } else {
+            return Err(error(format!(
+                "uses object {base_key} as its base, which is not a mesh or a boolean shape"
+            )));
         };
 
         let mut operands = Vec::with_capacity(shape.booleans.len());

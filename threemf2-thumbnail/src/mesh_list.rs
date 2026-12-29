@@ -23,7 +23,7 @@ const MAX_IMAGE_MEMORY: usize = 256 * 1024 * 1024;
 /// The meshes of a scene as one long list of triangles, copy after copy, which threads can share.
 pub struct MeshList<'s, 'a> {
     /// Every mesh with the places it is drawn at.
-    meshes: Vec<(&'a Mesh, Vec<&'s MeshEntry<'a>>)>,
+    meshes: Vec<(&'s Mesh, Vec<&'s MeshEntry<'a>>)>,
     triangle_count: usize,
 }
 

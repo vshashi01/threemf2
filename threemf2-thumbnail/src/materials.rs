@@ -113,6 +113,29 @@ impl Palette {
                 },
             );
         }
+        // The images of displacements are drawn like textures
+        for group in &resources.disp2dgroup {
+            let image = resources
+                .displacement2d
+                .iter()
+                .find(|image| image.id == group.dispid);
+            let Some((image, bytes)) = image.and_then(|i| Some((i, load(&i.path)?))) else {
+                continue;
+            };
+            let coordinates = group
+                .disp2dcoord
+                .iter()
+                .map(|coordinate| [coordinate.u.value() as f32, coordinate.v.value() as f32])
+                .collect();
+            let texture = Texture::of_displacement(image, bytes);
+            palette.add(
+                group.id,
+                Group::Texture {
+                    texture,
+                    coordinates,
+                },
+            );
+        }
         // Last, as they refer to the other groups and never to each other
         let multi: Vec<_> = resources
             .multiproperties
@@ -124,6 +147,11 @@ impl Palette {
         }
 
         (!palette.groups.is_empty()).then_some(palette)
+    }
+
+    /// Returns true if there is a group with this id.
+    pub fn contains(&self, id: ResourceId) -> bool {
+        self.by_id.contains_key(&id)
     }
 
     fn add(&mut self, id: ResourceId, group: Group) {
@@ -818,6 +846,119 @@ mod tests {
             [true, true, true],
         ];
         assert_eq!(found, expected);
+    }
+
+    /// Adds the cube of [`add_painted_cube`] as a displacement mesh. Its textured faces are
+    /// displaced with the same image and coordinates, and are red without it.
+    fn add_displaced_cube(model: &mut ModelBuilder) -> ObjectId {
+        let image = model
+            .add_displacement2d(|image| {
+                image.path(TEXTURE)?;
+                Ok(())
+            })
+            .unwrap();
+        let vectors = model.add_norm_vector_group(|group| {
+            group.add_norm_vector(0.0, 0.0, 1.0);
+        });
+        let displacements = model
+            .add_disp2d_group(|group| {
+                group
+                    .displacement_map_id(image)
+                    .norm_vector_group_id(vectors)
+                    .height(3.0);
+                for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                    group.add_coord(u, v, 0, None);
+                }
+            })
+            .unwrap();
+        let cube = cuboid([0.0; 3], [10.0; 3]);
+        model
+            .add_displacement_mesh_object(|mesh| {
+                mesh.displacement_id(displacements);
+                mesh.add_vertices(&cube.vertices);
+                for (i, triangle) in cube.triangles.iter().enumerate() {
+                    let ((pid, corners), displaced_by) = match i {
+                        4 | 6 | 8 | 10 => ((1, [0; 3]), Some([0, 1, 2])),
+                        5 | 7 | 9 | 11 => ((1, [0; 3]), Some([0, 2, 3])),
+                        2 => ((2, [0, 1, 2]), None),
+                        3 => ((2, [0, 2, 2]), None),
+                        _ => ((1, [0; 3]), None),
+                    };
+                    mesh.add_triangle_advanced(triangle, |builder| {
+                        let [p1, p2, p3] = corners.map(some);
+                        let builder = builder.pid(pid).pindex_1(p1).pindex_2(p2).pindex_3(p3);
+                        let Some(displaced_by) = displaced_by else {
+                            return builder;
+                        };
+                        let [d1, d2, d3] = displaced_by.map(some);
+                        builder
+                            .displacement_index_1(d1)
+                            .displacement_index_2(d2)
+                            .displacement_index_3(d3)
+                    });
+                }
+                Ok(())
+            })
+            .unwrap()
+    }
+
+    fn render(scene: &Scene) -> Vec<Rgba> {
+        let config = ThumbnailConfig::default().with_camera_angles(35.0, 30.0);
+        let generator = ThumbnailGenerator::new(config);
+        generator.render_buffers(scene).unwrap().0.raw().to_vec()
+    }
+
+    /// The image of a displacement looks like the same image as a texture.
+    #[test]
+    fn test_displacement_image_is_drawn_as_a_texture() {
+        let mut model = painted_model();
+        let cube = add_displaced_cube(&mut model);
+        let displaced = package(build_model(model, &[cube]));
+        let textured = package(painted_cube());
+        let [displaced, textured] =
+            [&displaced, &textured].map(|package| render(&Scene::from_package(package).unwrap()));
+        // Not with assert_eq, which would print every pixel
+        assert!(displaced == textured);
+    }
+
+    /// A model without its package has no images, so that displaced triangles keep their color.
+    #[test]
+    fn test_displaced_triangles_without_image_keep_their_color() {
+        let mut model = painted_model();
+        let cube = add_displaced_cube(&mut model);
+        let model = build_model(model, &[cube]);
+        let pixels = render(&Scene::from_model(&model).unwrap());
+        let is_red = |color: &&Rgba| color.0[0] > 0 && color.0[1..3] == [0, 0];
+        let background = ThumbnailConfig::default().background_color;
+        let red = pixels.iter().filter(|c| **c != background).filter(is_red);
+        assert!(red.count() > 5_000);
+    }
+
+    #[test]
+    fn test_displacement_mesh_as_base_of_a_boolean_shape() {
+        let far_away = cuboid([50.0; 3], [51.0; 3]);
+        let shape = |add_cube: fn(&mut ModelBuilder) -> ObjectId| {
+            let mut model = painted_model();
+            let cube = add_cube(&mut model);
+            let far_away = add_mesh(&mut model, |mesh| far_away.add_to(mesh));
+            let operands = [(far_away, None)];
+            let shape = add_boolean(&mut model, cube, BooleanOperation::Difference, &operands);
+            let package = package(build_model(model, &[shape]));
+            render(&Scene::from_package(&package).unwrap())
+        };
+        assert!(shape(add_displaced_cube) == shape(add_painted_cube));
+    }
+
+    /// The object of the sample has a displacement mesh with a beam lattice, and is placed 15 times.
+    #[test]
+    fn test_sample_with_displacement_meshes() {
+        let name = "mgx-core-prod-beamlattice-material-displacement-mesh";
+        let file = std::fs::File::open(format!("../threemf2/tests/data/{name}.3mf")).unwrap();
+        let package = ThreemfPackage::from_reader(file, true).unwrap();
+        let scene = Scene::from_package(&package).unwrap();
+        assert_eq!((scene.meshes.len(), scene.lattices.len()), (15, 15));
+        // The mesh is made only once for all of them
+        assert_eq!(scene.mesh_copies().len(), 1);
     }
 
     #[test]
