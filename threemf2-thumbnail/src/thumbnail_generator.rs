@@ -11,6 +11,7 @@ use crate::euc::pipeline::Pipeline;
 use crate::implicit::Bounds;
 use crate::lighting::Lighting;
 use crate::march::{MAX_STEPS, Marcher};
+use crate::mesh_list::MeshList;
 use crate::mesh_pipeline::{ColoredMesh, TrianglePaint, VertexIn, WireframeMesh};
 use crate::ray::{Hit, View};
 use crate::rgba::Rgba;
@@ -279,6 +280,16 @@ impl ThumbnailGenerator {
         &self,
         scene: &Scene,
     ) -> Result<(Buffer2d<Rgba>, Buffer2d<f32>), Error> {
+        self.render_buffers_with_threads(scene, None)
+    }
+
+    /// Like [`Self::render_buffers`], but draws meshes with the given number of threads. `None` uses as
+    /// many as are worth it.
+    fn render_buffers_with_threads(
+        &self,
+        scene: &Scene,
+        threads: Option<usize>,
+    ) -> Result<(Buffer2d<Rgba>, Buffer2d<f32>), Error> {
         if scene.is_empty() {
             return Err(Error::ThumbnailError(
                 "Model contains no renderable geometry".to_string(),
@@ -313,27 +324,41 @@ impl ThumbnailGenerator {
         let view = View::new(&camera_matrix, lighting, [width, height]);
         let model_colors = self.config.enable_model_colors;
 
-        for entry in scene.meshes.iter().filter(|_| self.config.enable_surface) {
-            let triangle_vertices = triangle_vertices(entry.mesh)?;
-            let paint = entry.paint.as_deref().filter(|_| model_colors);
-            let color = entry.color.or_else(|| paint?.default_color());
-            ColoredMesh {
-                mesh_color: color.unwrap_or(self.config.mesh_color),
-                back_face_color: self.config.back_face_color,
-                view_direction: camera_matrix.row(2).truncate(),
-                paint: paint
-                    .filter(|paint| !paint.is_uniform())
-                    .map(|paint| TrianglePaint {
-                        paint,
-                        pixel_areas: pixel_areas(&view, &entry.transform, &triangle_vertices),
-                    }),
-                model: entry.transform,
-                view_proj: camera_matrix,
-                normal_matrix: glam::Mat3::from_mat4(entry.transform.inverse().transpose()),
-                light_view_proj: light_data.light_view_proj,
-                lighting,
-            }
-            .render(&triangle_vertices, &mut color_buffer, &mut depth_buffer);
+        // Meshes come first: their threads need buffers without anything in them
+        let mesh_list = MeshList::new(scene);
+        let threads = threads.unwrap_or_else(|| mesh_list.thread_count(width * height));
+        if self.config.enable_surface {
+            mesh_list.draw_surfaces(
+                threads,
+                &mut color_buffer,
+                &mut depth_buffer,
+                |entry, vertices, color_buffer, depth_buffer| {
+                    let area = view.screen_rect(&entry.transform, &vertex_bounds(vertices));
+                    if area.is_empty() {
+                        return;
+                    }
+                    let paint = entry.paint.as_deref().filter(|_| model_colors);
+                    let color = entry.color.or_else(|| paint?.default_color());
+                    ColoredMesh {
+                        mesh_color: color.unwrap_or(self.config.mesh_color),
+                        back_face_color: self.config.back_face_color,
+                        view_direction: camera_matrix.row(2).truncate(),
+                        area,
+                        paint: paint.filter(|paint| !paint.is_uniform()).map(|paint| {
+                            TrianglePaint {
+                                paint,
+                                first_triangle: vertices[0].triangle,
+                                pixel_areas: pixel_areas(&view, &entry.transform, vertices),
+                            }
+                        }),
+                        model: entry.transform,
+                        view_proj: camera_matrix,
+                        normal_matrix: glam::Mat3::from_mat4(entry.transform.inverse().transpose()),
+                        lighting,
+                    }
+                    .render(vertices, color_buffer, depth_buffer);
+                },
+            )?;
         }
 
         for entry in scene.booleans.iter().filter(|_| self.config.enable_surface) {
@@ -394,23 +419,23 @@ impl ThumbnailGenerator {
         // The wireframe comes last, so that every kind of surface can hide it
         if self.config.enable_wireframe {
             let pixel = glam::Vec2::new(2.0 / width as f32, 2.0 / height as f32);
-            for entry in &scene.meshes {
-                let triangle_vertices = triangle_vertices(entry.mesh)?;
-                for offset in line_offsets(smoothing) {
-                    WireframeMesh {
-                        wireframe_color: self.config.wireframe_color,
-                        view_proj: camera_matrix,
-                        model: entry.transform,
-                        depth_bias: wireframe_depth_bias(&camera_matrix, self.config.width),
-                        offset: offset * pixel,
+            mesh_list.draw_wireframes(
+                threads,
+                self.config.wireframe_color,
+                &mut color_buffer,
+                &depth_buffer,
+                |entry, vertices, marks, depth| {
+                    for offset in line_offsets(smoothing) {
+                        WireframeMesh {
+                            view_proj: camera_matrix,
+                            model: entry.transform,
+                            depth_bias: wireframe_depth_bias(&camera_matrix, self.config.width),
+                            offset: offset * pixel,
+                        }
+                        .render(vertices, marks, depth);
                     }
-                    .render(
-                        &triangle_vertices,
-                        &mut color_buffer,
-                        &mut depth_buffer,
-                    );
-                }
-            }
+                },
+            )?;
         }
 
         Ok((color_buffer, depth_buffer))
@@ -420,12 +445,11 @@ impl ThumbnailGenerator {
     pub(crate) fn calculate_bounding_box(&self, scene: &Scene) -> Result<BoundingBox, Error> {
         let mut total_bbox = BoundingBox::default();
 
-        for entry in &scene.meshes {
-            for triangle in &entry.mesh.triangles.triangle {
-                // Vertices without a triangle are not visible
-                for index in [triangle.v1, triangle.v2, triangle.v3] {
-                    let pos = vertex_position(entry.mesh, index)?;
-                    total_bbox.expand_to_include(&entry.transform.transform_point3(pos));
+        for (mesh, entries) in scene.mesh_copies() {
+            let positions = used_positions(mesh)?;
+            for entry in entries {
+                for position in &positions {
+                    total_bbox.expand_to_include(&entry.transform.transform_point3(*position));
                 }
             }
         }
@@ -492,27 +516,31 @@ fn line_offsets(smoothing: usize) -> impl Iterator<Item = glam::Vec2> {
     })
 }
 
-/// Returns the corners of all triangles of the mesh, with the normals of the triangles.
-fn triangle_vertices(mesh: &Mesh) -> Result<Vec<VertexIn>, Error> {
-    let mut vertices = Vec::with_capacity(mesh.triangles.triangle.len() * 3);
-
-    for (index, triangle) in mesh.triangles.triangle.iter().enumerate() {
-        let p0 = vertex_position(mesh, triangle.v1)?;
-        let p1 = vertex_position(mesh, triangle.v2)?;
-        let p2 = vertex_position(mesh, triangle.v3)?;
-
-        //all threemf Mesh is expected to have CCW winding order (Right hand rule)
-        let normal = (p1 - p0).cross(p2 - p0).normalize();
-
-        vertices.extend([(p0, 0), (p1, 1), (p2, 2)].map(|(pos, corner)| VertexIn {
-            pos,
-            normal,
-            triangle: index as u32,
-            corner,
-        }));
+/// Returns the position of every vertex that belongs to a triangle. The others are not visible.
+fn used_positions(mesh: &Mesh) -> Result<Vec<glam::Vec3>, Error> {
+    let mut used = vec![false; mesh.vertices.vertex.len()];
+    for triangle in &mesh.triangles.triangle {
+        for index in [triangle.v1, triangle.v2, triangle.v3] {
+            match used.get_mut(index as usize) {
+                Some(used) => *used = true,
+                None => return vertex_position(mesh, index).map(|_| Vec::new()),
+            }
+        }
     }
+    (0..)
+        .zip(used)
+        .filter(|(_, used)| *used)
+        .map(|(index, _)| vertex_position(mesh, index))
+        .collect()
+}
 
-    Ok(vertices)
+/// Returns the smallest box around the vertices.
+fn vertex_bounds(vertices: &[VertexIn]) -> Bounds {
+    let mut bounds = BoundingBox::default();
+    for vertex in vertices {
+        bounds.expand_to_include(&vertex.pos);
+    }
+    Bounds::new(bounds.min.to_array(), bounds.max.to_array())
 }
 
 /// Returns the area of every triangle on the screen, in pixels.
@@ -927,7 +955,9 @@ mod implicit_tests {
     use super::*;
     use crate::euc::texture::Texture;
     use crate::implicit::{Bounds, ImplicitSurface, from_fn};
-    use crate::test_util::{Polyhedron, cuboid, distortion, inverted, sphere, translation, view};
+    use crate::test_util::{
+        Polyhedron, cuboid, distortion, inverted, joined, sphere, translation, view,
+    };
 
     const BACKGROUND: Rgba = Rgba([255, 0, 0, 255]);
     const BLUE: Rgba = Rgba([0, 0, 255, 255]);
@@ -1082,6 +1112,80 @@ mod implicit_tests {
         let scene = Scene::new().with_mesh(&cube, None);
         let (_, depth) = generator().render_buffers(&scene).unwrap();
         assert!(drawn(&depth) > 10_000);
+    }
+
+    /// Only the pixels around a mesh are prepared to draw it, which must not change them: a ball
+    /// looks the same as when it is one mesh with parts that are far away, also at the border of
+    /// the image.
+    #[test]
+    fn test_area_of_a_mesh_does_not_change_its_pixels() {
+        let far = joined(&[-10.0, 9.0].map(|x| cuboid([x; 3], [x + 1.0; 3])));
+        for x in [-6.3, -5.0, 0.0, 2.17, 4.9] {
+            let ball = sphere([x, 0.3 * x, 0.1 * x], 1.0, 16);
+            let whole = joined(&[ball.clone(), far.clone()]).mesh();
+            let [ball, far] = [ball.mesh(), far.mesh()];
+            let [apart, whole] = [
+                Scene::new().with_mesh(&ball, None).with_mesh(&far, None),
+                Scene::new().with_mesh(&whole, None),
+            ]
+            .map(|scene| {
+                let config = ThumbnailConfig::default()
+                    .with_dimensions(203, 151)
+                    .with_zoom(2.0)
+                    .with_camera_angles(20.0, -60.0);
+                let (color, depth) = ThumbnailGenerator::new(config)
+                    .render_buffers(&scene)
+                    .unwrap();
+                assert!(drawn(&depth) > 100, "{x}");
+                (color.raw().to_vec(), depth.raw().to_vec())
+            });
+            // Not with assert_eq, which would print every pixel
+            assert!(apart == whole, "{x}");
+        }
+    }
+
+    /// The images are the same for any number of threads, also where different meshes have the same
+    /// depth, and with colors that differ between the triangles.
+    #[test]
+    fn test_threads_do_not_change_the_image() {
+        let file =
+            std::fs::File::open("../threemf2/tests/data/mesh_vertexcolor-material.3mf").unwrap();
+        let package = ThreemfPackage::from_reader(file, true).unwrap();
+        let cube = cuboid([-1.0; 3], [1.0; 3]).mesh();
+        let ball = sphere([0.0; 3], 1.2, 16).mesh();
+        let same_cube = cube.clone();
+        let half_space = from_fn(Bounds::new([-1.0; 3], [2.0; 3]), |p| p[2] - 0.9);
+        let shift = translation(0.5, 0.5, 0.0);
+        let overlapping = Scene::new()
+            .with_colored_mesh(&cube, None, Rgba([255, 0, 0, 255]))
+            .with_colored_mesh(&cube, Some(&shift), Rgba([0, 255, 0, 255]))
+            .with_mesh(&ball, Some(&shift))
+            .with_colored_mesh(&same_cube, None, Rgba([0, 0, 255, 255]))
+            .with_implicit(&half_space, None)
+            .with_colored_mesh(&ball, Some(&shift), Rgba([255, 255, 255, 255]));
+        for scene in [&overlapping, &Scene::from_package(&package).unwrap()] {
+            for smoothing in [1, 3] {
+                let config = ThumbnailConfig::default()
+                    .with_dimensions(100, 70)
+                    .with_camera_angles(30.0, 40.0)
+                    .with_wireframe(true)
+                    .with_wireframe_color(1, 2, 3, 255)
+                    .with_smoothing(smoothing);
+                let generator = ThumbnailGenerator::new(config);
+                let render = |threads| {
+                    let (color, depth) = generator
+                        .render_buffers_with_threads(scene, Some(threads))
+                        .unwrap();
+                    (color.raw().to_vec(), depth.raw().to_vec())
+                };
+                let expected = render(1);
+                assert!(drawn(&generator.render_buffers(scene).unwrap().1) > 0);
+                for threads in [2, 3, 7, 16] {
+                    // Not with assert_eq, which would print every pixel
+                    assert!(render(threads) == expected, "{threads} threads");
+                }
+            }
+        }
     }
 
     /// Every pixel on an edge or corner of a closed mesh belongs to one of its front faces, also

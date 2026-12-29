@@ -196,6 +196,24 @@ impl<'a> Scene<'a> {
         self
     }
 
+    /// Returns every mesh with the places it is drawn at, in the order in which the meshes first
+    /// appear.
+    pub(crate) fn mesh_copies(&self) -> Vec<(&'a Mesh, Vec<&MeshEntry<'a>>)> {
+        let mut copies: Vec<(&'a Mesh, Vec<&MeshEntry<'a>>)> = Vec::new();
+        let mut positions = HashMap::new();
+        for entry in &self.meshes {
+            // The same mesh in memory: comparing the contents would take too long
+            let position = *positions
+                .entry(std::ptr::from_ref(entry.mesh))
+                .or_insert_with(|| {
+                    copies.push((entry.mesh, Vec::new()));
+                    copies.len() - 1
+                });
+            copies[position].1.push(entry);
+        }
+        copies
+    }
+
     /// Returns true if there is nothing in the scene.
     pub fn is_empty(&self) -> bool {
         self.meshes.is_empty()
@@ -666,6 +684,32 @@ mod tests {
     fn sizes(scene: &Scene) -> Vec<f64> {
         let size = |entry: &MeshEntry| entry.mesh.vertices.vertex[1].x.value();
         scene.meshes.iter().map(size).collect()
+    }
+
+    #[test]
+    fn test_copies_of_a_mesh_are_grouped() {
+        let [a, b, same_as_a] = [1.0, 2.0, 1.0].map(|size| cuboid([0.0; 3], [size; 3]).mesh());
+        let shift = |x| Some(translation(x, 0.0, 0.0));
+        let scene = Scene::new()
+            .with_mesh(&a, None)
+            .with_mesh(&b, shift(1.0).as_ref())
+            .with_mesh(&a, shift(2.0).as_ref())
+            .with_mesh(&same_as_a, shift(3.0).as_ref());
+
+        let copies: Vec<(*const Mesh, Vec<f32>)> = scene
+            .mesh_copies()
+            .into_iter()
+            .map(|(mesh, entries)| {
+                let x = |entry: &&MeshEntry| entry.transform.w_axis.x;
+                (std::ptr::from_ref(mesh), entries.iter().map(x).collect())
+            })
+            .collect();
+        let expected: [(*const Mesh, Vec<f32>); 3] = [
+            (&a, vec![0.0, 2.0]),
+            (&b, vec![1.0]),
+            (&same_as_a, vec![3.0]),
+        ];
+        assert_eq!(copies, expected);
     }
 
     fn error(result: Result<Scene, Error>) -> String {

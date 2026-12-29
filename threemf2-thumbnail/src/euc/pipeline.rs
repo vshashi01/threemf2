@@ -177,6 +177,14 @@ pub trait Pipeline<'r>: Sized {
         Default::default()
     }
 
+    /// Returns the smallest and the largest (exclusive) pixel that may be drawn, for a target of the given size.
+    ///
+    /// Everything outside is left out. A smaller area takes less time to set up.
+    #[inline]
+    fn target_area(&self, target_size: [usize; 2]) -> ([usize; 2], [usize; 2]) {
+        ([0; 2], target_size)
+    }
+
     /// Transforms a [`Pipeline::Vertex`] into homogeneous NDCs (Normalised Device Coordinates) for the vertex and a
     /// [`Pipeline::VertexData`] to be interpolated and passed to the fragment shader.
     ///
@@ -350,12 +358,18 @@ fn render_seq<'r, Pipe, S, P, D>(
     P: Target<Texel = Pipe::Pixel> + Send + Sync,
     D: Target<Texel = f32> + Send + Sync,
 {
+    let (area_min, area_max) = pipeline.target_area(tgt_size);
+    let area_max: [usize; 2] = core::array::from_fn(|i| area_max[i].min(tgt_size[i]));
+    // The fragments that MSAA shares between pixels must not depend on where the area starts
+    let area_min: [usize; 2] =
+        core::array::from_fn(|i| area_min[i].min(area_max[i]) >> msaa_level << msaa_level);
+
     // Safety: we have exclusive access to `pixel` and `depth`
     unsafe {
         render_inner(
             pipeline,
             fetch_vertex,
-            ([0; 2], tgt_size),
+            (area_min, area_max),
             tgt_size,
             pixel,
             depth,
