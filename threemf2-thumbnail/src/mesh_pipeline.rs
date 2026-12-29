@@ -6,12 +6,15 @@ use crate::{
         math::WeightedSum,
         pipeline::{AaMode, CoordinateMode, DepthMode, Pipeline},
         primitives::{LineTriangleList, TriangleList},
-        rasterizer::CullMode,
+        rasterizer::{CullMode, TriangleConfig},
     },
     lighting::Lighting,
     materials::MeshPaint,
     rgba::Rgba,
 };
+
+/// How much farther away back faces are drawn. More than the rounding errors of the depth.
+const BACK_FACE_DEPTH_BIAS: f32 = 1e-6;
 
 #[derive(Debug)]
 pub struct VertexIn {
@@ -28,6 +31,7 @@ pub struct SurfaceVertexOut {
     pub world_pos: Vec3,
     pub world_normal: Vec3,
     pub color: Rgba,
+    pub is_back_face: bool,
     pub light_ndc: Vec3,
     pub triangle: u32,
     /// How much each corner of the triangle counts.
@@ -62,6 +66,7 @@ impl WeightedSum for SurfaceVertexOut {
             world_normal,
             light_ndc,
             color: Rgba([r as u8, g as u8, b as u8, a as u8]),
+            is_back_face: values[0].is_back_face,
             triangle: values[0].triangle,
             weights: corner_weights,
         }
@@ -120,6 +125,10 @@ pub struct ColoredMesh<'a> {
     pub lighting: Lighting,
 
     pub mesh_color: Rgba,
+    /// Used for the triangles that are seen from behind.
+    pub back_face_color: Rgba,
+    /// The direction in which the camera looks, in world space.
+    pub view_direction: Vec3,
     /// Used instead of `mesh_color` where it has a color.
     pub paint: Option<TrianglePaint<'a>>,
 }
@@ -152,10 +161,19 @@ impl<'r> Pipeline<'r> for ColoredMesh<'_> {
         let world_pos = world_pos4.xyz();
 
         // ---- Normal → World
-        let world_normal = (self.normal_matrix * vs_in.normal).normalize();
+        let mut world_normal = (self.normal_matrix * vs_in.normal).normalize();
+        let is_back_face = world_normal.dot(self.view_direction) > 0.0;
+        if is_back_face {
+            // Lit from the side that is seen
+            world_normal = -world_normal;
+        }
 
         // ---- World → Clip (camera)
-        let clip_pos = self.view_proj * world_pos4;
+        let mut clip_pos = self.view_proj * world_pos4;
+        if is_back_face {
+            // Where a back face meets a front face, the front face is drawn
+            clip_pos.z += BACK_FACE_DEPTH_BIAS * clip_pos.w;
+        }
 
         // ---- World → Light Clip (shadows)
         let light_clip = self.light_view_proj * world_pos4;
@@ -167,7 +185,12 @@ impl<'r> Pipeline<'r> for ColoredMesh<'_> {
                 world_pos,
                 world_normal,
                 light_ndc,
-                color: self.mesh_color,
+                color: if is_back_face {
+                    self.back_face_color
+                } else {
+                    self.mesh_color
+                },
+                is_back_face,
                 triangle: vs_in.triangle,
                 weights: Vec3::AXES[vs_in.corner as usize],
             },
@@ -175,7 +198,8 @@ impl<'r> Pipeline<'r> for ColoredMesh<'_> {
     }
 
     fn fragment(&self, vs_out: Self::VertexData) -> Rgba {
-        let own_color = self.paint.as_ref().and_then(|colors| {
+        let paint = self.paint.as_ref().filter(|_| !vs_out.is_back_face);
+        let own_color = paint.and_then(|colors| {
             let triangle = vs_out.triangle as usize;
             let area = colors.pixel_areas[triangle];
             colors
@@ -204,7 +228,10 @@ impl<'r> Pipeline<'r> for ColoredMesh<'_> {
     fn rasterizer_config(
             &self,
     ) -> <<Self::Primitives as euc::primitives::PrimitiveKind<Self::VertexData>>::Rasterizer as euc::rasterizer::Rasterizer>::Config{
-        CullMode::None
+        TriangleConfig {
+            cull_mode: CullMode::None,
+            mirrored: self.model.determinant() < 0.0,
+        }
     }
 }
 

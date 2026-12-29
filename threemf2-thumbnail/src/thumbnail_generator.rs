@@ -41,6 +41,10 @@ pub struct ThumbnailConfig {
     pub background_color: Rgba,
     /// Color of everything without a color of its own, except beam lattices
     pub mesh_color: Rgba,
+    /// Color of the triangles of meshes that are seen from behind, whatever color their front has. They
+    /// show where a mesh is open or inside out. Boolean shapes, beam lattices and implicit surfaces are
+    /// solid and have no back faces
+    pub back_face_color: Rgba,
     /// Wireframe color as Rgba
     pub wireframe_color: Rgba,
     /// Color of beam lattices without a color of their own
@@ -80,6 +84,7 @@ impl Default for ThumbnailConfig {
             zoom_factor: 1.0,
             background_color: Rgba([255, 0, 0, 255]), // Red
             mesh_color: Rgba([100, 149, 237, 255]),   // Cornflower blue
+            back_face_color: Rgba([128, 128, 128, 255]), // Gray
             wireframe_color: Rgba([0, 0, 0, 255]),    //black
             beam_lattice_color: Rgba([255, 255, 0, 255]), //yellow
             enable_model_colors: true,
@@ -127,6 +132,13 @@ impl ThumbnailConfig {
     /// Sets the mesh color
     pub fn with_mesh_color(mut self, r: u8, g: u8, b: u8, a: u8) -> Self {
         self.mesh_color = Rgba([r, g, b, a]);
+        self
+    }
+
+    /// Sets the color of the triangles of meshes that are seen from behind, see
+    /// [`Self::back_face_color`]
+    pub fn with_back_face_color(mut self, r: u8, g: u8, b: u8, a: u8) -> Self {
+        self.back_face_color = Rgba([r, g, b, a]);
         self
     }
 
@@ -307,6 +319,8 @@ impl ThumbnailGenerator {
             let color = entry.color.or_else(|| paint?.default_color());
             ColoredMesh {
                 mesh_color: color.unwrap_or(self.config.mesh_color),
+                back_face_color: self.config.back_face_color,
+                view_direction: camera_matrix.row(2).truncate(),
                 paint: paint
                     .filter(|paint| !paint.is_uniform())
                     .map(|paint| TrianglePaint {
@@ -913,7 +927,7 @@ mod implicit_tests {
     use super::*;
     use crate::euc::texture::Texture;
     use crate::implicit::{Bounds, ImplicitSurface, from_fn};
-    use crate::test_util::{Polyhedron, cuboid, distortion, translation, view};
+    use crate::test_util::{Polyhedron, cuboid, distortion, inverted, sphere, translation, view};
 
     const BACKGROUND: Rgba = Rgba([255, 0, 0, 255]);
     const BLUE: Rgba = Rgba([0, 0, 255, 255]);
@@ -1068,6 +1082,74 @@ mod implicit_tests {
         let scene = Scene::new().with_mesh(&cube, None);
         let (_, depth) = generator().render_buffers(&scene).unwrap();
         assert!(drawn(&depth) > 10_000);
+    }
+
+    /// Every pixel on an edge or corner of a closed mesh belongs to one of its front faces, also
+    /// where the rounding errors of the triangles add up.
+    #[test]
+    fn test_closed_meshes_have_no_gaps() {
+        let cube = cuboid([-1.0; 3], [1.0; 3]).mesh();
+        let ball = sphere([0.0; 3], 1.0, 16).mesh();
+        let mut found = Vec::new();
+        for (name, mesh) in [("cube", &cube), ("ball", &ball)] {
+            for transform in [None, Some(distortion())] {
+                let scene = Scene::new().with_mesh(mesh, transform.as_ref());
+                for (width, smoothing) in [(64, 1), (128, 1)] {
+                    for yaw in (0..360).step_by(45) {
+                        for pitch in [-45, -30, 0, 45, 60] {
+                            let config = ThumbnailConfig::default()
+                                .with_dimensions(width, width)
+                                .with_smoothing(smoothing)
+                                .with_camera_angles(yaw as f32, pitch as f32)
+                                .with_background_color(0, 0, 255, 255)
+                                .with_mesh_color(255, 0, 0, 255)
+                                .with_back_face_color(0, 255, 0, 255);
+                            let (color, _) = ThumbnailGenerator::new(config)
+                                .render_buffers(&scene)
+                                .unwrap();
+                            let gaps = color.raw().iter().filter(|c| c.0[1] > 0).count();
+                            if gaps > 0 {
+                                found.push((name, width, smoothing, yaw, pitch, gaps));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{} views: {found:?}", found.len());
+    }
+
+    /// An open box shows its inside in the color of back faces, lit like its outside.
+    #[test]
+    fn test_back_face_color() {
+        let mut open = cuboid([-1.0; 3], [1.0; 3]);
+        // Without the top, which is made of the third and fourth triangle
+        open.triangles.drain(2..4);
+        let inside_out = inverted(open.clone());
+        let colors = |surface: &Polyhedron, transform: Option<&Transform>| {
+            let mesh = surface.mesh();
+            let config = ThumbnailConfig::default()
+                .with_camera_angles(35.0, -90.0)
+                .with_background_color(0, 0, 255, 255)
+                .with_back_face_color(0, 255, 0, 255);
+            let scene = Scene::new().with_colored_mesh(&mesh, transform, Rgba([255, 0, 0, 255]));
+            let (color, _) = ThumbnailGenerator::new(config)
+                .render_buffers(&scene)
+                .unwrap();
+            let count = |channel: usize| color.raw().iter().filter(|c| c.0[channel] > 60).count();
+            (count(0), count(1))
+        };
+        let (front, back) = colors(&open, None);
+        let (front_inside_out, back_inside_out) = colors(&inside_out, None);
+        // Only the inside of the bottom is seen from above, except for a few pixels of the rim
+        assert!(front < 20 && back > 20_000, "{front}, {back}");
+        assert!(back_inside_out < 20 && front_inside_out > 20_000);
+
+        // Mirroring does not turn a mesh inside out
+        let mirror = Transform([-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+        let closed = cuboid([-1.0; 3], [1.0; 3]);
+        assert_eq!(colors(&closed, Some(&mirror)).1, 0);
+        assert_eq!(colors(&inverted(closed), Some(&mirror)).0, 0);
     }
 
     /// The same box as a mesh and as an implicit surface: the same pixels, depth and color.

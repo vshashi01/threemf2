@@ -1,7 +1,10 @@
 pub mod lines;
 pub mod triangles;
 
-pub use self::{lines::Lines, triangles::Triangles};
+pub use self::{
+    lines::Lines,
+    triangles::{TriangleConfig, Triangles},
+};
 
 use crate::euc::{math::WeightedSum, pipeline::CoordinateMode};
 

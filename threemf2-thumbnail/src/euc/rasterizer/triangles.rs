@@ -1,12 +1,25 @@
 use super::*;
 use crate::euc::pipeline::{CoordinateMode, YAxisDirection};
 
+/// How far outside of a triangle a pixel still belongs to it, as a fraction of the size of the
+/// target. More than the rounding errors, which grow with the size, so that a pixel on the edge
+/// between two triangles is never left out by both of them.
+const EDGE_TOLERANCE: f32 = 16.0 * f32::EPSILON;
+
+/// How triangles are drawn.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct TriangleConfig {
+    pub cull_mode: CullMode,
+    /// Whether the transform turns the triangles around, so that front faces look like back faces.
+    pub mirrored: bool,
+}
+
 /// A rasterizer that produces filled triangles.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Triangles;
 
 impl Rasterizer for Triangles {
-    type Config = CullMode;
+    type Config = TriangleConfig;
 
     #[inline]
     unsafe fn rasterize<V, I, B>(
@@ -14,7 +27,7 @@ impl Rasterizer for Triangles {
         mut vertices: I,
         _principal_x: bool,
         coords: CoordinateMode,
-        cull_mode: CullMode,
+        config: TriangleConfig,
         mut blitter: B,
     ) where
         V: Clone + WeightedSum,
@@ -25,7 +38,7 @@ impl Rasterizer for Triangles {
         let tgt_min = blitter.target_min();
         let tgt_max = blitter.target_max();
 
-        let cull_dir = match cull_mode {
+        let cull_dir = match config.cull_mode {
             CullMode::None => None,
             CullMode::Back => Some(1.0),
             CullMode::Front => Some(-1.0),
@@ -35,8 +48,11 @@ impl Rasterizer for Triangles {
             YAxisDirection::Down => [1.0f32, 1.0],
             YAxisDirection::Up => [1.0f32, -1.0],
         };
+        // The sign that the winding of front faces has
+        let front = if config.mirrored { -flip[1] } else { flip[1] };
 
         let [size_x, size_y] = tgt_size.map(|e| e as f32);
+        let front_tolerance = EDGE_TOLERANCE * size_x.max(size_y);
 
         let to_ndc = [
             [2.0 / size_x, 0.0, -1.0],
@@ -65,6 +81,13 @@ impl Rasterizer for Triangles {
                 sub(verts_euc[1], verts_euc[0]),
                 sub(verts_euc[2], verts_euc[0]),
             )[2];
+
+            // Back faces get no tolerance, or they would show around the outline of closed meshes
+            let edge_tolerance = if winding * front < 0.0 {
+                0.0
+            } else {
+                front_tolerance
+            };
 
             // Culling and correcting for winding
             let (verts_hom, verts_euc, verts_out) = if cull_dir
@@ -128,12 +151,14 @@ impl Rasterizer for Triangles {
                 ((verts_screen[0][0]
                     .max(verts_screen[1][0])
                     .max(verts_screen[2][0])
-                    + 1.) as usize)
+                    + 1.
+                    + edge_tolerance) as usize)
                     .clamp(screen_min[0], screen_max[0]),
                 ((verts_screen[0][1]
                     .max(verts_screen[1][1])
                     .max(verts_screen[2][1])
-                    + 1.) as usize)
+                    + 1.
+                    + edge_tolerance) as usize)
                     .clamp(screen_min[1], screen_max[1]),
             ];
 
@@ -180,6 +205,7 @@ impl Rasterizer for Triangles {
                     w_hom_dx,
                     w_hom_dy,
                     verts_out,
+                    edge_tolerance,
                     &mut blitter,
                 );
             } else {
@@ -193,6 +219,7 @@ impl Rasterizer for Triangles {
                     w_hom_dx,
                     w_hom_dy,
                     verts_out,
+                    edge_tolerance,
                     &mut blitter,
                 );
             }
@@ -213,8 +240,19 @@ impl Rasterizer for Triangles {
                 w_hom_dx: [f32; 3],
                 w_hom_dy: [f32; 3],
                 verts_out: [V; 3],
+                edge_tolerance: f32,
                 blitter: &mut B,
             ) {
+                // How much the weights change within the tolerance
+                let unbalanced = |w: [f32; 3]| [w[0], w[1], w[2] - w[0] - w[1]];
+                let (dx, dy) = (unbalanced(w_hom_dx), unbalanced(w_hom_dy));
+                let tolerance: [f32; 3] =
+                    core::array::from_fn(|i| -edge_tolerance * (dx[i].abs() + dy[i].abs()));
+                // Outside of the triangle, its plane can be far in front of it
+                let zs = verts_hom.map(|v| v[2] / v[3]);
+                let min_z = zs[0].min(zs[1]).min(zs[2]);
+                let max_z = zs[0].max(zs[1]).max(zs[2]);
+
                 (bounds_clamped_min[1]..bounds_clamped_max[1]).for_each(|y| {
                     let extent = [
                         bounds_clamped_max[0] - bounds_clamped_min[0],
@@ -248,24 +286,26 @@ impl Rasterizer for Triangles {
                         };
                         [
                             screen_clamp(row_bounds[0].floor(), bounds_clamped_min[0]),
-                            screen_clamp(row_bounds[1].ceil(), bounds_clamped_max[0]),
+                            // The pixel at the very end counts as well
+                            screen_clamp(row_bounds[1].ceil() + 1.0, bounds_clamped_max[0]),
                         ]
                     };
 
                     // Find the barycentric weights for the start of this row
-                    let mut w_hom = add(
-                        add(w_hom_origin, w_hom_dy.map(|e| e * y as f32)),
-                        w_hom_dx.map(|e| e * row_range[0] as f32),
-                    );
+                    let w_hom_row = add(w_hom_origin, w_hom_dy.map(|e| e * y as f32));
 
                     (row_range[0]..row_range[1]).for_each(|x| {
-                        // Calculate vertex weights to determine vs_out lerping and intersection
-                        let w_unbalanced = [w_hom[0], w_hom[1], w_hom[2] - w_hom[0] - w_hom[1]];
+                        // Calculate vertex weights to determine vs_out lerping and intersection. Adding them
+                        // up along the row would add up the rounding errors as well
+                        let w_hom = add(w_hom_row, w_hom_dx.map(|e| e * x as f32));
+                        let w_unbalanced = unbalanced(w_hom);
 
                         // Test the weights to determine whether the fragment is inside the triangle
-                        if let [true, true, true] = w_unbalanced.map(|e| e >= 0.0) {
+                        if (0..3).all(|i| w_unbalanced[i] >= tolerance[i]) {
                             // Calculate the interpolated z coordinate for the depth target
-                            let z = dot(verts_hom.map(|v| v[2]), w_unbalanced);
+                            let z = dot(verts_hom.map(|v| v[2]), w_unbalanced)
+                                .max(min_z)
+                                .min(max_z);
 
                             if (NO_VERTS_CLIPPED || coords.passes_z_clip(z))
                                 && blitter.test_fragment(x, y, z)
@@ -295,9 +335,6 @@ impl Rasterizer for Triangles {
                                 blitter.emit_fragment(x, y, get_v_data, z);
                             }
                         }
-
-                        // Update barycentric weight ready for the next fragment
-                        w_hom = add(w_hom, w_hom_dx);
                     });
                 });
             }
