@@ -1,3 +1,6 @@
+use std::fmt;
+use std::sync::Arc;
+
 use threemf2::model::domain::mesh::Mesh;
 use threemf2::model::domain::model::Model;
 use threemf2::model::domain::object::Object;
@@ -6,6 +9,7 @@ use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::ResourceId;
 use threemf2::package::Error;
 
+use crate::implicit::ImplicitSurface;
 use crate::rgba::Rgba;
 
 /// A mesh placed in a [`Scene`].
@@ -17,6 +21,25 @@ pub(crate) struct MeshEntry<'a> {
     pub color: Option<Rgba>,
 }
 
+/// An implicit surface placed in a [`Scene`].
+#[derive(Clone)]
+pub(crate) struct ImplicitEntry<'a> {
+    pub surface: Arc<dyn ImplicitSurface + 'a>,
+    pub transform: glam::Mat4,
+    /// `None` uses the mesh color of the configuration.
+    pub color: Option<Rgba>,
+}
+
+impl fmt::Debug for ImplicitEntry<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImplicitEntry")
+            .field("bounds", &self.surface.bounds())
+            .field("transform", &self.transform)
+            .field("color", &self.color)
+            .finish()
+    }
+}
+
 /// The objects to draw in a thumbnail, each with its own transform and an optional color.
 ///
 /// Build it from a model with [`Scene::from_model`], or start from an empty scene with
@@ -24,6 +47,7 @@ pub(crate) struct MeshEntry<'a> {
 #[derive(Debug, Default)]
 pub struct Scene<'a> {
     pub(crate) meshes: Vec<MeshEntry<'a>>,
+    pub(crate) implicits: Vec<ImplicitEntry<'a>>,
 }
 
 impl<'a> Scene<'a> {
@@ -73,9 +97,44 @@ impl<'a> Scene<'a> {
         self
     }
 
+    /// Adds an implicit surface, drawn with the mesh color of the configuration.
+    ///
+    /// Takes the surface itself or a reference to it.
+    pub fn with_implicit(
+        self,
+        surface: impl ImplicitSurface + 'a,
+        transform: Option<&Transform>,
+    ) -> Self {
+        self.add_implicit(Arc::new(surface), transform, None)
+    }
+
+    /// Adds an implicit surface with its own color.
+    pub fn with_colored_implicit(
+        self,
+        surface: impl ImplicitSurface + 'a,
+        transform: Option<&Transform>,
+        color: Rgba,
+    ) -> Self {
+        self.add_implicit(Arc::new(surface), transform, Some(color))
+    }
+
+    fn add_implicit(
+        mut self,
+        surface: Arc<dyn ImplicitSurface + 'a>,
+        transform: Option<&Transform>,
+        color: Option<Rgba>,
+    ) -> Self {
+        self.implicits.push(ImplicitEntry {
+            surface,
+            transform: to_mat4(transform),
+            color,
+        });
+        self
+    }
+
     /// Returns true if there is nothing in the scene.
     pub fn is_empty(&self) -> bool {
-        self.meshes.is_empty()
+        self.meshes.is_empty() && self.implicits.is_empty()
     }
 }
 

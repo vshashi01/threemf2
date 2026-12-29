@@ -9,7 +9,9 @@ use crate::camera::OrthographicCamera;
 use crate::euc::buffer::Buffer2d;
 use crate::euc::pipeline::Pipeline;
 use crate::lighting::Lighting;
+use crate::march::{MAX_STEPS, Marcher};
 use crate::mesh_pipeline::{ColoredMesh, VertexIn, WireframeMesh};
+use crate::ray::View;
 use crate::rgba::Rgba;
 use crate::scene::{Scene, vertex_position};
 
@@ -19,6 +21,7 @@ use image::codecs::png::PngEncoder;
 const DEFAULT_WIDTH: u32 = 256;
 const DEFAULT_HEIGHT: u32 = 256;
 const DEFAULT_PADDING: f32 = 0.001; // 1% padding
+const DEFAULT_IMPLICIT_STEPS: u32 = 256;
 
 /// Configuration for thumbnail generation
 #[derive(Debug, Clone, Copy)]
@@ -45,10 +48,13 @@ pub struct ThumbnailConfig {
     pub pitch_angle: f32,
     /// Aspect ratio of the camera
     pub aspect_ratio: f32,
-    /// Draws the wireframe of the mesh
+    /// Draws the wireframe of the mesh. Implicit surfaces have none and ignore it.
     pub enable_wireframe: bool,
-    /// Draws the surface of the mesh
+    /// Draws the surface of meshes and implicit surfaces
     pub enable_surface: bool,
+    /// Steps across the longest side of an implicit surface. More steps find thinner details but
+    /// take longer. Surfaces that know how fast their value changes do not use it.
+    pub implicit_steps: u32,
 }
 
 impl Default for ThumbnailConfig {
@@ -67,6 +73,7 @@ impl Default for ThumbnailConfig {
             aspect_ratio: 1.0,
             enable_wireframe: false,
             enable_surface: true,
+            implicit_steps: DEFAULT_IMPLICIT_STEPS,
         }
     }
 }
@@ -143,6 +150,12 @@ impl ThumbnailConfig {
         self.enable_surface = enable;
         self
     }
+
+    /// Sets the number of steps across the longest side of an implicit surface (1 to 8192)
+    pub fn with_implicit_steps(mut self, steps: u32) -> Self {
+        self.implicit_steps = steps.clamp(1, MAX_STEPS);
+        self
+    }
 }
 
 /// A generator for creating thumbnails from 3MF models
@@ -196,7 +209,7 @@ impl ThumbnailGenerator {
         let mut color_buffer = Buffer2d::fill([width, height], self.config.background_color);
         let mut depth_buffer = Buffer2d::fill([width, height], 1.0);
 
-        let bounding_box = self.calculate_bounding_box(scene);
+        let bounding_box = self.calculate_bounding_box(scene)?;
         if bounding_box.is_empty() {
             // Nothing is left to look at, for example only meshes without vertices
             return Ok((color_buffer, depth_buffer));
@@ -215,6 +228,7 @@ impl ThumbnailGenerator {
             light_dir: light_data.light_dir,
             camera_pos: camera.position(),
         };
+        let view = View::new(&camera_matrix, lighting, [width, height]);
 
         for entry in &scene.meshes {
             let mesh = entry.mesh;
@@ -228,15 +242,6 @@ impl ThumbnailGenerator {
                     normal_matrix: glam::Mat3::from_mat4(entry.transform.inverse().transpose()),
                     light_view_proj: light_data.light_view_proj,
                     lighting,
-                }
-                .render(&triangle_vertices, &mut color_buffer, &mut depth_buffer);
-            }
-
-            if self.config.enable_wireframe {
-                WireframeMesh {
-                    wireframe_color: self.config.wireframe_color,
-                    view_proj: camera_matrix,
-                    model: entry.transform,
                 }
                 .render(&triangle_vertices, &mut color_buffer, &mut depth_buffer);
             }
@@ -259,11 +264,49 @@ impl ThumbnailGenerator {
             }
         }
 
+        if self.config.enable_surface {
+            for entry in &scene.implicits {
+                let Some(marcher) = Marcher::new(&entry.surface, self.config.implicit_steps) else {
+                    continue;
+                };
+                let Some(local) = view.local(&entry.transform) else {
+                    continue;
+                };
+                view.draw(
+                    view.screen_rect(&entry.transform, &entry.surface.bounds()),
+                    entry.color.unwrap_or(self.config.mesh_color),
+                    &mut color_buffer,
+                    &mut depth_buffer,
+                    |x, y, end| {
+                        let hit = marcher.first_hit(&view.ray(&local, x, y), end)?;
+                        Some(local.hit_to_world(hit))
+                    },
+                );
+            }
+        }
+
+        // The wireframe comes last, so that every kind of surface can hide it
+        if self.config.enable_wireframe {
+            for entry in &scene.meshes {
+                WireframeMesh {
+                    wireframe_color: self.config.wireframe_color,
+                    view_proj: camera_matrix,
+                    model: entry.transform,
+                    depth_bias: wireframe_depth_bias(&camera_matrix, self.config.width),
+                }
+                .render(
+                    &triangle_vertices(entry.mesh)?,
+                    &mut color_buffer,
+                    &mut depth_buffer,
+                );
+            }
+        }
+
         Ok((color_buffer, depth_buffer))
     }
 
     /// Calculates the bounding box of everything in the scene
-    fn calculate_bounding_box(&self, scene: &Scene) -> BoundingBox {
+    fn calculate_bounding_box(&self, scene: &Scene) -> Result<BoundingBox, Error> {
         let mut total_bbox = BoundingBox::default();
 
         for entry in &scene.meshes {
@@ -277,7 +320,17 @@ impl ThumbnailGenerator {
             }
         }
 
-        total_bbox
+        for entry in &scene.implicits {
+            let bounds = entry.surface.bounds();
+            if !bounds.is_finite() {
+                return Err(Error::ThumbnailError(format!(
+                    "The bounds of an implicit surface are not finite: {bounds:?}"
+                )));
+            }
+            total_bbox.expand_to_include_bounds(&bounds, &entry.transform);
+        }
+
+        Ok(total_bbox)
     }
     /// Encodes the pixel buffer as a PNG image
     fn encode_png(&self, pixels: &[Rgba]) -> Result<Vec<u8>, Error> {
@@ -298,6 +351,15 @@ impl ThumbnailGenerator {
 
         Ok(output)
     }
+}
+
+/// Returns how much nearer the wireframe is drawn. A line is up to a pixel away from the edge it
+/// stands for, where a sloped surface already has another depth.
+fn wireframe_depth_bias(view_projection: &glam::Mat4, width: u32) -> f32 {
+    let clip_x_per_length = view_projection.row(0).truncate().length();
+    let depth_per_length = view_projection.row(2).truncate().length();
+    let pixel_size = 2.0 / (width.max(1) as f32 * clip_x_per_length);
+    2.0 * pixel_size * depth_per_length
 }
 
 /// Returns the corners of all triangles of the mesh, with the normals of the triangles.
@@ -380,7 +442,7 @@ mod tests {
         let package = ThreemfPackage::from_reader(reader, false).unwrap();
         let generator = ThumbnailGenerator::default();
         let scene = Scene::from_model(&package.root).unwrap();
-        let bbox = generator.calculate_bounding_box(&scene);
+        let bbox = generator.calculate_bounding_box(&scene).unwrap();
 
         let (center, size) = (bbox.center(), bbox.delta());
 
@@ -638,5 +700,373 @@ mod tests {
 
         assert!(result.is_err());
         assert!(matches!(result, Err(Error::ThumbnailError(_))));
+    }
+}
+
+#[cfg(test)]
+mod implicit_tests {
+    use glam::{DVec3, Vec3};
+    use pretty_assertions::assert_eq;
+    use threemf2::model::domain::transform::Transform;
+
+    use super::*;
+    use crate::euc::texture::Texture;
+    use crate::implicit::{Bounds, ImplicitSurface, from_fn};
+    use crate::test_util::{box_mesh, distortion, mesh, translation};
+
+    const BACKGROUND: Rgba = Rgba([255, 0, 0, 255]);
+    const BLUE: Rgba = Rgba([0, 0, 255, 255]);
+    const GREEN: Rgba = Rgba([0, 255, 0, 255]);
+
+    struct Sphere {
+        radius: f32,
+        slope: Option<f32>,
+    }
+
+    impl ImplicitSurface for Sphere {
+        fn value(&self, p: [f32; 3]) -> f32 {
+            Vec3::from(p).length() - self.radius
+        }
+
+        fn bounds(&self) -> Bounds {
+            Bounds::new([-self.radius; 3], [self.radius; 3])
+        }
+
+        fn max_slope(&self) -> Option<f32> {
+            self.slope
+        }
+    }
+
+    fn generator() -> ThumbnailGenerator {
+        ThumbnailGenerator::new(ThumbnailConfig::default().with_camera_angles(-135.0, 30.0))
+    }
+
+    fn view(generator: &ThumbnailGenerator, scene: &Scene) -> View {
+        let bbox = generator.calculate_bounding_box(scene).unwrap();
+        let mut camera = OrthographicCamera::looking_at(bbox.center())
+            .with_angles(generator.config.yaw_angle, generator.config.pitch_angle);
+        camera.fit_to_bounds(bbox.delta(), generator.config.padding);
+        let lighting = Lighting {
+            light_dir: Vec3::X,
+            camera_pos: Vec3::ZERO,
+        };
+        View::new(&camera.view_projection_matrix(), lighting, [256, 256])
+    }
+
+    fn drawn(depth: &Buffer2d<f32>) -> usize {
+        depth.raw().iter().filter(|d| **d < 1.0).count()
+    }
+
+    /// Compares a sphere, placed with a transform, with its exact outline and depth.
+    fn check_sphere(sphere: Sphere, transform: Option<&Transform>) {
+        let generator = generator();
+        let scene = Scene::new().with_implicit(&sphere, transform);
+        let (_, depth) = generator.render_buffers(&scene).unwrap();
+        let view = view(&generator, &scene);
+        let local = view.local(&scene.implicits[0].transform).unwrap();
+
+        let mut hits = 0;
+        for y in 0..256 {
+            for x in 0..256 {
+                let ray = view.ray(&local, x, y);
+                let (a, b) = (
+                    ray.direction.length_squared(),
+                    ray.origin.dot(ray.direction),
+                );
+                let radius = sphere.radius as f64;
+                let c = ray.origin.length_squared() - radius * radius;
+                let discriminant = b * b - a * c;
+                // How deep the ray goes into the sphere, to leave out rays that only touch it
+                let inside = radius - (ray.origin - ray.direction * (b / a)).length();
+                let actual = depth.read([x, y]) as f64;
+                if inside > radius * 1e-3 {
+                    let expected = (-b - discriminant.sqrt()) / a;
+                    assert!(
+                        (actual - expected).abs() < 1e-5,
+                        "{x}, {y}: {actual} instead of {expected}"
+                    );
+                    hits += 1;
+                } else if inside < -radius * 1e-3 {
+                    assert_eq!(actual, 1.0, "{x}, {y}");
+                }
+            }
+        }
+        assert!(hits > 5000);
+    }
+
+    #[test]
+    fn test_sphere_with_fixed_steps() {
+        check_sphere(
+            Sphere {
+                radius: 20.0,
+                slope: None,
+            },
+            None,
+        );
+    }
+
+    #[test]
+    fn test_sphere_with_known_slope() {
+        check_sphere(
+            Sphere {
+                radius: 20.0,
+                slope: Some(1.0),
+            },
+            None,
+        );
+    }
+
+    #[test]
+    fn test_small_sphere() {
+        check_sphere(
+            Sphere {
+                radius: 0.01,
+                slope: Some(1.0),
+            },
+            None,
+        );
+    }
+
+    #[test]
+    fn test_distorted_sphere() {
+        for slope in [None, Some(1.0)] {
+            check_sphere(
+                Sphere {
+                    radius: 20.0,
+                    slope,
+                },
+                Some(&distortion()),
+            );
+        }
+    }
+
+    /// A small mesh used to be cut away by the planes of the camera.
+    #[test]
+    fn test_small_mesh_is_drawn() {
+        let cube = box_mesh([-0.5; 3], [0.5; 3]);
+        let scene = Scene::new().with_mesh(&cube, None);
+        let (_, depth) = generator().render_buffers(&scene).unwrap();
+        assert!(drawn(&depth) > 10_000);
+    }
+
+    /// The same box as a mesh and as an implicit surface: the same pixels, depth and color.
+    #[test]
+    fn test_box_matches_mesh() {
+        // At rounder angles, the edges run exactly through the sample points
+        let generator =
+            ThumbnailGenerator::new(ThumbnailConfig::default().with_camera_angles(-131.0, 27.0));
+        let cube = box_mesh([-10.0; 3], [10.0; 3]);
+        let bounds = Bounds::new([-11.0; 3], [11.0; 3]);
+        let implicit =
+            from_fn(bounds, |p| Vec3::from(p).abs().max_element() - 10.0).with_max_slope(1.0);
+        // An empty surface makes the camera the same for both
+        let empty = from_fn(bounds, |_| 1.0);
+
+        for transform in [None, Some(&distortion())] {
+            let of_mesh = Scene::new()
+                .with_mesh(&cube, transform)
+                .with_implicit(&empty, transform);
+            let of_implicit = Scene::new().with_implicit(&implicit, transform);
+            let (mesh_color, mesh_depth) = generator.render_buffers(&of_mesh).unwrap();
+            let (color, depth) = generator.render_buffers(&of_implicit).unwrap();
+
+            let mut outline = 0;
+            let mut other_color = 0;
+            for i in 0..depth.raw().len() {
+                let (a, b) = (mesh_depth.raw()[i], depth.raw()[i]);
+                if (a < 1.0) != (b < 1.0) {
+                    outline += 1;
+                    continue;
+                }
+                assert!((a - b).abs() < 1e-5, "{a} and {b}");
+                let (a, b) = (mesh_color.raw()[i].0, color.raw()[i].0);
+                if (0..4).any(|c| a[c].abs_diff(b[c]) > 3) {
+                    other_color += 1;
+                }
+            }
+            assert!(outline < 10, "{outline} pixels of the outline differ");
+            // The rasterizer blends the colors along edges
+            assert!(other_color < 700, "{other_color} colors differ");
+        }
+    }
+
+    /// A mesh and an implicit surface that pass through each other: at every pixel, the nearer one
+    /// of the two is drawn.
+    #[test]
+    fn test_mesh_and_implicit_hide_each_other() {
+        let plate = box_mesh([-20.0, -20.0, -1.0], [20.0, 20.0, 1.0]);
+        let sphere = Sphere {
+            radius: 12.0,
+            slope: Some(1.0),
+        };
+        let bounds = Bounds::new([-20.0; 3], [20.0; 3]);
+        let empty = from_fn(bounds, |_| 1.0);
+        let base = || Scene::new().with_implicit(&empty, None);
+
+        let (_, plate_depth) = generator()
+            .render_buffers(&base().with_mesh(&plate, None))
+            .unwrap();
+        let (_, sphere_depth) = generator()
+            .render_buffers(&base().with_implicit(&sphere, None))
+            .unwrap();
+        let mesh_first = base()
+            .with_colored_mesh(&plate, None, BLUE)
+            .with_colored_implicit(&sphere, None, GREEN);
+        let implicit_first = base()
+            .with_colored_implicit(&sphere, None, GREEN)
+            .with_colored_mesh(&plate, None, BLUE);
+
+        for scene in [mesh_first, implicit_first] {
+            let (color, depth) = generator().render_buffers(&scene).unwrap();
+            let mut counts = [0; 2];
+            for i in 0..depth.raw().len() {
+                let (plate, sphere) = (plate_depth.raw()[i], sphere_depth.raw()[i]);
+                assert_eq!(depth.raw()[i], plate.min(sphere));
+                let Rgba([_, green, blue, _]) = color.raw()[i];
+                if sphere < plate {
+                    assert_eq!(blue, 0);
+                    counts[0] += 1;
+                } else if plate < 1.0 {
+                    assert_eq!(green, 0);
+                    counts[1] += 1;
+                }
+            }
+            assert!(counts[0] > 1000 && counts[1] > 1000, "{counts:?}");
+        }
+    }
+
+    /// Edges behind a surface stay hidden, edges in front of it are drawn.
+    #[test]
+    fn test_wireframe_is_hidden_behind_surfaces() {
+        let generator = ThumbnailGenerator::new(
+            ThumbnailConfig::default()
+                .with_camera_angles(0.0, 0.0)
+                .with_wireframe(true)
+                .with_wireframe_color(255, 255, 255, 255),
+        );
+        let sphere = Sphere {
+            radius: 10.0,
+            slope: Some(1.0),
+        };
+        // A narrow triangle, seen from its side at x = -20 (in front) or x = 20 (behind)
+        let triangle = mesh(
+            &[[0.0, -1.0, -5.0], [0.0, 1.0, -5.0], [0.0, 0.0, 5.0]],
+            &[[0, 1, 2]],
+        );
+        let white = |x: f64| {
+            let scene = Scene::new()
+                .with_implicit(&sphere, None)
+                .with_mesh(&triangle, Some(&translation(x, 0.0, 0.0)));
+            let (color, _) = generator.render_buffers(&scene).unwrap();
+            let white = Rgba([255; 4]);
+            color.raw().iter().filter(|c| **c == white).count()
+        };
+
+        assert!(white(-20.0) > 50);
+        assert_eq!(white(20.0), 0);
+    }
+
+    /// The front of the box is a flat face where it cuts through the solid.
+    #[test]
+    fn test_surface_is_capped_at_its_box() {
+        let solid = from_fn(Bounds::new([-10.0; 3], [10.0; 3]), |_| -1.0);
+        let cube = box_mesh([-10.0; 3], [10.0; 3]);
+        let (color, depth) = generator()
+            .render_buffers(&Scene::new().with_implicit(&solid, None))
+            .unwrap();
+        let (mesh_color, mesh_depth) = generator()
+            .render_buffers(&Scene::new().with_mesh(&cube, None))
+            .unwrap();
+
+        let mut different = 0;
+        for i in 0..depth.raw().len() {
+            let (a, b) = (mesh_color.raw()[i].0, color.raw()[i].0);
+            if (depth.raw()[i] - mesh_depth.raw()[i]).abs() > 1e-5
+                || (0..4).any(|c| a[c].abs_diff(b[c]) > 3)
+            {
+                different += 1;
+            }
+        }
+        assert!(different < 700, "{different} pixels differ");
+    }
+
+    #[test]
+    fn test_empty_and_undefined_surfaces_draw_nothing() {
+        let bounds = Bounds::new([-10.0; 3], [10.0; 3]);
+        let functions: [fn([f32; 3]) -> f32; 3] = [|_| 1.0, |_| f32::NAN, |_| 0.0];
+        for function in functions {
+            let surface = from_fn(bounds, function);
+            let (color, depth) = generator()
+                .render_buffers(&Scene::new().with_implicit(&surface, None))
+                .unwrap();
+            assert_eq!(drawn(&depth), 0);
+            assert!(color.raw().iter().all(|c| *c == BACKGROUND));
+        }
+
+        // A box without any points leaves nothing to look at
+        let empty = from_fn(Bounds::new([1.0; 3], [-1.0; 3]), |_| -1.0);
+        let (_, depth) = generator()
+            .render_buffers(&Scene::new().with_implicit(&empty, None))
+            .unwrap();
+        assert_eq!(drawn(&depth), 0);
+    }
+
+    /// Only half of the sphere is defined.
+    #[test]
+    fn test_partly_undefined_surface() {
+        let half = from_fn(Bounds::new([-10.0; 3], [10.0; 3]), |p| {
+            if p[2] > 0.0 {
+                f32::NAN
+            } else {
+                Vec3::from(p).length() - 9.0
+            }
+        });
+        let generator = generator();
+        let scene = Scene::new().with_implicit(&half, None);
+        let (_, depth) = generator.render_buffers(&scene).unwrap();
+        let view = view(&generator, &scene);
+        let local = view.local(&glam::Mat4::IDENTITY).unwrap();
+
+        assert!(drawn(&depth) > 1000);
+        for y in 0..256 {
+            for x in 0..256 {
+                let depth = depth.read([x, y]) as f64;
+                if depth < 1.0 {
+                    let point: DVec3 = view.ray(&local, x, y).at(depth);
+                    assert!(point.z < 1e-3 && point.length() < 9.001, "{point}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_min_feature_size_finds_thin_walls() {
+        let wall = from_fn(Bounds::new([-10.0; 3], [10.0; 3]), |p| {
+            (p[0] - 0.123).abs() - 0.02
+        });
+        let count = |wall: &dyn ImplicitSurface| {
+            let scene = Scene::new().with_implicit(wall, None);
+            drawn(&generator().render_buffers(&scene).unwrap().1)
+        };
+        let (coarse, fine) = (count(&wall), count(&wall.with_min_feature_size(0.04)));
+        assert!(fine > 5000 && coarse < fine * 9 / 10, "{coarse}, {fine}");
+    }
+
+    #[test]
+    fn test_infinite_bounds_are_an_error() {
+        let surface = from_fn(Bounds::new([f32::NEG_INFINITY; 3], [1.0; 3]), |_| -1.0);
+        let result = generator().render(&Scene::new().with_implicit(&surface, None));
+        assert!(matches!(result, Err(Error::ThumbnailError(_))));
+    }
+
+    #[test]
+    fn test_flattened_surface_draws_nothing() {
+        let sphere = Sphere {
+            radius: 10.0,
+            slope: None,
+        };
+        let flat = Transform([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let scene = Scene::new().with_implicit(&sphere, Some(&flat));
+        assert_eq!(drawn(&generator().render_buffers(&scene).unwrap().1), 0);
     }
 }

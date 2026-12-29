@@ -1,5 +1,7 @@
 use glam::Vec3;
 
+use crate::implicit::Bounds;
+
 use core::f32;
 use std::fmt::Debug;
 
@@ -45,6 +47,19 @@ impl BoundingBox {
     pub fn expand_to_include(&mut self, point: &Vec3) {
         self.min = self.min.min(*point);
         self.max = self.max.max(*point);
+    }
+
+    /// Includes a transformed box, unless it is empty.
+    pub fn expand_to_include_bounds(&mut self, bounds: &Bounds, transform: &glam::Mat4) {
+        let local = BoundingBox {
+            min: bounds.min.into(),
+            max: bounds.max.into(),
+        };
+        if !local.is_empty() {
+            for corner in local.corners() {
+                self.expand_to_include(&transform.transform_point3(corner));
+            }
+        }
     }
 
     pub fn corners(&self) -> [Vec3; 8] {

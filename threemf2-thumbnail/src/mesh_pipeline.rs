@@ -175,6 +175,8 @@ pub struct WireframeMesh {
     pub model: glam::Mat4,
     pub view_proj: glam::Mat4,
     pub wireframe_color: Rgba,
+    /// How much nearer the lines are drawn, so that surfaces do not hide their own edges.
+    pub depth_bias: f32,
 }
 
 impl<'r> Pipeline<'r> for WireframeMesh {
@@ -188,6 +190,11 @@ impl<'r> Pipeline<'r> for WireframeMesh {
 
     type Pixel = Rgba;
 
+    fn depth_mode(&self) -> DepthMode {
+        // Hidden edges are left out, but edges do not hide anything themselves
+        DepthMode::LESS_PASS
+    }
+
     fn coordinate_mode(&self) -> CoordinateMode {
         CoordinateMode::OPENGL
     }
@@ -197,9 +204,13 @@ impl<'r> Pipeline<'r> for WireframeMesh {
         let world_pos = self.model * local_pos;
         let clip_pos = self.view_proj * world_pos;
 
-        //ToDo: consider introducing Wireframe bias to reduce the problem with Z fighting.
         (
-            [clip_pos.x, clip_pos.y, clip_pos.z, clip_pos.w],
+            [
+                clip_pos.x,
+                clip_pos.y,
+                clip_pos.z - self.depth_bias,
+                clip_pos.w,
+            ],
             WireframeVertexOut {
                 world_pos: glam::Vec3::new(world_pos.x, world_pos.y, world_pos.z),
                 vertex_color: self.wireframe_color,
