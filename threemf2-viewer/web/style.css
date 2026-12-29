@@ -95,6 +95,37 @@ main { display: flex; flex: 1; min-height: 0; }
   #tree { width: auto; max-height: 30%; border-right: 0; border-bottom: 1px solid var(--line); }
 }
 canvas { position: absolute; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#view-cube {
+  --cube: 64px;
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  /* Room for the corners when it is turned */
+  padding: calc(var(--cube) * 0.375);
+  touch-action: none;
+  user-select: none;
+  cursor: pointer;
+}
+.outdated ~ #view-cube { display: none; }
+.cube { position: relative; width: var(--cube); height: var(--cube); transform-style: preserve-3d; }
+.side {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template: 1fr 2.4fr 1fr / 1fr 2.4fr 1fr;
+  background: var(--panel);
+  border: 1px solid var(--control-line);
+  backface-visibility: hidden;
+}
+.side .active { background: color-mix(in srgb, var(--focus) 45%, var(--panel)); }
+.side span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  pointer-events: none;
+}
 canvas.outdated { visibility: hidden; }
 canvas:active { cursor: grabbing; }
 canvas:focus-visible { outline-offset: -2px; }

@@ -35,6 +35,9 @@ The browser needs WebGPU, and only offers it to pages from `localhost` or over H
 | Select | Click, or Ctrl and click for several | Tap | `Esc` for nothing |
 | Look at the selection, or everything | Double click | Double tap | `f` |
 
+The cube in the corner shows from where the camera looks. Click a side, edge or corner of it to look from there, or
+drag it to turn the view. The zoom stays the same if you changed it. Otherwise, everything is fitted into the view.
+
 The page is light or dark like the system, unless another theme is chosen in the bar.
 
 ## Modes

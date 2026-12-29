@@ -35,6 +35,8 @@ pub struct Viewer {
     /// The normal and position of the section view.
     section: Option<([f32; 3], f32)>,
     perspective: bool,
+    /// Whether everything was fitted into the view, and it was not moved or zoomed since.
+    is_fitted: bool,
     settings: Settings,
 }
 
@@ -100,6 +102,7 @@ impl Viewer {
             layers: None,
             section: None,
             perspective: false,
+            is_fitted: true,
             settings: Settings {
                 transparency: true,
                 ..Default::default()
@@ -369,6 +372,7 @@ impl Viewer {
             .filter(|b| ranges.iter().any(|range| range.contains(&b.node)))
             .map(|b| (b.min, b.max))
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        self.is_fitted = around.is_none();
         match around {
             Some((min, max)) => camera.fit_box(min, max, aspect_ratio),
             None => camera.fit(aspect_ratio),
@@ -431,6 +435,7 @@ impl Viewer {
     pub fn pan(&mut self, right: f32, up: f32) {
         if let Some(camera) = &mut self.camera {
             camera.pan(right, up);
+            self.is_fitted = false;
         }
     }
 
@@ -439,6 +444,7 @@ impl Viewer {
     pub fn zoom(&mut self, factor: f32, x: f32, y: f32) {
         if let Some(camera) = &mut self.camera {
             camera.zoom(factor, Vec2::new(x, y));
+            self.is_fitted = false;
         }
     }
 
@@ -450,6 +456,24 @@ impl Viewer {
         if let Some(camera) = &mut self.camera {
             camera.set_angles(yaw, pitch);
             camera.fit(aspect_ratio);
+            self.is_fitted = true;
+        }
+    }
+
+    /// Returns the yaw and pitch of the camera in degrees, or nothing if nothing is shown.
+    pub fn angles(&self) -> Option<Vec<f32>> {
+        self.camera.map(|camera| camera.angles().to_vec())
+    }
+
+    /// Turns the camera around the scene to the given angles in degrees, see `setView`. If the
+    /// whole scene was fitted into the view, it still is, unless the view was moved or zoomed since.
+    #[wasm_bindgen(js_name = setAngles)]
+    pub fn set_angles(&mut self, yaw: f32, pitch: f32) {
+        if let Some(camera) = &mut self.camera {
+            camera.set_angles(yaw, pitch);
+            if self.is_fitted {
+                self.fit();
+            }
         }
     }
 
@@ -458,6 +482,7 @@ impl Viewer {
         let aspect_ratio = self.aspect_ratio();
         if let Some(camera) = &mut self.camera {
             camera.fit(aspect_ratio);
+            self.is_fitted = true;
         }
     }
 
@@ -549,6 +574,7 @@ impl Viewer {
         camera.set_perspective(self.perspective);
         camera.fit(self.aspect_ratio());
         self.camera = Some(camera);
+        self.is_fitted = true;
         self.bounds = Some(*bounds);
         self.update_section();
         self.selection = Selection {

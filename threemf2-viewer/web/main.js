@@ -1,4 +1,5 @@
 import init, { Viewer } from "./pkg/threemf2_viewer.js";
+import { createViewCube } from "./view-cube.js";
 
 const element = (id) => document.getElementById(id);
 const canvas = element("canvas");
@@ -8,6 +9,8 @@ const SMOOTHING = 3;
 // While something moves, the image gets coarser until it can be drawn in this time
 const FRAME_TIME = 25;
 const SETTLE_TIME = 150;
+// How long the camera takes to turn to what was clicked on the cube
+const TURN_TIME = 300;
 
 let viewer;
 // The viewer cannot be used while it loads or draws. Changes are kept until it is ready
@@ -49,6 +52,7 @@ async function draw() {
       const start = performance.now();
       const smooth = settled && changes.length === 0;
       changes.splice(0).forEach((apply) => apply(viewer));
+      updateCube(viewer.angles());
       resize(smooth ? 1 : scale);
       viewer.setSmoothing(smooth ? SMOOTHING : 1);
       viewer.render();
@@ -397,6 +401,7 @@ element("object").addEventListener("change", showChoice);
 
 element("view").addEventListener("change", ({ target }) => {
   const [yaw, pitch] = target.value.split(",").map(Number);
+  turn = undefined;
   change((viewer) => viewer.setView(yaw, pitch));
   target.value = "";
 });
@@ -420,6 +425,40 @@ for (const [id, set] of [
 }
 
 element("see-through").addEventListener("click", toggleSeeThrough);
+
+// ---- The view cube
+
+// The turn that is going on, until it is done or something else moves the camera
+let turn;
+
+/// Turns the camera to the given angles over a short time.
+function turnTo(yaw, pitch) {
+  const current = {};
+  turn = current;
+  const time = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : TURN_TIME;
+  const start = performance.now();
+  let from;
+  const step = (viewer) => {
+    if (turn !== current) return;
+    from ??= viewer.angles();
+    if (!from) return;
+    const done = time > 0 ? Math.min(1, (performance.now() - start) / time) : 1;
+    // Slower at the start and the end
+    const part = done * done * (3 - 2 * done);
+    viewer.setAngles(from[0] + (yaw - from[0]) * part, from[1] + (pitch - from[1]) * part);
+    if (done < 1) change(step);
+    else turn = undefined;
+  };
+  change(step);
+}
+
+const updateCube = createViewCube(element("view-cube"), {
+  turnTo,
+  orbit: (dx, dy) => {
+    turn = undefined;
+    change((viewer) => viewer.orbit(-dx, dy));
+  },
+});
 
 // ---- The section view
 
@@ -523,6 +562,7 @@ function fromMiddle(x, y) {
 }
 
 canvas.addEventListener("pointerdown", (event) => {
+  turn = undefined;
   canvas.setPointerCapture(event.pointerId);
   const isClick = pointers.size === 0 && event.button === 0;
   click = isClick ? { x: event.clientX, y: event.clientY } : undefined;
@@ -593,6 +633,7 @@ canvas.addEventListener("keydown", (event) => {
   const action = event.ctrlKey || event.metaKey ? undefined : actions[event.key];
   if (action) {
     event.preventDefault();
+    turn = undefined;
     change(action);
   }
 });
