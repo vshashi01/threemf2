@@ -2,6 +2,9 @@ use glam::{Mat4, Vec3};
 
 use crate::bbox::BoundingBox;
 
+/// Distance of the camera from the point it looks at.
+const CAMERA_DISTANCE: f32 = 10.0;
+
 #[derive(Debug, Clone, Copy)]
 pub struct OrthographicCamera {
     target: Vec3,
@@ -56,8 +59,9 @@ impl OrthographicCamera {
         self.view_width = diagonal.max(max_dimension);
         self.view_height = self.view_width / self.aspect_ratio;
         let depth = bounds_size.length() * padding_factor + 1.0;
-        self.far = depth;
-        self.near = -depth;
+        // The planes are measured from the camera, the bounds from its target
+        self.far = CAMERA_DISTANCE + depth;
+        self.near = CAMERA_DISTANCE - depth;
     }
 
     pub fn view_projection_matrix(&self) -> Mat4 {
@@ -82,7 +86,7 @@ impl OrthographicCamera {
             self.pitch.sin(),
         )
         .normalize();
-        self.target - direction * 10.0
+        self.target - direction * CAMERA_DISTANCE
     }
 
     pub fn get_directional_light_data(

@@ -72,6 +72,11 @@ impl BoundingBox {
         box_wireframe_indices
     }
 
+    /// Returns true if the box contains no point.
+    pub fn is_empty(&self) -> bool {
+        !self.min.cmple(self.max).all()
+    }
+
     pub fn delta(&self) -> Vec3 {
         self.max - self.min
     }

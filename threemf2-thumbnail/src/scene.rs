@@ -1,0 +1,170 @@
+use threemf2::model::domain::mesh::Mesh;
+use threemf2::model::domain::model::Model;
+use threemf2::model::domain::object::Object;
+use threemf2::model::domain::resources::Resources;
+use threemf2::model::domain::transform::Transform;
+use threemf2::model::domain::types::ResourceId;
+use threemf2::package::Error;
+
+use crate::rgba::Rgba;
+
+/// A mesh placed in a [`Scene`].
+#[derive(Debug, Clone)]
+pub(crate) struct MeshEntry<'a> {
+    pub mesh: &'a Mesh,
+    pub transform: glam::Mat4,
+    /// `None` uses the mesh color of the configuration.
+    pub color: Option<Rgba>,
+}
+
+/// The objects to draw in a thumbnail, each with its own transform and an optional color.
+///
+/// Build it from a model with [`Scene::from_model`], or start from an empty scene with
+/// [`Scene::new`]. A transform of `None` leaves the object where it is.
+#[derive(Debug, Default)]
+pub struct Scene<'a> {
+    pub(crate) meshes: Vec<MeshEntry<'a>>,
+}
+
+impl<'a> Scene<'a> {
+    /// Creates an empty scene.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates a scene with everything the build items of the model refer to.
+    pub fn from_model(model: &'a Model) -> Result<Self, Error> {
+        let mut scene = Self::new();
+        let mut collector = Collector {
+            resources: &model.resources,
+            path: Vec::new(),
+        };
+
+        for item in &model.build.item {
+            let transform = to_mat4(item.transform.as_ref());
+            collector.collect_object(&mut scene, item.objectid, transform)?;
+        }
+
+        Ok(scene)
+    }
+
+    /// Adds a mesh, drawn with the mesh color of the configuration.
+    pub fn with_mesh(mut self, mesh: &'a Mesh, transform: Option<&Transform>) -> Self {
+        self.meshes.push(MeshEntry {
+            mesh,
+            transform: to_mat4(transform),
+            color: None,
+        });
+        self
+    }
+
+    /// Adds a mesh with its own color.
+    pub fn with_colored_mesh(
+        mut self,
+        mesh: &'a Mesh,
+        transform: Option<&Transform>,
+        color: Rgba,
+    ) -> Self {
+        self.meshes.push(MeshEntry {
+            mesh,
+            transform: to_mat4(transform),
+            color: Some(color),
+        });
+        self
+    }
+
+    /// Returns true if there is nothing in the scene.
+    pub fn is_empty(&self) -> bool {
+        self.meshes.is_empty()
+    }
+}
+
+/// Collects the objects of a model into a [`Scene`].
+struct Collector<'a> {
+    resources: &'a Resources,
+    /// The objects being collected, from the build item down, to find loops of references.
+    path: Vec<ResourceId>,
+}
+
+impl<'a> Collector<'a> {
+    fn find_object(&self, id: ResourceId) -> Result<&'a Object, Error> {
+        find_object(self.resources, id)
+    }
+
+    /// Collects an object and, recursively, its components.
+    fn collect_object(
+        &mut self,
+        scene: &mut Scene<'a>,
+        id: ResourceId,
+        transform: glam::Mat4,
+    ) -> Result<(), Error> {
+        let object = self.find_object(id)?;
+        self.enter(id)?;
+
+        if let Some(mesh) = object.get_mesh() {
+            scene.meshes.push(MeshEntry {
+                mesh,
+                transform,
+                color: None,
+            });
+        }
+
+        if let Some(components) = object.get_components_object() {
+            for component in &components.component {
+                let component_transform = to_mat4(component.transform.as_ref());
+                self.collect_object(scene, component.objectid, transform * component_transform)?;
+            }
+        }
+
+        self.path.pop();
+        Ok(())
+    }
+
+    /// Adds an object to the current path of references, unless it is already on it.
+    fn enter(&mut self, id: ResourceId) -> Result<(), Error> {
+        if self.path.contains(&id) {
+            return Err(Error::ThumbnailError(format!(
+                "Object with ID {id} refers back to itself"
+            )));
+        }
+        self.path.push(id);
+        Ok(())
+    }
+}
+
+fn find_object(resources: &Resources, id: ResourceId) -> Result<&Object, Error> {
+    resources
+        .object
+        .iter()
+        .find(|o| o.id == id)
+        .ok_or_else(|| Error::ResourceNotFound(format!("Object with ID {id} not found")))
+}
+
+/// Converts a 3MF transform to a matrix; no transform is the identity.
+pub(crate) fn to_mat4(transform: Option<&Transform>) -> glam::Mat4 {
+    let Some(Transform(t)) = transform else {
+        return glam::Mat4::IDENTITY;
+    };
+    let column = |i: usize, w: f32| [t[i] as f32, t[i + 1] as f32, t[i + 2] as f32, w];
+    glam::Mat4::from_cols_array_2d(&[
+        column(0, 0.0),
+        column(3, 0.0),
+        column(6, 0.0),
+        column(9, 1.0),
+    ])
+}
+
+/// Returns a vertex of the mesh, or an error if the index is out of range.
+pub(crate) fn vertex_position(mesh: &Mesh, index: u32) -> Result<glam::Vec3, Error> {
+    let vertex = mesh.vertices.vertex.get(index as usize).ok_or_else(|| {
+        Error::ThumbnailError(format!(
+            "Vertex index {index} is out of range: the mesh has {} vertices",
+            mesh.vertices.vertex.len()
+        ))
+    })?;
+    Ok(glam::Vec3::new(
+        vertex.x.value() as f32,
+        vertex.y.value() as f32,
+        vertex.z.value() as f32,
+    ))
+}

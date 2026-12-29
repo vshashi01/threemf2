@@ -1,8 +1,5 @@
 use threemf2::model::domain::mesh::Mesh;
 use threemf2::model::domain::model::Model;
-use threemf2::model::domain::resources::Resources;
-use threemf2::model::domain::transform::Transform;
-use threemf2::model::domain::types::ResourceId;
 use threemf2::package::Error;
 use threemf2::package::domain::thumbnail_handle::{ImageFormat, ThumbnailHandle};
 
@@ -11,8 +8,10 @@ use crate::beam_lattice_pipeline::{BeamVertexIn, ColoredBeamLattice};
 use crate::camera::OrthographicCamera;
 use crate::euc::buffer::Buffer2d;
 use crate::euc::pipeline::Pipeline;
+use crate::lighting::Lighting;
 use crate::mesh_pipeline::{ColoredMesh, VertexIn, WireframeMesh};
 use crate::rgba::Rgba;
+use crate::scene::{Scene, vertex_position};
 
 use image::ImageEncoder;
 use image::codecs::png::PngEncoder;
@@ -160,79 +159,75 @@ impl ThumbnailGenerator {
 
     /// Generates a thumbnail from a 3MF model
     ///
+    /// This is a shortcut for [`Scene::from_model`] followed by [`Self::render`].
+    ///
     /// # Arguments
     /// * `model` - The 3MF model to render
     ///
     /// # Returns
     /// A `ThumbnailHandle` containing the PNG-encoded thumbnail image
     pub fn generate(&self, model: &Model) -> Result<ThumbnailHandle, Error> {
-        // Collect all meshes with their transforms from the model
-        let meshes_with_transforms = self.collect_meshes(model)?;
+        self.render(&Scene::from_model(model)?)
+    }
 
-        if meshes_with_transforms.is_empty() {
+    /// Renders a scene
+    ///
+    /// # Returns
+    /// A `ThumbnailHandle` containing the PNG-encoded thumbnail image
+    pub fn render(&self, scene: &Scene) -> Result<ThumbnailHandle, Error> {
+        let (color_buffer, _) = self.render_buffers(scene)?;
+
+        Ok(ThumbnailHandle {
+            data: self.encode_png(color_buffer.raw())?,
+            format: ImageFormat::Png,
+        })
+    }
+
+    /// Renders a scene into a color and a depth buffer.
+    fn render_buffers(&self, scene: &Scene) -> Result<(Buffer2d<Rgba>, Buffer2d<f32>), Error> {
+        if scene.is_empty() {
             return Err(Error::ThumbnailError(
                 "Model contains no renderable geometry".to_string(),
             ));
         }
 
-        // Calculate bounding box of all transformed vertices
-        let bounding_box = self.calculate_bounding_box(&meshes_with_transforms);
-        let (center, size) = self.get_bounding_box_size(&bounding_box);
-
-        // Setup camera with auto-fit
-        let mut camera = OrthographicCamera::looking_at(center)
-            .with_angles(self.config.yaw_angle, self.config.pitch_angle)
-            .with_zoom_factor(self.config.zoom_factor)
-            .with_aspect_ratio(self.config.aspect_ratio);
-
-        camera.fit_to_bounds(size, self.config.padding);
-        let camera_matrix = camera.view_projection_matrix();
-
-        let light_data = camera.get_directional_light_data(&bounding_box, 10.0, 0.5);
-        // Create render buffers
         let width = self.config.width as usize;
         let height = self.config.height as usize;
         let mut color_buffer = Buffer2d::fill([width, height], self.config.background_color);
         let mut depth_buffer = Buffer2d::fill([width, height], 1.0);
 
-        for (mesh, transform) in meshes_with_transforms {
-            let mut triangle_vertices: Vec<VertexIn> =
-                Vec::with_capacity(mesh.triangles.triangle.len() * 3);
+        let bounding_box = self.calculate_bounding_box(scene);
+        if bounding_box.is_empty() {
+            // Nothing is left to look at, for example only meshes without vertices
+            return Ok((color_buffer, depth_buffer));
+        }
 
-            for triangle in &mesh.triangles.triangle {
-                let p0 = glam::Vec3::new(
-                    mesh.vertices.vertex[triangle.v1 as usize].x.value() as f32,
-                    mesh.vertices.vertex[triangle.v1 as usize].y.value() as f32,
-                    mesh.vertices.vertex[triangle.v1 as usize].z.value() as f32,
-                );
-                let p1 = glam::Vec3::new(
-                    mesh.vertices.vertex[triangle.v2 as usize].x.value() as f32,
-                    mesh.vertices.vertex[triangle.v2 as usize].y.value() as f32,
-                    mesh.vertices.vertex[triangle.v2 as usize].z.value() as f32,
-                );
-                let p2 = glam::Vec3::new(
-                    mesh.vertices.vertex[triangle.v3 as usize].x.value() as f32,
-                    mesh.vertices.vertex[triangle.v3 as usize].y.value() as f32,
-                    mesh.vertices.vertex[triangle.v3 as usize].z.value() as f32,
-                );
+        // Setup camera with auto-fit
+        let mut camera = OrthographicCamera::looking_at(bounding_box.center())
+            .with_angles(self.config.yaw_angle, self.config.pitch_angle)
+            .with_zoom_factor(self.config.zoom_factor)
+            .with_aspect_ratio(self.config.aspect_ratio);
+        camera.fit_to_bounds(bounding_box.delta(), self.config.padding);
+        let camera_matrix = camera.view_projection_matrix();
 
-                //all threemf Mesh is expected to have CCW winding order (Right hand rule)
-                let normal = (p1 - p0).cross(p2 - p0).normalize();
+        let light_data = camera.get_directional_light_data(&bounding_box, 10.0, 0.5);
+        let lighting = Lighting {
+            light_dir: light_data.light_dir,
+            camera_pos: camera.position(),
+        };
 
-                triangle_vertices.push(VertexIn { pos: p0, normal });
-                triangle_vertices.push(VertexIn { pos: p1, normal });
-                triangle_vertices.push(VertexIn { pos: p2, normal });
-            }
+        for entry in &scene.meshes {
+            let mesh = entry.mesh;
+            let triangle_vertices = triangle_vertices(mesh)?;
 
             if self.config.enable_surface {
                 ColoredMesh {
-                    mesh_color: self.config.mesh_color,
-                    model: transform,
+                    mesh_color: entry.color.unwrap_or(self.config.mesh_color),
+                    model: entry.transform,
                     view_proj: camera_matrix,
-                    normal_matrix: glam::Mat3::from_mat4(transform.inverse().transpose()),
+                    normal_matrix: glam::Mat3::from_mat4(entry.transform.inverse().transpose()),
                     light_view_proj: light_data.light_view_proj,
-                    light_dir: light_data.light_dir,
-                    camera_pos: camera.position(),
+                    lighting,
                 }
                 .render(&triangle_vertices, &mut color_buffer, &mut depth_buffer);
             }
@@ -241,7 +236,7 @@ impl ThumbnailGenerator {
                 WireframeMesh {
                     wireframe_color: self.config.wireframe_color,
                     view_proj: camera_matrix,
-                    model: transform,
+                    model: entry.transform,
                 }
                 .render(&triangle_vertices, &mut color_buffer, &mut depth_buffer);
             }
@@ -249,23 +244,14 @@ impl ThumbnailGenerator {
             if let Some(bl) = &mesh.beamlattice {
                 let mut bl_vertices = Vec::with_capacity(bl.beams.beam.len() * 2);
                 for beam in &bl.beams.beam {
-                    let p0 = glam::Vec3::new(
-                        mesh.vertices.vertex[beam.v1 as usize].x.value() as f32,
-                        mesh.vertices.vertex[beam.v1 as usize].y.value() as f32,
-                        mesh.vertices.vertex[beam.v1 as usize].z.value() as f32,
-                    );
-                    let p1 = glam::Vec3::new(
-                        mesh.vertices.vertex[beam.v2 as usize].x.value() as f32,
-                        mesh.vertices.vertex[beam.v2 as usize].y.value() as f32,
-                        mesh.vertices.vertex[beam.v2 as usize].z.value() as f32,
-                    );
-
-                    bl_vertices.push(BeamVertexIn { pos: p0 });
-                    bl_vertices.push(BeamVertexIn { pos: p1 });
+                    for index in [beam.v1, beam.v2] {
+                        let pos = vertex_position(mesh, index)?;
+                        bl_vertices.push(BeamVertexIn { pos });
+                    }
                 }
 
                 ColoredBeamLattice {
-                    transform,
+                    transform: entry.transform,
                     view_proj: camera_matrix,
                     color: self.config.beam_lattice_color,
                 }
@@ -273,132 +259,26 @@ impl ThumbnailGenerator {
             }
         }
 
-        // Encode as PNG
-        let png_data = self.encode_png(color_buffer.raw())?;
-
-        Ok(ThumbnailHandle {
-            data: png_data,
-            format: ImageFormat::Png,
-        })
+        Ok((color_buffer, depth_buffer))
     }
 
-    /// Collects all meshes from the model, applying transforms
-    fn collect_meshes<'b>(&self, model: &'b Model) -> Result<Vec<(&'b Mesh, glam::Mat4)>, Error> {
-        let mut meshes = Vec::new();
-
-        // Process each build item
-        for item in &model.build.item {
-            let object_id = item.objectid;
-            let base_transform = item
-                .transform
-                .as_ref()
-                .map(|t| self.transform_to_mat4(t))
-                .unwrap_or_else(|| glam::Mat4::IDENTITY);
-
-            self.collect_object_meshes(&model.resources, object_id, base_transform, &mut meshes)?;
-        }
-
-        Ok(meshes)
-    }
-
-    /// Recursively collects meshes from an object and its components
-    fn collect_object_meshes<'b>(
-        &self,
-        resources: &'b Resources,
-        object_id: ResourceId,
-        transform: glam::Mat4,
-        meshes: &mut Vec<(&'b Mesh, glam::Mat4)>,
-    ) -> Result<(), Error> {
-        let object = resources
-            .object
-            .iter()
-            .find(|o| o.id == object_id)
-            .ok_or_else(|| {
-                Error::ResourceNotFound(format!("Object with ID {} not found", object_id))
-            })?;
-
-        // If the object has a mesh, add it
-        if let Some(mesh) = object.get_mesh() {
-            meshes.push((mesh, transform));
-        }
-
-        // If the object has components, recursively process them
-        if let Some(components) = object.get_components_object() {
-            for component in &components.component {
-                let component_transform = component
-                    .transform
-                    .as_ref()
-                    .map(|t| self.transform_to_mat4(t))
-                    .unwrap_or_else(|| glam::Mat4::IDENTITY);
-                let combined_transform = transform * component_transform;
-
-                self.collect_object_meshes(
-                    resources,
-                    component.objectid,
-                    combined_transform,
-                    meshes,
-                )?;
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Converts a 3MF Transform to a Mat4
-    fn transform_to_mat4(&self, transform: &Transform) -> glam::Mat4 {
-        glam::Mat4::from_cols_array_2d(&[
-            [
-                transform.0[0] as f32,
-                transform.0[1] as f32,
-                transform.0[2] as f32,
-                0.0,
-            ],
-            [
-                transform.0[3] as f32,
-                transform.0[4] as f32,
-                transform.0[5] as f32,
-                0.0,
-            ],
-            [
-                transform.0[6] as f32,
-                transform.0[7] as f32,
-                transform.0[8] as f32,
-                0.0,
-            ],
-            [
-                transform.0[9] as f32,
-                transform.0[10] as f32,
-                transform.0[11] as f32,
-                1.0,
-            ],
-        ])
-    }
-
-    /// Calculates the bounding box of all vertices
-    fn calculate_bounding_box(&self, meshes: &[(&Mesh, glam::Mat4)]) -> BoundingBox {
+    /// Calculates the bounding box of everything in the scene
+    fn calculate_bounding_box(&self, scene: &Scene) -> BoundingBox {
         let mut total_bbox = BoundingBox::default();
 
-        for (mesh, transform) in meshes {
-            for vertex in &mesh.vertices.vertex {
+        for entry in &scene.meshes {
+            for vertex in &entry.mesh.vertices.vertex {
                 let pos = glam::Vec3::new(
                     vertex.x.value() as f32,
                     vertex.y.value() as f32,
                     vertex.z.value() as f32,
                 );
-
-                let transformed = transform.transform_point3(pos);
-                total_bbox.expand_to_include(&transformed);
+                total_bbox.expand_to_include(&entry.transform.transform_point3(pos));
             }
         }
 
         total_bbox
     }
-
-    /// Gets the center and size from a bounding box
-    fn get_bounding_box_size(&self, bbox: &BoundingBox) -> (glam::Vec3, glam::Vec3) {
-        (bbox.center(), bbox.delta())
-    }
-
     /// Encodes the pixel buffer as a PNG image
     fn encode_png(&self, pixels: &[Rgba]) -> Result<Vec<u8>, Error> {
         let mut output = Vec::new();
@@ -418,6 +298,24 @@ impl ThumbnailGenerator {
 
         Ok(output)
     }
+}
+
+/// Returns the corners of all triangles of the mesh, with the normals of the triangles.
+fn triangle_vertices(mesh: &Mesh) -> Result<Vec<VertexIn>, Error> {
+    let mut vertices = Vec::with_capacity(mesh.triangles.triangle.len() * 3);
+
+    for triangle in &mesh.triangles.triangle {
+        let p0 = vertex_position(mesh, triangle.v1)?;
+        let p1 = vertex_position(mesh, triangle.v2)?;
+        let p2 = vertex_position(mesh, triangle.v3)?;
+
+        //all threemf Mesh is expected to have CCW winding order (Right hand rule)
+        let normal = (p1 - p0).cross(p2 - p0).normalize();
+
+        vertices.extend([p0, p1, p2].map(|pos| VertexIn { pos, normal }));
+    }
+
+    Ok(vertices)
 }
 
 impl Default for ThumbnailGenerator {
@@ -468,11 +366,10 @@ mod tests {
         let reader = File::open(path).unwrap();
 
         let package = ThreemfPackage::from_reader(reader, false).unwrap();
-        let generator = ThumbnailGenerator::default();
-        let meshes = generator.collect_meshes(&package.root).unwrap();
+        let scene = Scene::from_model(&package.root).unwrap();
 
         // 2 torus and 1 pyramid
-        assert_eq!(meshes.len(), 3);
+        assert_eq!(scene.meshes.len(), 3);
     }
 
     #[test]
@@ -482,10 +379,10 @@ mod tests {
 
         let package = ThreemfPackage::from_reader(reader, false).unwrap();
         let generator = ThumbnailGenerator::default();
-        let meshes = generator.collect_meshes(&package.root).unwrap();
-        let bbox = generator.calculate_bounding_box(&meshes);
+        let scene = Scene::from_model(&package.root).unwrap();
+        let bbox = generator.calculate_bounding_box(&scene);
 
-        let (center, size) = generator.get_bounding_box_size(&bbox);
+        let (center, size) = (bbox.center(), bbox.delta());
 
         assert_eq!(glam::Vec3::new(125.000046, 133.29489, 36.7928), center);
         assert_eq!(glam::Vec3::new(88.251495, 69.66521, 53.5856), size);

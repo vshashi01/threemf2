@@ -8,6 +8,7 @@ use crate::{
         primitives::{LineTriangleList, TriangleList},
         rasterizer::CullMode,
     },
+    lighting::Lighting,
     rgba::Rgba,
 };
 
@@ -96,11 +97,8 @@ pub struct ColoredMesh {
     pub light_view_proj: glam::Mat4, // LightProjection * LightView
     pub normal_matrix: glam::Mat3,   // transpose(inverse(model))
 
-    // Camera
-    pub camera_pos: Vec3,
-
-    // Directional light
-    pub light_dir: Vec3, // world space, normalized
+    // Light and camera
+    pub lighting: Lighting,
 
     pub mesh_color: Rgba,
 }
@@ -154,30 +152,8 @@ impl<'r> Pipeline<'r> for ColoredMesh {
     }
 
     fn fragment(&self, vs_out: Self::VertexData) -> Rgba {
-        // ---- Lighting vectors (world space)
-        let n = vs_out.world_normal.normalize();
-        let l = (-self.light_dir).normalize();
-        let v = (self.camera_pos - vs_out.world_pos).normalize();
-
-        // ---- Phong (simple, thumbnail-friendly)
-        let ambient = 0.15;
-        let diffuse = n.dot(l).max(0.0);
-        let specular = if diffuse > 0.0 {
-            let r = (-l).reflect(n);
-            r.dot(v).max(0.0).powf(32.0)
-        } else {
-            0.0
-        };
-        let light = ambient + diffuse + specular;
-
-        // ---- Final color
-        let c = vs_out.color.0;
-        Rgba([
-            (c[0] as f32 * light).clamp(0.0, 255.0) as u8,
-            (c[1] as f32 * light).clamp(0.0, 255.0) as u8,
-            (c[2] as f32 * light).clamp(0.0, 255.0) as u8,
-            255,
-        ])
+        self.lighting
+            .shade(vs_out.color, vs_out.world_pos, vs_out.world_normal)
     }
 
     fn blend(&self, _old: Self::Pixel, new: Self::Fragment) -> Self::Pixel {
