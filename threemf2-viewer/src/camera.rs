@@ -118,6 +118,19 @@ impl Camera {
         }
     }
 
+    /// Shows a box from the current angles, given by its corners relative to the center of the scene.
+    pub fn fit_box(&mut self, min: Vec3, max: Vec3, aspect_ratio: f32) {
+        let axes = axes(self.yaw, self.pitch);
+        let size = axes.map(|axis| axis.abs().dot(max - min));
+        self.target = 0.5 * (min + max);
+        self.height = size[1].max(size[0] / aspect_ratio) * (1.0 + 2.0 * PADDING);
+        if self.perspective {
+            self.height += size[2] * TAN_HALF_FOV;
+        }
+        // Things without a size can only be shown from some distance
+        self.height = self.height.max(self.bounds.radius() * 1e-3);
+    }
+
     pub(crate) fn uniform(&self, width: u32, height: u32) -> CameraUniform {
         let [right, up, back] = axes(self.yaw, self.pitch);
         let forward = -back;

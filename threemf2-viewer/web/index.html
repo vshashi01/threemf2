@@ -27,14 +27,26 @@
     <option value="90,-90">Bottom</option>
   </select>
   <button id="fit">Fit</button>
+  <label>Click selects
+    <select id="selection-mode">
+      <option value="item">Item</option>
+      <option value="object" selected>Object</option>
+      <option value="part">Part</option>
+    </select>
+  </label>
+  <label><input id="only-selected" type="checkbox"> Only selection</label>
+  <label><input id="show-tree" type="checkbox" checked> Tree</label>
   <label><input id="perspective" type="checkbox"> Perspective</label>
   <label><input id="colors" type="checkbox" checked> Model colors</label>
   <label><input id="surface" type="checkbox" checked> Surface</label>
   <label><input id="wireframe" type="checkbox"> Wireframe</label>
 </header>
 <main>
+  <nav id="tree" aria-label="Objects"></nav>
+  <div id="view-area">
   <canvas id="canvas" tabindex="0" aria-label="3D view. Drag to turn, drag with the right button or Shift to move, scroll to zoom."></canvas>
   <p id="message" role="status">Open a 3MF file, or drop one here.</p>
+  </div>
 </main>
 </body>
 </html>

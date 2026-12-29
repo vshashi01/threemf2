@@ -32,7 +32,8 @@ The browser needs WebGPU, and only offers it to pages from `localhost` or over H
 | Turn | Drag | One finger | Arrow keys |
 | Move | Drag with the right or middle button, or with Shift | Two fingers | |
 | Zoom | Wheel | Two fingers | `+` and `-` |
-| Fit | Double click | | `f` |
+| Select | Click, or Ctrl and click for several | Tap | `Esc` for nothing |
+| Look at the selection, or everything | Double click | Double tap | `f` |
 
 ## Modes
 
@@ -44,6 +45,20 @@ The browser needs WebGPU, and only offers it to pages from `localhost` or over H
 
 In JavaScript these are `showBuild()`, `objects()` and `showObject(index)`. In Rust, use `Scene::from_package`, or
 `list_objects` and `ObjectInfo::scene`.
+
+## Tree and selection
+
+The tree lists everything that is shown, with the components of assemblies and the parts of boolean shapes inside
+of them. Selected objects are highlighted, the boxes hide objects, and "Only selection" hides all others.
+
+What a click in the view selects depends on the mode:
+
+- **Item**: the whole item of the build
+- **Object**: a single mesh, beam lattice or boolean shape
+- **Part**: the base or operand of a boolean shape that the surface under the pointer comes from
+
+In JavaScript, use `tree()`, `pick(x, y, mode)`, `select(nodes)`, `hide(nodes)`, `setOnlySelected(enable)` and
+`fitSelection()`. In Rust, use `SceneData::tree`, `Selection`, `Renderer::select` and `Renderer::pick`.
 
 ## Use it in a page
 

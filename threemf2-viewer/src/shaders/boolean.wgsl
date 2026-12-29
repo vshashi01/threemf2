@@ -331,7 +331,10 @@ fn fragment_boolean(in: BoxOut) -> RayOut {
         normal = -normal;
     }
     normal = usable_normal(normal, view);
-    return RayOut(shade(object_color(o, color), normal, view), depth_value(hit.t));
+    return RayOut(
+        draw_point(object_node(part), object_color(o, color), normal, view),
+        depth_value(hit.t),
+    );
 }
 
 // Returns the cross product of a step of length 1 to the right and one up, in the coordinates of a part.

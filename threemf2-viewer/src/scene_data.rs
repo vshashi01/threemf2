@@ -20,11 +20,14 @@ use threemf2_thumbnail::{BeamLatticeSurface, ImplicitSurface, Rgba, Scene};
 use crate::Error;
 use crate::camera::{Camera, axes};
 use crate::surface::ShaderSurface;
+use crate::tree::ObjectTree;
 
-const OBJECT_SIZE: usize = 49;
+const OBJECT_SIZE: usize = 50;
 
 /// Position of the list of shapes in the record of an object.
 const LIST: usize = 48;
+/// Position of the number of the node.
+const NODE: usize = 49;
 
 /// Most levels of boolean shapes in each other, see `MAX_LEVELS` in `shaders/boolean.wgsl`.
 const MAX_LEVELS: usize = 16;
@@ -70,6 +73,17 @@ pub struct SceneData {
     pub(crate) booleans: Vec<Draw>,
     pub(crate) surfaces: Vec<(Draw, ShaderSurface)>,
     bounds: SceneBounds,
+    tree: ObjectTree,
+    boxes: Vec<SceneBox>,
+}
+
+/// A box around something in a scene, relative to the center of the scene.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SceneBox {
+    /// The node of the tree that it belongs to.
+    pub node: usize,
+    pub min: Vec3,
+    pub max: Vec3,
 }
 
 /// Objects that share their data.
@@ -122,6 +136,7 @@ impl SceneData {
             images: HashMap::new(),
             trees: HashMap::new(),
             mesh_paints: HashMap::new(),
+            boxes: Vec::new(),
         };
 
         // The records come first, so that they can be found by the number of the object
@@ -151,6 +166,8 @@ impl SceneData {
             booleans: Vec::new(),
             surfaces: Vec::new(),
             bounds,
+            tree: ObjectTree::new(scene.nodes()),
+            boxes: Vec::new(),
         };
 
         for (mesh, entries) in &meshes {
@@ -171,6 +188,7 @@ impl SceneData {
                 let mut record = packer.record(&entry.transform, &local, entry.color);
                 record.data = triangles;
                 record.paint = paint;
+                record.node = entry.node as u32;
                 packer.write(object, &record);
             }
             data.meshes.push(draw);
@@ -184,6 +202,7 @@ impl SceneData {
                 let mut record = packer.record(&entry.transform, &local, entry.color);
                 record.flags |= LATTICE_COLOR;
                 packed.apply(&mut record);
+                record.node = entry.node as u32;
                 packer.write(object, &record);
             }
             // The uncut shapes come first in the list
@@ -213,6 +232,7 @@ impl SceneData {
             if record.is_flat() {
                 continue;
             }
+            record.node = entry.node as u32;
             packer.boolean(&entry.solid, &local, &mut record)?;
             packer.write(draw.first_object, &record);
             data.booleans.push(draw);
@@ -249,11 +269,22 @@ impl SceneData {
         }
 
         data.words = packer.words;
+        data.boxes = packer.boxes;
         Ok(data)
     }
 
     pub fn bounds(&self) -> &SceneBounds {
         &self.bounds
+    }
+
+    /// Returns the objects in the scene.
+    pub fn tree(&self) -> &ObjectTree {
+        &self.tree
+    }
+
+    /// Returns boxes around what the nodes of the tree have themselves, without those inside of them.
+    pub fn boxes(&self) -> &[SceneBox] {
+        &self.boxes
     }
 
     /// Returns how much memory the scene needs on the GPU.
@@ -398,6 +429,8 @@ struct Record {
     size: f32,
     /// The shapes of a lattice to draw.
     list: u32,
+    /// The number of its node in the tree, starting at 1, or 0 for none.
+    node: u32,
 }
 
 impl Record {
@@ -463,6 +496,7 @@ impl Record {
             self.size.to_bits(),
         ];
         words[LIST] = self.list;
+        words[NODE] = self.node;
         for (word, value) in words.iter_mut().zip(floats.chain(rest)) {
             *word = value;
         }
@@ -508,6 +542,7 @@ struct Packer {
     /// Position of the properties of triangles that are packed already. The order of the triangles depends
     /// on the tree, which is null for meshes.
     mesh_paints: HashMap<(*const MeshPaint, *const TriangleTree), u32>,
+    boxes: Vec<SceneBox>,
 }
 
 impl Packer {
@@ -522,6 +557,18 @@ impl Packer {
     fn write(&mut self, object: u32, record: &Record) {
         let start = object as usize * OBJECT_SIZE;
         self.words[start..start + OBJECT_SIZE].copy_from_slice(&record.words());
+        self.add_box(record.node, outer_bounds(record));
+    }
+
+    fn add_box(&mut self, node: u32, bounds: Aabb) {
+        // Meshes that only have a beam lattice are empty
+        if node > 0 && bounds.min.is_finite() && bounds.max.is_finite() {
+            self.boxes.push(SceneBox {
+                node: node as usize - 1,
+                min: bounds.min,
+                max: bounds.max,
+            });
+        }
     }
 
     fn record(&self, transform: &Mat4, local: &Local, color: Option<Rgba>) -> Record {
@@ -711,6 +758,10 @@ impl Packer {
             return Err(Error::NestedTooDeeply(MAX_LEVELS));
         }
 
+        // The nodes are in the order of the tree: every shape comes before its base, and that before the
+        // operands, which start with those of the innermost shape
+        let mut node = record.node + chain.len() as u32;
+
         let mut parts = Vec::new();
         parts.extend(self.mesh_part(triangles, paint.as_deref(), transform));
         if let Some(lattice) = lattice {
@@ -721,6 +772,7 @@ impl Packer {
                 parts.push(part);
             }
         }
+        parts.iter_mut().for_each(|part| part.node = node);
 
         // The innermost operation comes first
         let mut levels = Vec::new();
@@ -736,11 +788,20 @@ impl Packer {
             for operand in &solid.operands {
                 let transform = transform * operand.transform.as_dmat4();
                 let part = self.mesh_part(&operand.triangles, operand.paint.as_deref(), transform);
-                parts.extend(part.map(|part| Record { level, ..part }));
+                node += 1;
+                parts.extend(part.map(|part| Record {
+                    level,
+                    node,
+                    ..part
+                }));
             }
         }
 
         let boxes: Vec<Aabb> = parts.iter().map(outer_bounds).collect();
+        for (part, bounds) in parts.iter().zip(&boxes) {
+            let placed = outer_bounds(&Record::new(record.world_from_local, bounds));
+            self.add_box(part.node, placed);
+        }
         let (tree, order) = Bvh::build(&boxes);
         record.data = self.position();
         for index in order {
@@ -892,7 +953,7 @@ impl Packer {
     }
 }
 
-/// Returns a box around a part, in the coordinates of the boolean shape.
+/// Returns a box around an object or part, in the coordinates that it is placed in.
 fn outer_bounds(part: &Record) -> Aabb {
     let mut bounds = Aabb::EMPTY;
     for corner in 0..8 {

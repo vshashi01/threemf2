@@ -1,4 +1,6 @@
 use std::borrow::Cow;
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec4;
@@ -8,6 +10,7 @@ use crate::Error;
 use crate::camera::{Camera, CameraUniform};
 use crate::scene_data::{Draw, SceneData};
 use crate::surface::ShaderSurface;
+use crate::tree::{ObjectTree, Selection};
 
 const COMMON: &[&str] = &[
     include_str!("shaders/common.wgsl"),
@@ -44,6 +47,8 @@ pub struct Settings {
     pub back_face_color: [u8; 3],
     pub beam_lattice_color: [u8; 3],
     pub wireframe_color: [u8; 3],
+    /// Mixed with the color of selected objects.
+    pub selection_color: [u8; 3],
     /// Draws the objects with the colors of the model.
     pub model_colors: bool,
     /// Draws the edges of meshes. Other kinds of objects have none.
@@ -63,6 +68,7 @@ impl Default for Settings {
             back_face_color: [128, 128, 128],
             beam_lattice_color: [255, 255, 0],
             wireframe_color: [0, 0, 0],
+            selection_color: [255, 0, 170],
             model_colors: true,
             wireframe: false,
             surface: true,
@@ -83,6 +89,27 @@ struct Globals {
     back_face_color: Vec4,
     lattice_color: Vec4,
     wireframe_color: Vec4,
+    selection_color: Vec4,
+    draw_nodes: u32,
+    padding: [u32; 3],
+}
+
+impl Globals {
+    fn new(camera: &Camera, size: [u32; 2], smoothing: u32, settings: &Settings) -> Self {
+        Self {
+            camera: camera.uniform(size[0], size[1]),
+            size: size.map(|size| size as f32),
+            line_width: smoothing as f32,
+            model_colors: settings.model_colors as u32,
+            mesh_color: color(settings.mesh_color),
+            back_face_color: color(settings.back_face_color),
+            lattice_color: color(settings.beam_lattice_color),
+            wireframe_color: color(settings.wireframe_color),
+            selection_color: color(settings.selection_color),
+            draw_nodes: 0,
+            padding: [0; 3],
+        }
+    }
 }
 
 /// Draws scenes on the GPU.
@@ -114,6 +141,8 @@ struct Resolve {
 
 struct GpuScene {
     bind_group: wgpu::BindGroup,
+    /// The flags of every node of the tree.
+    nodes: wgpu::Buffer,
     meshes: Vec<Draw>,
     lattices: Vec<Draw>,
     cut_lattices: Vec<Draw>,
@@ -173,6 +202,7 @@ impl Renderer {
             entries: &[
                 buffer_layout(0, wgpu::BufferBindingType::Uniform),
                 buffer_layout(1, wgpu::BufferBindingType::Storage { read_only: true }),
+                buffer_layout(2, wgpu::BufferBindingType::Storage { read_only: true }),
             ],
         });
         let pipelines = Pipelines::new(&device, &layout);
@@ -228,6 +258,13 @@ impl Renderer {
                 contents: bytemuck::cast_slice(&data.words),
                 usage: wgpu::BufferUsages::STORAGE,
             });
+        let nodes = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("nodes"),
+                contents: bytemuck::cast_slice(&Selection::default().flags(data.tree())),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            });
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene"),
             layout: &self.layout,
@@ -240,10 +277,15 @@ impl Renderer {
                     binding: 1,
                     resource: words.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: nodes.as_entire_binding(),
+                },
             ],
         });
         self.scene = Some(GpuScene {
             bind_group,
+            nodes,
             meshes: data.meshes.clone(),
             lattices: data.lattices.clone(),
             cut_lattices: data.cut_lattices.clone(),
@@ -251,6 +293,116 @@ impl Renderer {
             surfaces,
         });
         Ok(())
+    }
+
+    /// Shows a selection. The tree must be the one of the current scene.
+    pub fn select(&self, tree: &ObjectTree, selection: &Selection) {
+        if let Some(scene) = &self.scene {
+            let flags = selection.flags(tree);
+            self.queue
+                .write_buffer(&scene.nodes, 0, bytemuck::cast_slice(&flags));
+        }
+    }
+
+    /// Returns the node of the tree that is visible at a pixel of an image of the given size, or `None` for
+    /// the background. For a boolean shape, it is the base or operand that the surface comes from.
+    pub async fn pick(
+        &self,
+        size: [u32; 2],
+        camera: &Camera,
+        settings: &Settings,
+        [x, y]: [u32; 2],
+    ) -> Result<Option<usize>, Error> {
+        let Some(scene) = &self.scene else {
+            return Ok(None);
+        };
+        if x >= size[0] || y >= size[1] {
+            return Ok(None);
+        }
+        // Lines are hard to hit, so what is between them counts
+        let settings = Settings {
+            surface: true,
+            wireframe: false,
+            ..*settings
+        };
+        let globals = Globals {
+            draw_nodes: 1,
+            ..Globals::new(camera, size, 1, &settings)
+        };
+        self.queue
+            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+
+        let texture = |format, usage| {
+            self.device
+                .create_texture(&texture_descriptor(size, format, usage))
+        };
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let color = texture(COLOR_FORMAT, usage | wgpu::TextureUsages::COPY_SRC);
+        let depth = texture(DEPTH_FORMAT, usage).create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let view = color.create_view(&Default::default());
+        let mut pass = scene_pass(&mut encoder, &view, &depth, wgpu::Color::TRANSPARENT);
+        pass.set_scissor_rect(x, y, 1, 1);
+        scene.draw(&mut pass, &self.pipelines, &settings);
+        drop(pass);
+
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("node"),
+            size: 4,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                ..color.as_image_copy()
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: Default::default(),
+            },
+            wgpu::Extent3d::default(),
+        );
+        self.queue.submit([encoder.finish()]);
+        self.wait_for(&buffer).await?;
+        let bytes = buffer
+            .get_mapped_range(..)
+            .map_err(|error| Error::NoGpu(error.to_string()))?;
+        let node: u32 = bytemuck::pod_read_unaligned(&bytes);
+        Ok((node as usize).checked_sub(1))
+    }
+
+    /// Waits until a buffer can be read.
+    async fn wait_for(&self, buffer: &wgpu::Buffer) -> Result<(), Error> {
+        type State = (Option<Result<(), wgpu::BufferAsyncError>>, Option<Waker>);
+        let state = Arc::new(Mutex::new(State::default()));
+        let shared = state.clone();
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
+            state.0 = Some(result);
+            let waker = state.1.take();
+            drop(state);
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+        // Browsers do this on their own
+        #[cfg(not(target_arch = "wasm32"))]
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|error| Error::NoGpu(error.to_string()))?;
+        std::future::poll_fn(|context| {
+            let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
+            match state.0.take() {
+                Some(result) => Poll::Ready(result),
+                None => {
+                    state.1 = Some(context.waker().clone());
+                    Poll::Pending
+                }
+            }
+        })
+        .await
+        .map_err(|error| Error::NoGpu(error.to_string()))
     }
 
     /// Draws the scene into a target of the given size.
@@ -273,16 +425,7 @@ impl Renderer {
             return;
         };
 
-        let globals = Globals {
-            camera: camera.uniform(size[0], size[1]),
-            size: size.map(|size| size as f32),
-            line_width: smoothing as f32,
-            model_colors: settings.model_colors as u32,
-            mesh_color: color(settings.mesh_color),
-            back_face_color: color(settings.back_face_color),
-            lattice_color: color(settings.beam_lattice_color),
-            wireframe_color: color(settings.wireframe_color),
-        };
+        let globals = Globals::new(camera, size, smoothing, settings);
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.queue.write_buffer(
@@ -294,19 +437,7 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let [r, g, b] = settings.background_color.map(|c| f64::from(c) / 255.0);
         let background = wgpu::Color { r, g, b, a: 1.0 };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("scene"),
-            color_attachments: &[Some(attachment(&target.color, background))],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &target.depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Discard,
-                }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        });
+        let mut pass = scene_pass(&mut encoder, &target.color, &target.depth, background);
         if let Some(scene) = &self.scene {
             scene.draw(&mut pass, &self.pipelines, settings);
         }
@@ -590,6 +721,27 @@ fn scene_pipeline(
         }),
         multiview_mask: None,
         cache: None,
+    })
+}
+
+fn scene_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    color: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+    background: wgpu::Color,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("scene"),
+        color_attachments: &[Some(attachment(color, background))],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Discard,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
     })
 }
 

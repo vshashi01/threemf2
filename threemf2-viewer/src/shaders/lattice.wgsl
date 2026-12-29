@@ -293,6 +293,9 @@ fn vertex_lattice(
     @builtin(instance_index) instance: u32,
 ) -> BoxOut {
     let o = object_position(instance);
+    if is_hidden(o) {
+        return BoxOut(NOWHERE, o, 0u);
+    }
     let index = words[words[o + 48u] + vertex / 36u];
     let shape = read_shape(object_data(o), index);
 
@@ -336,7 +339,7 @@ fn fragment_uncut_lattice(in: BoxOut) -> RayOut {
     let view = normalize(world.direction);
     let normal = usable_normal(transform_normal(o, shape_normal(shape, u32(span.z), p)), view);
     let color = object_color(o, shape_color(object_paint(o), in.item, shape, p));
-    return RayOut(shade(color, normal, view), depth_value(t));
+    return RayOut(draw_point(object_node(o), color, normal, view), depth_value(t));
 }
 
 @fragment
@@ -353,5 +356,5 @@ fn fragment_cut_lattice(in: BoxOut) -> RayOut {
     let view = normalize(world.direction);
     let normal = usable_normal(transform_normal(o, lattice_normal(o, hit, p)), view);
     let color = object_color(o, lattice_color(o, hit, p));
-    return RayOut(shade(color, normal, view), depth_value(hit.t));
+    return RayOut(draw_point(object_node(o), color, normal, view), depth_value(hit.t));
 }

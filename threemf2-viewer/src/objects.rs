@@ -61,7 +61,7 @@ impl fmt::Display for ObjectInfo {
 }
 
 impl ObjectInfo {
-    fn new(part: Option<&PathResource>, object: &Object) -> Self {
+    pub(crate) fn new(part: Option<&PathResource>, object: &Object) -> Self {
         let kind = if let Some(mesh) = object.get_mesh() {
             match mesh.beamlattice {
                 Some(_) => ObjectKind::BeamLattice,

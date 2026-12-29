@@ -26,6 +26,9 @@ struct Settings {
     back_face_color: vec4f,
     lattice_color: vec4f,
     wireframe_color: vec4f,
+    selection_color: vec4f,
+    // 1 to draw the number of the node instead of a color
+    draw_nodes: u32,
 }
 
 struct Globals {
@@ -35,8 +38,10 @@ struct Globals {
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<storage, read> words: array<u32>;
+// What to do with every node of the tree of objects. The first one stands for objects without a node
+@group(0) @binding(2) var<storage, read> nodes: array<u32>;
 
-const OBJECT_SIZE: u32 = 49u;
+const OBJECT_SIZE: u32 = 50u;
 const NONE: u32 = 0xffffffffu;
 const FAR_AWAY: f32 = 1e30;
 
@@ -44,6 +49,16 @@ const HAS_COLOR: u32 = 1u;
 const MIRRORED: u32 = 2u;
 const KEEP_INSIDE: u32 = 4u;
 const LATTICE_COLOR: u32 = 8u;
+
+// Flags of the nodes, see `tree.rs`
+const SELECTED: u32 = 1u;
+const HIDDEN: u32 = 2u;
+
+// How much of the color of a selected object is replaced
+const SELECTION_STRENGTH: f32 = 0.65;
+
+// A vertex that is not in the image
+const NOWHERE: vec4f = vec4f(0.0, 0.0, -1.0, 1.0);
 
 fn read_f32(i: u32) -> f32 {
     return bitcast<f32>(words[i]);
@@ -69,6 +84,8 @@ fn object_flags(o: u32) -> u32 { return words[o + 31u]; }
 fn object_data(o: u32) -> u32 { return words[o + 32u]; }
 fn object_nodes(o: u32) -> u32 { return words[o + 33u]; }
 fn object_paint(o: u32) -> u32 { return words[o + 34u]; }
+fn object_node(o: u32) -> u32 { return words[o + 49u]; }
+fn is_hidden(o: u32) -> bool { return (nodes[object_node(o)] & HIDDEN) != 0u; }
 fn clip_triangles(o: u32) -> u32 { return words[o + 35u]; }
 fn clip_nodes(o: u32) -> u32 { return words[o + 36u]; }
 fn clip_paint(o: u32) -> u32 { return words[o + 37u]; }
@@ -200,6 +217,22 @@ fn shade(color: vec3f, normal: vec3f, view: vec3f) -> vec4f {
     return vec4f(min(color * (0.15 + diffuse + specular), vec3f(1.0)), 1.0);
 }
 
+// Mixes in the color of the selection.
+fn selection_tint(node: u32, color: vec3f) -> vec3f {
+    if (nodes[node] & SELECTED) == 0u {
+        return color;
+    }
+    return mix(color, globals.settings.selection_color.rgb, SELECTION_STRENGTH);
+}
+
+// Returns what to draw for a point of an object.
+fn draw_point(node: u32, color: vec3f, normal: vec3f, view: vec3f) -> vec4f {
+    if globals.settings.draw_nodes == 1u {
+        return unpack4x8unorm(node);
+    }
+    return shade(selection_tint(node, color), normal, view);
+}
+
 // Returns a normal that can be used, facing the camera if there is none.
 fn usable_normal(normal: vec3f, view: vec3f) -> vec3f {
     let length_squared = dot(normal, normal);
@@ -241,7 +274,7 @@ fn box_vertex(vertex: u32, center: vec3f, axes: mat3x3f) -> vec4f {
         view = middle - camera.eye.xyz;
     }
     if dot(normal, view) <= 0.0 {
-        return vec4f(0.0, 0.0, -1.0, 1.0);
+        return NOWHERE;
     }
 
     var position = camera.clip_from_world * vec4f(middle + u * corner.x + v * corner.y, 1.0);
@@ -262,6 +295,9 @@ fn vertex_object_box(
     @builtin(instance_index) instance: u32,
 ) -> BoxOut {
     let o = object_position(instance);
+    if is_hidden(o) {
+        return BoxOut(NOWHERE, o, 0u);
+    }
     let low = object_min(o);
     let high = object_max(o);
     let half_size = 0.5 * (high - low);

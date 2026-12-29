@@ -100,5 +100,5 @@ fn fragment_implicit(in: BoxOut) -> RayOut {
 
     let color = object_color(o, color_at(origin + ray.direction * t));
     normal = usable_normal(transform_normal(o, normal), view);
-    return RayOut(shade(color, normal, view), depth_value(t + ray.shift));
+    return RayOut(draw_point(object_node(o), color, normal, view), depth_value(t + ray.shift));
 }

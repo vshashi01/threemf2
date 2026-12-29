@@ -45,6 +45,29 @@ impl Deref for SceneMesh<'_> {
     }
 }
 
+/// Why an object is in a [`Scene`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeRole {
+    /// It is an item of the build, or what the scene was made for.
+    Item,
+    Component,
+    /// The base of a boolean shape.
+    Base,
+    /// An operand of a boolean shape.
+    Operand,
+}
+
+/// An object in the tree of a [`Scene`]. Each is followed by the ones inside of it.
+#[derive(Debug, Clone)]
+pub struct SceneNode<'a> {
+    /// The path of the model part with the object, or `None` for the root model.
+    pub part: Option<&'a PathResource>,
+    pub object: &'a Object,
+    pub role: NodeRole,
+    /// How many others it is inside of.
+    pub depth: usize,
+}
+
 /// A mesh placed in a [`Scene`].
 #[derive(Debug, Clone)]
 pub struct MeshEntry<'a> {
@@ -54,6 +77,8 @@ pub struct MeshEntry<'a> {
     pub paint: Option<Arc<MeshPaint>>,
     /// `None` uses the mesh color of the configuration.
     pub color: Option<Rgba>,
+    /// The number of the node of its object, starting at 1, or 0 if it has none.
+    pub node: usize,
 }
 
 /// An implicit surface placed in a [`Scene`].
@@ -65,6 +90,8 @@ pub struct ImplicitEntry<'a> {
     pub transform: glam::Mat4,
     /// `None` uses a color of the configuration.
     pub color: Option<Rgba>,
+    /// See [`MeshEntry::node`].
+    pub node: usize,
 }
 
 impl fmt::Debug for ImplicitEntry<'_> {
@@ -82,6 +109,9 @@ impl fmt::Debug for ImplicitEntry<'_> {
 pub struct BooleanEntry {
     pub solid: Arc<BooleanSolid>,
     pub transform: glam::Mat4,
+    /// See [`MeshEntry::node`]. The nodes of the base, with everything inside of it, and of the operands
+    /// come after it.
+    pub node: usize,
 }
 
 impl fmt::Debug for BooleanEntry {
@@ -106,6 +136,8 @@ pub struct Scene<'a> {
     /// own.
     pub(crate) lattices: Vec<ImplicitEntry<'a>>,
     pub(crate) implicits: Vec<ImplicitEntry<'a>>,
+    /// The objects that the scene was made from.
+    pub(crate) nodes: Vec<SceneNode<'a>>,
 }
 
 impl<'a> Scene<'a> {
@@ -153,7 +185,8 @@ impl<'a> Scene<'a> {
         let mut scene = Self::new();
         let mut collector = Collector::new(&package.root, Some(package));
         collector.as_stored = true;
-        collector.collect_object(&mut scene, ObjectKey { part, id }, glam::Mat4::IDENTITY)?;
+        let key = ObjectKey { part, id };
+        collector.collect_object(&mut scene, key, NodeRole::Item, glam::Mat4::IDENTITY)?;
         Ok(scene)
     }
 
@@ -164,7 +197,7 @@ impl<'a> Scene<'a> {
         for item in &root.build.item {
             let transform = to_mat4(item.transform.as_ref());
             let key = collector.resolve(None, item.path.as_ref(), item.objectid)?;
-            collector.collect_object(&mut scene, key, transform)?;
+            collector.collect_object(&mut scene, key, NodeRole::Item, transform)?;
         }
 
         Ok(scene)
@@ -180,6 +213,7 @@ impl<'a> Scene<'a> {
             transform: to_mat4(transform),
             paint: None,
             color: None,
+            node: 0,
         });
         self
     }
@@ -196,6 +230,7 @@ impl<'a> Scene<'a> {
             transform: to_mat4(transform),
             paint: None,
             color: Some(color),
+            node: 0,
         });
         self
     }
@@ -233,6 +268,7 @@ impl<'a> Scene<'a> {
             lattice: None,
             transform: to_mat4(transform),
             color,
+            node: 0,
         });
         self
     }
@@ -275,6 +311,11 @@ impl<'a> Scene<'a> {
     #[cfg(feature = "scene-parts")]
     pub fn implicits(&self) -> &[ImplicitEntry<'a>] {
         &self.implicits
+    }
+
+    #[cfg(feature = "scene-parts")]
+    pub fn nodes(&self) -> &[SceneNode<'a>] {
+        &self.nodes
     }
 
     /// Returns a box around everything in the scene, after applying `transform`.
@@ -418,15 +459,25 @@ impl<'a> Collector<'a> {
             .and_then(|resources| resources.object.iter().find(|object| object.id == key.id))
             .ok_or_else(|| Error::ResourceNotFound(format!("Object with ID {key} not found")))
     }
+
     /// Collects an object and, recursively, its components.
     fn collect_object(
         &mut self,
         scene: &mut Scene<'a>,
         key: ObjectKey<'a>,
+        role: NodeRole,
         transform: glam::Mat4,
     ) -> Result<(), Error> {
         let object = self.find_object(key)?;
+        let depth = self.path.len();
         self.enter(key)?;
+        scene.nodes.push(SceneNode {
+            part: key.part,
+            object,
+            role,
+            depth,
+        });
+        let node = scene.nodes.len();
 
         if let Some(mesh) = self.mesh(key, object) {
             scene.meshes.push(MeshEntry {
@@ -434,6 +485,7 @@ impl<'a> Collector<'a> {
                 transform,
                 paint: self.paint(key, object, &mesh),
                 color: None,
+                node,
             });
 
             if let Some(lattice) = &mesh.beamlattice {
@@ -443,6 +495,7 @@ impl<'a> Collector<'a> {
                     lattice: Some(lattice),
                     transform,
                     color: None,
+                    node,
                 });
             }
         }
@@ -451,16 +504,22 @@ impl<'a> Collector<'a> {
             if self.as_stored {
                 let base = self.resolve(key.part, shape.path.as_ref(), shape.objectid)?;
                 let base_transform = to_mat4(shape.transform.as_ref());
-                self.collect_object(scene, base, transform * base_transform)?;
+                self.collect_object(scene, base, NodeRole::Base, transform * base_transform)?;
                 for boolean in &shape.booleans {
                     let operand =
                         self.resolve(key.part, boolean.path.as_ref(), boolean.objectid)?;
                     let operand_transform = to_mat4(boolean.transform.as_ref());
-                    self.collect_object(scene, operand, transform * operand_transform)?;
+                    let transform = transform * operand_transform;
+                    self.collect_object(scene, operand, NodeRole::Operand, transform)?;
                 }
             } else {
                 let solid = self.boolean(key, shape)?;
-                scene.booleans.push(BooleanEntry { solid, transform });
+                scene.booleans.push(BooleanEntry {
+                    solid,
+                    transform,
+                    node,
+                });
+                self.add_boolean_nodes(scene, key, shape, depth + 1)?;
             }
         }
 
@@ -469,11 +528,44 @@ impl<'a> Collector<'a> {
                 let component_transform = to_mat4(component.transform.as_ref());
                 let component_key =
                     self.resolve(key.part, component.path.as_ref(), component.objectid)?;
-                self.collect_object(scene, component_key, transform * component_transform)?;
+                let transform = transform * component_transform;
+                self.collect_object(scene, component_key, NodeRole::Component, transform)?;
             }
         }
 
         self.path.pop();
+        Ok(())
+    }
+
+    /// Adds the nodes of the base and the operands of a boolean shape. It was collected before, so its
+    /// references are known to end.
+    fn add_boolean_nodes(
+        &self,
+        scene: &mut Scene<'a>,
+        key: ObjectKey<'a>,
+        shape: &'a BooleanShape,
+        depth: usize,
+    ) -> Result<(), Error> {
+        let base = self.resolve(key.part, shape.path.as_ref(), shape.objectid)?;
+        let object = self.find_object(base)?;
+        scene.nodes.push(SceneNode {
+            part: base.part,
+            object,
+            role: NodeRole::Base,
+            depth,
+        });
+        if let Some(shape) = object.get_boolean_shape_object() {
+            self.add_boolean_nodes(scene, base, shape, depth + 1)?;
+        }
+        for boolean in &shape.booleans {
+            let operand = self.resolve(key.part, boolean.path.as_ref(), boolean.objectid)?;
+            scene.nodes.push(SceneNode {
+                part: operand.part,
+                object: self.find_object(operand)?,
+                role: NodeRole::Operand,
+                depth,
+            });
+        }
         Ok(())
     }
 

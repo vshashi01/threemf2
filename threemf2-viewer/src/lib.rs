@@ -10,6 +10,7 @@ mod objects;
 mod renderer;
 mod scene_data;
 mod surface;
+mod tree;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -17,5 +18,7 @@ pub use camera::Camera;
 pub use error::Error;
 pub use objects::{ObjectInfo, ObjectKind, list_objects};
 pub use renderer::{Renderer, Settings, request_device};
-pub use scene_data::{SceneBounds, SceneData};
+pub use scene_data::{SceneBounds, SceneBox, SceneData};
 pub use surface::ShaderSurface;
+pub use threemf2_thumbnail::parts::NodeRole;
+pub use tree::{ObjectTree, Selection, SelectionMode, TreeNode};

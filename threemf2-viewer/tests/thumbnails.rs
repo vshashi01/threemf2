@@ -20,7 +20,7 @@ use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2_thumbnail::{Bounds, Scene, ThumbnailConfig, ThumbnailGenerator, from_fn};
 use threemf2_viewer::{
-    Camera, Error, Renderer, SceneData, Settings, ShaderSurface, request_device,
+    Camera, Error, Renderer, SceneData, Selection, Settings, ShaderSurface, request_device,
 };
 
 const SIZE: u32 = 256;
@@ -710,4 +710,97 @@ fn test_smoothing_and_wireframe() {
         viewer.abs_diff(thumbnail) * 4 < thumbnail,
         "{viewer} and {thumbnail}"
     );
+}
+
+/// Clicks find the object, or part of a boolean shape, that is visible, and selections change the image
+#[test]
+fn test_picking_and_selection() {
+    // Item 0 is an assembly of a lattice (1) and a box with a hole (2, with the parts 3 and 4). It is
+    // seen from the front, with the lattice on the left
+    let package = package(None, |model| {
+        let lattice = add_lattice(model, 2, |_| {});
+        let cube = add_mesh(model, cuboid([20.0, -5.0, -5.0], [30.0, 5.0, 5.0]));
+        let hole = add_mesh(model, cuboid([22.0, -9.0, -3.0], [28.0, 3.0, 3.0]));
+        let zero = translation(0.0, 0.0, 0.0);
+        let shape = add_boolean(model, cube, Difference, &[(hole, zero)]);
+        model
+            .add_components_object(|components| {
+                components.add_component(lattice).add_component(shape);
+                Ok(())
+            })
+            .unwrap()
+    });
+    let scene = Scene::from_package(&package).unwrap();
+    let data = SceneData::new(&scene, &[]).unwrap();
+    let tree = data.tree();
+    let depths: Vec<_> = tree.nodes().iter().map(|node| node.depth).collect();
+    assert_eq!(depths, [0, 1, 1, 2, 2]);
+
+    let mut camera = Camera::new(&data);
+    camera.set_angles(90.0, 0.0);
+    camera.fit(1.0);
+    let settings = Settings::default();
+    // The scene is 36.5 wide with the lattice from -6.5, in an image of 1.1 times that size
+    let pixel = |x: f32, z: f32| {
+        let scale = SIZE as f32 / (36.5 * 1.1);
+        let center = SIZE as f32 / 2.0;
+        [center + (x - 11.75) * scale, center - z * scale].map(|position| position as u32)
+    };
+    with_renderer(|renderer| {
+        pollster::block_on(renderer.set_scene(&data)).unwrap();
+        let image = |renderer: &mut Renderer| {
+            renderer
+                .render_to_pixels([SIZE; 2], &camera, &settings)
+                .unwrap()
+        };
+        let color = |image: &[u8], [x, y]: [u32; 2]| {
+            let start = (4 * (y * SIZE + x)) as usize;
+            <[u8; 4]>::try_from(&image[start..start + 4]).unwrap()
+        };
+        let pick = |renderer: &Renderer, pixel| {
+            pollster::block_on(renderer.pick([SIZE; 2], &camera, &settings, pixel)).unwrap()
+        };
+
+        let (beam, side, hole) = (pixel(-5.0, 0.0), pixel(21.0, 0.0), pixel(25.0, 0.0));
+        let nothing = pixel(0.0, 0.0);
+        assert_eq!(pick(renderer, beam), Some(1));
+        assert_eq!(pick(renderer, side), Some(3));
+        // The ground of the hole is a surface of the operand
+        assert_eq!(pick(renderer, hole), Some(4));
+        assert_eq!(pick(renderer, nothing), None);
+        assert_eq!(pick(renderer, [SIZE, 0]), None);
+
+        let before = image(renderer);
+        let mut selection = Selection {
+            selected: [4].into(),
+            ..Default::default()
+        };
+        renderer.select(tree, &selection);
+        let after = image(renderer);
+        assert_eq!(color(&before, side), color(&after, side));
+        assert_ne!(color(&before, hole), color(&after, hole));
+
+        // The shape is still drawn as a whole, but the lattice is not
+        selection.only_selected = true;
+        renderer.select(tree, &selection);
+        let after = image(renderer);
+        assert_eq!(color(&before, side), color(&after, side));
+        assert_eq!(color(&after, beam), color(&before, nothing));
+        assert_eq!(pick(renderer, beam), None);
+
+        let selection = Selection {
+            hidden: [2].into(),
+            ..Default::default()
+        };
+        renderer.select(tree, &selection);
+        assert_eq!(pick(renderer, side), None);
+        assert_eq!(pick(renderer, beam), Some(1));
+
+        renderer.select(tree, &Selection::default());
+        assert!(image(renderer) == before);
+    });
+
+    // The boxes belong to the nodes that have something to show
+    let nodes: Vec<_> = data.boxes().iter().map(|b| b.node).collect();
+    assert!([1, 2, 3, 4].iter().all(|node| nodes.contains(node)) && !nodes.contains(&0));
 }

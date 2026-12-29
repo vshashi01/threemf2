@@ -9,8 +9,8 @@ use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
 use crate::{
-    Camera, Error, ObjectInfo, Renderer, SceneData, Settings, ShaderSurface, list_objects,
-    request_device,
+    Camera, Error, NodeRole, ObjectInfo, ObjectTree, Renderer, SceneBox, SceneData, Selection,
+    SelectionMode, Settings, ShaderSurface, list_objects, request_device,
 };
 
 /// Shows 3MF files in a canvas. Nothing is drawn until `render` is called.
@@ -24,6 +24,10 @@ pub struct Viewer {
     /// The file that is shown, unless it is a surface.
     package: Option<ThreemfPackage>,
     objects: Vec<ObjectInfo>,
+    tree: ObjectTree,
+    selection: Selection,
+    /// Boxes around the nodes of the tree, to look at them.
+    boxes: Vec<SceneBox>,
     perspective: bool,
     settings: Settings,
 }
@@ -75,6 +79,9 @@ impl Viewer {
             camera: None,
             package: None,
             objects: Vec::new(),
+            tree: ObjectTree::default(),
+            selection: Selection::default(),
+            boxes: Vec::new(),
             perspective: false,
             settings: Settings::default(),
         })
@@ -147,6 +154,107 @@ impl Viewer {
         self.objects.clear();
         self.camera = None;
         self.show(&data).await
+    }
+
+    /// Returns the tree of the objects that are shown, as an array of `{ name, kind, description, role, depth }`.
+    ///
+    /// Every node is followed by the ones inside of it, whose `depth` is larger. The `role` is `item`,
+    /// `component`, `base` or `operand`. Other functions take the position in this array for a node.
+    pub fn tree(&self) -> js_sys::Array {
+        let node = |node: &crate::TreeNode| {
+            let object = &node.object;
+            let name = match &object.name {
+                Some(name) => name.clone(),
+                None => format!("Object {}", object.id),
+            };
+            let role = match node.role {
+                NodeRole::Item => "item",
+                NodeRole::Component => "component",
+                NodeRole::Base => "base",
+                NodeRole::Operand => "operand",
+            };
+            let result = js_sys::Object::new();
+            let fields: [(&str, JsValue); 5] = [
+                ("name", name.into()),
+                ("kind", object.kind.to_string().into()),
+                ("description", object.to_string().into()),
+                ("role", role.into()),
+                ("depth", (node.depth as u32).into()),
+            ];
+            for (key, value) in fields {
+                // This cannot fail for a new object
+                let _ = js_sys::Reflect::set(&result, &key.into(), &value);
+            }
+            result
+        };
+        self.tree.nodes().iter().map(node).collect()
+    }
+
+    /// Highlights nodes of the tree with everything inside of them, instead of those before.
+    pub fn select(&mut self, nodes: Vec<usize>) {
+        self.selection.selected = nodes.into_iter().collect();
+        self.renderer.select(&self.tree, &self.selection);
+    }
+
+    /// Hides nodes of the tree with everything inside of them, and shows all others.
+    pub fn hide(&mut self, nodes: Vec<usize>) {
+        self.selection.hidden = nodes.into_iter().collect();
+        self.renderer.select(&self.tree, &self.selection);
+    }
+
+    /// Hides everything that is not selected, as long as something is.
+    #[wasm_bindgen(js_name = setOnlySelected)]
+    pub fn set_only_selected(&mut self, enable: bool) {
+        self.selection.only_selected = enable;
+        self.renderer.select(&self.tree, &self.selection);
+    }
+
+    /// Returns the node of the tree at a point of the canvas, or nothing for the background. The point is
+    /// given by fractions of its size, from the top left corner.
+    ///
+    /// `mode` is `item` for the whole item of the build, `object` for the mesh, beam lattice or boolean
+    /// shape, or `part` for the base or operand of a boolean shape.
+    pub async fn pick(&mut self, x: f32, y: f32, mode: &str) -> Result<Option<usize>, JsValue> {
+        let mode = match mode {
+            "item" => SelectionMode::Item,
+            "object" => SelectionMode::Object,
+            "part" => SelectionMode::Part,
+            _ => return Err(JsError::new("the mode is not item, object or part").into()),
+        };
+        let Some(camera) = &self.camera else {
+            return Ok(None);
+        };
+        let size = [self.canvas.width(), self.canvas.height()];
+        let pixel = [x * size[0] as f32, y * size[1] as f32].map(|position| position as u32);
+        let picked = self
+            .renderer
+            .pick(size, camera, &self.settings, pixel)
+            .await?;
+        Ok(picked.map(|node| self.tree.to_select(node, mode)))
+    }
+
+    /// Shows the selected nodes as large as possible, or everything if there are none.
+    #[wasm_bindgen(js_name = fitSelection)]
+    pub fn fit_selection(&mut self) {
+        let aspect_ratio = self.aspect_ratio();
+        let Some(camera) = &mut self.camera else {
+            return;
+        };
+        let ranges: Vec<_> = self
+            .selection
+            .selected
+            .iter()
+            .map(|node| self.tree.inside(*node))
+            .collect();
+        let boxes = self.boxes.iter();
+        let around = boxes
+            .filter(|b| ranges.iter().any(|range| range.contains(&b.node)))
+            .map(|b| (b.min, b.max))
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        match around {
+            Some((min, max)) => camera.fit_box(min, max, aspect_ratio),
+            None => camera.fit(aspect_ratio),
+        }
     }
 
     /// Draws the scene in the size of the canvas.
@@ -276,6 +384,12 @@ impl Viewer {
         camera.set_perspective(self.perspective);
         camera.fit(self.aspect_ratio());
         self.camera = Some(camera);
+        self.tree = data.tree().clone();
+        self.boxes = data.boxes().to_vec();
+        self.selection = Selection {
+            only_selected: self.selection.only_selected,
+            ..Default::default()
+        };
         Ok(())
     }
 

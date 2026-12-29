@@ -10,7 +10,7 @@ use threemf2::model::domain::transform::Transform;
 use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2_thumbnail::Scene;
-use threemf2_viewer::{Error, ObjectInfo, list_objects};
+use threemf2_viewer::{Error, NodeRole, ObjectInfo, SceneData, SelectionMode, list_objects};
 
 fn shift(x: f64) -> [f64; 16] {
     Transform([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, x, 0.0, 0.0]).to_column_major_matrix()
@@ -155,4 +155,36 @@ fn test_missing_objects_are_errors() {
         ..object.clone()
     };
     assert!(matches!(wrong_part.scene(&package), Err(Error::Package(_))));
+}
+
+#[test]
+fn test_tree_follows_the_references() {
+    let package = package();
+    let build = Scene::from_package(&package).unwrap();
+    let data = SceneData::new(&build, &[]).unwrap();
+    let tree = data.tree();
+    let nodes: Vec<_> = tree
+        .nodes()
+        .iter()
+        .map(|node| (node.object.id, node.role, node.depth))
+        .collect();
+    let expected = [
+        (4, NodeRole::Item, 0),
+        (3, NodeRole::Component, 1),
+        (2, NodeRole::Base, 2),
+        (1, NodeRole::Operand, 2),
+    ];
+    assert_eq!(nodes, expected);
+    // The object as it is stored has the same parts
+    let stored = list_objects(&package)[3].scene(&package).unwrap();
+    let stored = SceneData::new(&stored, &[]).unwrap();
+    assert_eq!(stored.tree().nodes(), tree.nodes());
+
+    assert_eq!(tree.inside(1), 1..4);
+    assert_eq!(tree.inside(2), 2..3);
+    assert_eq!(tree.parent(3), Some(1));
+    assert_eq!(tree.parent(0), None);
+    assert_eq!(tree.to_select(3, SelectionMode::Item), 0);
+    assert_eq!(tree.to_select(3, SelectionMode::Object), 1);
+    assert_eq!(tree.to_select(3, SelectionMode::Part), 3);
 }

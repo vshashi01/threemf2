@@ -92,12 +92,167 @@ async function show(name, load, isNew = true) {
     // The canvas still has what was shown before
     canvas.classList.add("outdated");
   }
+  showTree();
+  // The tree leaves less space than there was before
+  resize(1);
+  viewer.fit();
   if (isNew) {
     document.title = `${name} – 3MF viewer`;
     listObjects();
   }
   busy = false;
   change(() => {});
+}
+
+// ---- The tree of objects
+
+// The nodes in the order of the viewer, each with the elements of its row once it was opened
+let nodes = [];
+let selected = new Set();
+let hidden = new Set();
+
+function showTree() {
+  nodes = viewer.tree();
+  // Where the nodes inside of each one end
+  const open = [];
+  const close = (depth, end) => {
+    while (open.length > 0 && open.at(-1).depth >= depth) open.pop().end = end;
+  };
+  nodes.forEach((node, index) => {
+    close(node.depth, index);
+    node.parent = open.at(-1);
+    node.index = index;
+    open.push(node);
+  });
+  close(0, nodes.length);
+
+  selected = new Set();
+  hidden = new Set();
+  const list = nodes.length > 0 ? [listNodes(0, nodes.length)] : [];
+  element("tree").replaceChildren(...list);
+  // A single item is only a wrapper
+  if (nodes.length > 0 && nodes[0].end === nodes.length) toggleNode(nodes[0], true);
+}
+
+/// Creates the rows for the nodes next to each other in a range. Those inside of them follow when they are
+/// opened, as there can be very many.
+function listNodes(start, end) {
+  const list = document.createElement("ul");
+  for (let index = start; index < end; index = nodes[index].end) {
+    list.append(createRow(nodes[index]));
+  }
+  return list;
+}
+
+function createRow(node) {
+  const entry = document.createElement("li");
+  const row = document.createElement("div");
+  row.className = "row";
+  node.entry = entry;
+  node.row = row;
+
+  const open = document.createElement("button");
+  open.className = "open";
+  if (node.end > node.index + 1) {
+    open.textContent = "▸";
+    open.setAttribute("aria-label", "Show what is inside");
+    open.setAttribute("aria-expanded", "false");
+    open.addEventListener("click", () => toggleNode(node));
+  } else {
+    open.style.visibility = "hidden";
+  }
+
+  const name = document.createElement("button");
+  name.className = "name";
+  name.title = node.description;
+  const role = { base: "base, ", operand: "operand, " }[node.role] ?? "";
+  const kind = document.createElement("small");
+  kind.textContent = ` ${role}${node.kind}`;
+  name.append(node.name, kind);
+  name.addEventListener("click", (event) => select(node.index, event.ctrlKey || event.metaKey));
+  name.addEventListener("dblclick", () => change((viewer) => viewer.fitSelection()));
+  row.append(open, name);
+
+  // The parts of a finished boolean shape are not drawn on their own
+  const isPart = node.role === "base" || node.role === "operand";
+  if (!isPart || element("mode").value === "objects") {
+    const visible = document.createElement("input");
+    visible.type = "checkbox";
+    visible.checked = !hidden.has(node.index);
+    visible.setAttribute("aria-label", `Show ${node.name}`);
+    visible.addEventListener("change", () => {
+      if (visible.checked) hidden.delete(node.index);
+      else hidden.add(node.index);
+      updateRows();
+      const list = [...hidden];
+      change((viewer) => viewer.hide(list));
+    });
+    row.append(visible);
+  }
+  entry.append(row);
+  updateRow(node);
+  return entry;
+}
+
+function toggleNode(node, open = !node.list || node.list.hidden) {
+  if (!node.list) {
+    node.list = listNodes(node.index + 1, node.end);
+    node.entry.append(node.list);
+  }
+  node.list.hidden = !open;
+  const button = node.row.querySelector(".open");
+  button.textContent = open ? "▾" : "▸";
+  button.setAttribute("aria-expanded", String(open));
+}
+
+function updateRow(node) {
+  let isOff = false;
+  for (let other = node; other; other = other.parent) isOff ||= hidden.has(other.index);
+  const isSelected = selected.has(node.index);
+  node.row.classList.toggle("off", isOff);
+  node.row.classList.toggle("selected", isSelected);
+  node.row.querySelector(".name").setAttribute("aria-pressed", String(isSelected));
+}
+
+function updateRows() {
+  nodes.filter((node) => node.row).forEach(updateRow);
+}
+
+/// Selects a node, or nothing for `undefined`. With `adds`, the others stay selected, and a node that is
+/// selected already is not anymore.
+function select(index, adds) {
+  const wasSelected = selected.has(index);
+  if (!adds) selected.clear();
+  if (index !== undefined) {
+    if (adds && wasSelected) selected.delete(index);
+    else selected.add(index);
+  }
+  updateRows();
+  const list = [...selected];
+  change((viewer) => viewer.select(list));
+}
+
+/// Selects what is at a point of the window.
+async function selectAt(x, y, adds) {
+  const box = canvas.getBoundingClientRect();
+  const point = [(x - box.left) / box.width, (y - box.top) / box.height];
+  while (busy) await new Promise(requestAnimationFrame);
+  busy = true;
+  let index;
+  try {
+    index = await viewer.pick(...point, element("selection-mode").value);
+  } catch (error) {
+    showMessage(`Selecting failed: ${error.message ?? error}`, true);
+  }
+  busy = false;
+  if (index === undefined && adds) return;
+  select(index, adds);
+  if (index === undefined) return;
+  // Opens everything around the node, from the outside
+  const around = [];
+  for (let other = nodes[index].parent; other; other = other.parent) around.unshift(other);
+  around.forEach((other) => toggleNode(other, true));
+  nodes[index].row.scrollIntoView({ block: "nearest" });
 }
 
 /// Starts in the build mode, and offers the objects of the file for the other one.
@@ -152,6 +307,12 @@ element("view").addEventListener("change", ({ target }) => {
   change((viewer) => viewer.setView(yaw, pitch));
   target.value = "";
 });
+element("only-selected").addEventListener("change", ({ target }) =>
+  change((viewer) => viewer.setOnlySelected(target.checked)),
+);
+element("show-tree").addEventListener("change", ({ target }) => {
+  element("tree").hidden = !target.checked;
+});
 element("fit").addEventListener("click", () => change((viewer) => viewer.fit()));
 
 for (const [id, set] of [
@@ -168,6 +329,8 @@ for (const [id, set] of [
 // ---- The canvas
 
 const pointers = new Map();
+// Where the pointer went down, until it moves too far for a click
+let click;
 
 /// Returns the middle of all fingers and how far they are apart.
 function grip() {
@@ -191,13 +354,23 @@ function fromMiddle(x, y) {
 
 canvas.addEventListener("pointerdown", (event) => {
   canvas.setPointerCapture(event.pointerId);
+  const isClick = pointers.size === 0 && event.button === 0;
+  click = isClick ? { x: event.clientX, y: event.clientY } : undefined;
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
 });
 for (const type of ["pointerup", "pointercancel"]) {
-  canvas.addEventListener(type, (event) => pointers.delete(event.pointerId));
+  canvas.addEventListener(type, (event) => {
+    pointers.delete(event.pointerId);
+    if (type === "pointerup" && click && nodes.length > 0) {
+      selectAt(click.x, click.y, event.ctrlKey || event.metaKey);
+    }
+    click = undefined;
+  });
 }
 canvas.addEventListener("pointermove", (event) => {
   if (!pointers.has(event.pointerId)) return;
+  if (click && Math.hypot(event.clientX - click.x, event.clientY - click.y) < 4) return;
+  click = undefined;
   const before = grip();
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
   const after = grip();
@@ -223,7 +396,11 @@ canvas.addEventListener("wheel", (event) => {
   const point = fromMiddle(event.clientX, event.clientY);
   change((viewer) => viewer.zoom(factor, ...point));
 }, { passive: false });
-canvas.addEventListener("dblclick", () => change((viewer) => viewer.fit()));
+canvas.addEventListener("dblclick", async () => {
+  // The clicks select something first
+  while (busy) await new Promise(requestAnimationFrame);
+  change((viewer) => viewer.fitSelection());
+});
 
 canvas.addEventListener("keydown", (event) => {
   const step = 10;
@@ -234,8 +411,9 @@ canvas.addEventListener("keydown", (event) => {
     ArrowDown: (viewer) => viewer.orbit(0, step),
     "+": (viewer) => viewer.zoom(1.25, 0, 0),
     "-": (viewer) => viewer.zoom(0.8, 0, 0),
-    f: (viewer) => viewer.fit(),
+    f: (viewer) => viewer.fitSelection(),
   };
+  if (event.key === "Escape") select(undefined, false);
   const action = event.ctrlKey || event.metaKey ? undefined : actions[event.key];
   if (action) {
     event.preventDefault();

@@ -1,0 +1,143 @@
+//! The objects in a scene as a tree, and which of them are selected or hidden.
+
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+use threemf2_thumbnail::parts::{NodeRole, SceneNode};
+
+use crate::ObjectInfo;
+
+// Flags for the shaders, see `shaders/common.wgsl`
+const SELECTED: u32 = 1;
+const HIDDEN: u32 = 2;
+
+/// An object at one place in the scene. An object that is used several times has several nodes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeNode {
+    pub object: ObjectInfo,
+    pub role: NodeRole,
+    /// How many others it is inside of: 0 for the items of the build.
+    pub depth: usize,
+}
+
+/// The objects in a scene. A node is given by its position in [`Self::nodes`].
+#[derive(Debug, Clone, Default)]
+pub struct ObjectTree {
+    nodes: Vec<TreeNode>,
+}
+
+/// What to select for a point in the image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelectionMode {
+    /// The item of the build, with everything inside of it.
+    Item,
+    /// The mesh, beam lattice or boolean shape.
+    #[default]
+    Object,
+    /// Like `Object`, but in a boolean shape the base or operand that the surface comes from.
+    Part,
+}
+
+impl ObjectTree {
+    pub(crate) fn new(nodes: &[SceneNode]) -> Self {
+        let node = |node: &SceneNode| TreeNode {
+            object: ObjectInfo::new(node.part, node.object),
+            role: node.role,
+            depth: node.depth,
+        };
+        Self {
+            nodes: nodes.iter().map(node).collect(),
+        }
+    }
+
+    /// Returns all nodes. Each is followed by the ones inside of it.
+    pub fn nodes(&self) -> &[TreeNode] {
+        &self.nodes
+    }
+
+    /// Returns the positions of a node and all nodes inside of it.
+    pub fn inside(&self, node: usize) -> Range<usize> {
+        let Some(start) = self.nodes.get(node) else {
+            return node..node;
+        };
+        let others = self.nodes[node + 1..].iter();
+        let count = others.take_while(|other| other.depth > start.depth).count();
+        node..node + 1 + count
+    }
+
+    /// Returns the node that a node is directly inside of.
+    pub fn parent(&self, node: usize) -> Option<usize> {
+        let depth = self.nodes.get(node)?.depth;
+        self.nodes[..node]
+            .iter()
+            .rposition(|other| other.depth < depth)
+    }
+
+    /// Returns the node to select for one that was [picked](crate::Renderer::pick).
+    pub fn to_select(&self, picked: usize, mode: SelectionMode) -> usize {
+        let mut node = picked;
+        while let Some(parent) = self.parent(node) {
+            let goes_on = match mode {
+                SelectionMode::Item => true,
+                SelectionMode::Object => {
+                    matches!(self.nodes[node].role, NodeRole::Base | NodeRole::Operand)
+                }
+                SelectionMode::Part => false,
+            };
+            if !goes_on {
+                break;
+            }
+            node = parent;
+        }
+        node
+    }
+}
+
+/// What is selected and hidden in an [`ObjectTree`]. Both also apply to everything inside of a node.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Selection {
+    pub selected: BTreeSet<usize>,
+    /// Nodes that are not drawn. This has no effect on the parts of a boolean shape in the build, which are
+    /// not drawn on their own.
+    pub hidden: BTreeSet<usize>,
+    /// Hides everything that is not selected, if something is.
+    pub only_selected: bool,
+}
+
+impl Selection {
+    /// Returns the flags for the shaders. The first one is for objects that are not in the tree.
+    pub(crate) fn flags(&self, tree: &ObjectTree) -> Vec<u32> {
+        let mut flags = vec![0; tree.nodes.len() + 1];
+        for (nodes, flag) in [(&self.selected, SELECTED), (&self.hidden, HIDDEN)] {
+            // Nodes come before those inside of them, which are done then
+            let mut done = 0;
+            for node in nodes.iter().filter(|node| **node < tree.nodes.len()) {
+                if *node >= done {
+                    let inside = tree.inside(*node);
+                    done = inside.end;
+                    flags[inside.start + 1..inside.end + 1]
+                        .iter_mut()
+                        .for_each(|flags| *flags |= flag);
+                }
+            }
+        }
+
+        if self.only_selected && !self.selected.is_empty() {
+            // A boolean shape is only drawn as a whole, so it stays if one of its parts is selected
+            let mut needed = vec![false; tree.nodes.len()];
+            for node in &self.selected {
+                let mut next = tree.parent(*node);
+                while let Some(node) = next.filter(|node| !needed[*node]) {
+                    needed[node] = true;
+                    next = tree.parent(node);
+                }
+            }
+            for (flags, needed) in flags[1..].iter_mut().zip(needed) {
+                if *flags & SELECTED == 0 && !needed {
+                    *flags |= HIDDEN;
+                }
+            }
+        }
+        flags
+    }
+}

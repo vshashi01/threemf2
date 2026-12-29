@@ -28,12 +28,37 @@ button, select, .button {
 }
 select:disabled { color: #888; cursor: default; }
 #object { max-width: 260px; }
-[hidden] { display: none; }
+[hidden] { display: none !important; }
 button:hover, .button:hover { background: #eef3fd; }
 .button input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 :focus-visible, .button:focus-within { outline: 2px solid #3b6fd4; outline-offset: 1px; }
 label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
-main { position: relative; flex: 1; min-height: 0; }
+main { display: flex; flex: 1; min-height: 0; }
+#view-area { position: relative; flex: 1; min-width: 0; min-height: 0; }
+#tree {
+  width: 280px;
+  flex: none;
+  overflow: auto;
+  padding: 6px;
+  background: #fff;
+  border-right: 1px solid #ddd;
+}
+#tree:empty { display: none; }
+#tree ul { list-style: none; margin: 0; padding: 0; }
+#tree ul ul { padding-left: 18px; }
+.row { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
+.row:hover { background: #f1f1f1; }
+.row.selected { background: #ffd9f0; }
+.row.off .name { opacity: 0.45; }
+.row button { border: 0; background: none; padding: 4px; }
+.row .open { width: 22px; flex: none; }
+.row .name { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row small { color: #666; }
+.row input { flex: none; }
+@media (max-width: 700px) {
+  main { flex-direction: column; }
+  #tree { width: auto; max-height: 30%; border-right: 0; border-bottom: 1px solid #ddd; }
+}
 canvas { position: absolute; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 canvas.outdated { visibility: hidden; }
 canvas:active { cursor: grabbing; }
