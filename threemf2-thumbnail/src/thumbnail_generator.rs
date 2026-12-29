@@ -313,27 +313,31 @@ impl ThumbnailGenerator {
         let view = View::new(&camera_matrix, lighting, [width, height]);
         let model_colors = self.config.enable_model_colors;
 
-        for entry in scene.meshes.iter().filter(|_| self.config.enable_surface) {
-            let triangle_vertices = triangle_vertices(entry.mesh)?;
-            let paint = entry.paint.as_deref().filter(|_| model_colors);
-            let color = entry.color.or_else(|| paint?.default_color());
-            ColoredMesh {
-                mesh_color: color.unwrap_or(self.config.mesh_color),
-                back_face_color: self.config.back_face_color,
-                view_direction: camera_matrix.row(2).truncate(),
-                paint: paint
-                    .filter(|paint| !paint.is_uniform())
-                    .map(|paint| TrianglePaint {
-                        paint,
-                        pixel_areas: pixel_areas(&view, &entry.transform, &triangle_vertices),
-                    }),
-                model: entry.transform,
-                view_proj: camera_matrix,
-                normal_matrix: glam::Mat3::from_mat4(entry.transform.inverse().transpose()),
-                light_view_proj: light_data.light_view_proj,
-                lighting,
+        // The triangles of a mesh are prepared once for all of its copies, and only kept that long
+        let mesh_copies = scene.mesh_copies();
+        for (mesh, entries) in mesh_copies.iter().filter(|_| self.config.enable_surface) {
+            let triangle_vertices = triangle_vertices(mesh)?;
+            for entry in entries {
+                let paint = entry.paint.as_deref().filter(|_| model_colors);
+                let color = entry.color.or_else(|| paint?.default_color());
+                ColoredMesh {
+                    mesh_color: color.unwrap_or(self.config.mesh_color),
+                    back_face_color: self.config.back_face_color,
+                    view_direction: camera_matrix.row(2).truncate(),
+                    paint: paint
+                        .filter(|paint| !paint.is_uniform())
+                        .map(|paint| TrianglePaint {
+                            paint,
+                            pixel_areas: pixel_areas(&view, &entry.transform, &triangle_vertices),
+                        }),
+                    model: entry.transform,
+                    view_proj: camera_matrix,
+                    normal_matrix: glam::Mat3::from_mat4(entry.transform.inverse().transpose()),
+                    light_view_proj: light_data.light_view_proj,
+                    lighting,
+                }
+                .render(&triangle_vertices, &mut color_buffer, &mut depth_buffer);
             }
-            .render(&triangle_vertices, &mut color_buffer, &mut depth_buffer);
         }
 
         for entry in scene.booleans.iter().filter(|_| self.config.enable_surface) {
@@ -394,21 +398,23 @@ impl ThumbnailGenerator {
         // The wireframe comes last, so that every kind of surface can hide it
         if self.config.enable_wireframe {
             let pixel = glam::Vec2::new(2.0 / width as f32, 2.0 / height as f32);
-            for entry in &scene.meshes {
-                let triangle_vertices = triangle_vertices(entry.mesh)?;
-                for offset in line_offsets(smoothing) {
-                    WireframeMesh {
-                        wireframe_color: self.config.wireframe_color,
-                        view_proj: camera_matrix,
-                        model: entry.transform,
-                        depth_bias: wireframe_depth_bias(&camera_matrix, self.config.width),
-                        offset: offset * pixel,
+            for (mesh, entries) in &mesh_copies {
+                let triangle_vertices = triangle_vertices(mesh)?;
+                for entry in entries {
+                    for offset in line_offsets(smoothing) {
+                        WireframeMesh {
+                            wireframe_color: self.config.wireframe_color,
+                            view_proj: camera_matrix,
+                            model: entry.transform,
+                            depth_bias: wireframe_depth_bias(&camera_matrix, self.config.width),
+                            offset: offset * pixel,
+                        }
+                        .render(
+                            &triangle_vertices,
+                            &mut color_buffer,
+                            &mut depth_buffer,
+                        );
                     }
-                    .render(
-                        &triangle_vertices,
-                        &mut color_buffer,
-                        &mut depth_buffer,
-                    );
                 }
             }
         }
@@ -420,12 +426,11 @@ impl ThumbnailGenerator {
     pub(crate) fn calculate_bounding_box(&self, scene: &Scene) -> Result<BoundingBox, Error> {
         let mut total_bbox = BoundingBox::default();
 
-        for entry in &scene.meshes {
-            for triangle in &entry.mesh.triangles.triangle {
-                // Vertices without a triangle are not visible
-                for index in [triangle.v1, triangle.v2, triangle.v3] {
-                    let pos = vertex_position(entry.mesh, index)?;
-                    total_bbox.expand_to_include(&entry.transform.transform_point3(pos));
+        for (mesh, entries) in scene.mesh_copies() {
+            let positions = used_positions(mesh)?;
+            for entry in entries {
+                for position in &positions {
+                    total_bbox.expand_to_include(&entry.transform.transform_point3(*position));
                 }
             }
         }
@@ -490,6 +495,24 @@ fn line_offsets(smoothing: usize) -> impl Iterator<Item = glam::Vec2> {
         let along = (offset != 0.0).then_some(glam::Vec2::new(0.0, offset));
         std::iter::once(across).chain(along)
     })
+}
+
+/// Returns the position of every vertex that belongs to a triangle. The others are not visible.
+fn used_positions(mesh: &Mesh) -> Result<Vec<glam::Vec3>, Error> {
+    let mut used = vec![false; mesh.vertices.vertex.len()];
+    for triangle in &mesh.triangles.triangle {
+        for index in [triangle.v1, triangle.v2, triangle.v3] {
+            match used.get_mut(index as usize) {
+                Some(used) => *used = true,
+                None => return vertex_position(mesh, index).map(|_| Vec::new()),
+            }
+        }
+    }
+    (0..)
+        .zip(used)
+        .filter(|(_, used)| *used)
+        .map(|(index, _)| vertex_position(mesh, index))
+        .collect()
 }
 
 /// Returns the corners of all triangles of the mesh, with the normals of the triangles.
