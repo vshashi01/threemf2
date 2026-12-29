@@ -15,6 +15,7 @@ use crate::mesh_pipeline::{ColoredMesh, TrianglePaint, VertexIn, WireframeMesh};
 use crate::ray::{Hit, View};
 use crate::rgba::Rgba;
 use crate::scene::{ImplicitEntry, Scene, vertex_position};
+use crate::smoothing::shrink;
 
 use image::ImageEncoder;
 use image::codecs::png::PngEncoder;
@@ -23,6 +24,7 @@ const DEFAULT_WIDTH: u32 = 256;
 const DEFAULT_HEIGHT: u32 = 256;
 const DEFAULT_PADDING: f32 = 0.001; // 1% padding
 const DEFAULT_IMPLICIT_STEPS: u32 = 256;
+const MAX_SMOOTHING: u32 = 4;
 
 /// Configuration for thumbnail generation
 #[derive(Debug, Clone, Copy)]
@@ -63,6 +65,10 @@ pub struct ThumbnailConfig {
     /// Steps across the longest side of an implicit surface. More steps find thinner details but
     /// take longer. Surfaces that know how fast their value changes do not use it.
     pub implicit_steps: u32,
+    /// Smooths edges and thin parts by drawing the image this many times larger in both directions
+    /// and shrinking it, up to 4. 1 turns it off. The time grows with the square: 2 takes up to 4
+    /// times as long.
+    pub smoothing: u32,
 }
 
 impl Default for ThumbnailConfig {
@@ -83,6 +89,7 @@ impl Default for ThumbnailConfig {
             enable_wireframe: false,
             enable_surface: true,
             implicit_steps: DEFAULT_IMPLICIT_STEPS,
+            smoothing: 1,
         }
     }
 }
@@ -179,6 +186,18 @@ impl ThumbnailConfig {
         self.implicit_steps = steps.clamp(1, MAX_STEPS);
         self
     }
+
+    /// Sets how much edges and thin parts are smoothed, from 1 for not at all to 4, see
+    /// [`Self::smoothing`]
+    pub fn with_smoothing(mut self, smoothing: u32) -> Self {
+        self.smoothing = smoothing.clamp(1, MAX_SMOOTHING);
+        self
+    }
+
+    /// Returns how many times larger the image is drawn.
+    fn smoothing_factor(&self) -> usize {
+        self.smoothing.clamp(1, MAX_SMOOTHING) as usize
+    }
 }
 
 /// A generator for creating thumbnails from 3MF models
@@ -228,14 +247,22 @@ impl ThumbnailGenerator {
     /// A `ThumbnailHandle` containing the PNG-encoded thumbnail image
     pub fn render(&self, scene: &Scene) -> Result<ThumbnailHandle, Error> {
         let (color_buffer, _) = self.render_buffers(scene)?;
+        let data = match self.config.smoothing_factor() {
+            1 => self.encode_png(color_buffer.raw())?,
+            factor => {
+                let width = self.config.width as usize * factor;
+                self.encode_png(&shrink(color_buffer.raw(), width, factor))?
+            }
+        };
 
         Ok(ThumbnailHandle {
-            data: self.encode_png(color_buffer.raw())?,
+            data,
             format: ImageFormat::Png,
         })
     }
 
-    /// Renders a scene into a color and a depth buffer.
+    /// Renders a scene into a color and a depth buffer. They are larger than the image if it is
+    /// smoothed.
     pub(crate) fn render_buffers(
         &self,
         scene: &Scene,
@@ -246,8 +273,9 @@ impl ThumbnailGenerator {
             ));
         }
 
-        let width = self.config.width as usize;
-        let height = self.config.height as usize;
+        let smoothing = self.config.smoothing_factor();
+        let width = self.config.width as usize * smoothing;
+        let height = self.config.height as usize * smoothing;
         let mut color_buffer = Buffer2d::fill([width, height], self.config.background_color);
         let mut depth_buffer = Buffer2d::fill([width, height], 1.0);
 
@@ -351,18 +379,23 @@ impl ThumbnailGenerator {
 
         // The wireframe comes last, so that every kind of surface can hide it
         if self.config.enable_wireframe {
+            let pixel = glam::Vec2::new(2.0 / width as f32, 2.0 / height as f32);
             for entry in &scene.meshes {
-                WireframeMesh {
-                    wireframe_color: self.config.wireframe_color,
-                    view_proj: camera_matrix,
-                    model: entry.transform,
-                    depth_bias: wireframe_depth_bias(&camera_matrix, self.config.width),
+                let triangle_vertices = triangle_vertices(entry.mesh)?;
+                for offset in line_offsets(smoothing) {
+                    WireframeMesh {
+                        wireframe_color: self.config.wireframe_color,
+                        view_proj: camera_matrix,
+                        model: entry.transform,
+                        depth_bias: wireframe_depth_bias(&camera_matrix, self.config.width),
+                        offset: offset * pixel,
+                    }
+                    .render(
+                        &triangle_vertices,
+                        &mut color_buffer,
+                        &mut depth_buffer,
+                    );
                 }
-                .render(
-                    &triangle_vertices(entry.mesh)?,
-                    &mut color_buffer,
-                    &mut depth_buffer,
-                );
             }
         }
 
@@ -431,6 +464,18 @@ fn wireframe_depth_bias(view_projection: &glam::Mat4, width: u32) -> f32 {
     let depth_per_length = view_projection.row(2).truncate().length();
     let pixel_size = 2.0 / (width.max(1) as f32 * clip_x_per_length);
     2.0 * pixel_size * depth_per_length
+}
+
+/// Returns where to draw the wireframe, in pixels of the larger image, so that its lines are still
+/// a pixel wide after shrinking it.
+fn line_offsets(smoothing: usize) -> impl Iterator<Item = glam::Vec2> {
+    let center = (smoothing / 2) as f32;
+    (0..smoothing).flat_map(move |i| {
+        let offset = i as f32 - center;
+        let across = glam::Vec2::new(offset, 0.0);
+        let along = (offset != 0.0).then_some(glam::Vec2::new(0.0, offset));
+        std::iter::once(across).chain(along)
+    })
 }
 
 /// Returns the corners of all triangles of the mesh, with the normals of the triangles.
@@ -788,6 +833,7 @@ mod tests {
         assert_matches(&scene, config.with_model_colors(false), "boolean-shape.png");
         let config = config.with_background_color(245, 245, 245, 255);
         assert_matches(&scene, config, "boolean-shape-colors.png");
+        assert_matches(&scene, config.with_smoothing(3), "boolean-shape-smooth.png");
     }
 
     /// A mesh, a beam lattice, a boolean shape and a gyroid that pass through each other
@@ -826,6 +872,34 @@ mod tests {
             .with_camera_angles(35.0, 30.0)
             .with_background_color(240, 240, 240, 255);
         assert_matches(&scene, config, "every-kind-of-object.png");
+    }
+
+    /// Lines are as strong as without smoothing, and nothing else changes
+    #[test]
+    fn test_smoothing_keeps_size_and_wireframe() {
+        let mesh = box_mesh([0.0; 3], [10.0; 3]);
+        let scene = Scene::new().with_mesh(&mesh, None);
+        let darkness = |smoothing| {
+            let config = ThumbnailConfig::default()
+                .with_dimensions(120, 80)
+                .with_camera_angles(20.0, 30.0)
+                .with_background_color(255, 255, 255, 255)
+                .with_surface(false)
+                .with_wireframe(true)
+                .with_smoothing(smoothing);
+            let thumbnail = ThumbnailGenerator::new(config).render(&scene).unwrap();
+            let image = image::load_from_memory(&thumbnail.data).unwrap().to_rgba8();
+            assert_eq!(image.dimensions(), (120, 80));
+            let dark = |c: u8| 1.0 - crate::materials::srgb_to_linear(c as f32 / 255.0);
+            image.pixels().map(|pixel| dark(pixel.0[0])).sum::<f32>()
+        };
+        let plain = darkness(1);
+        for smoothing in [2, 3, 4] {
+            let ratio = darkness(smoothing) / plain;
+            assert!((0.9..1.5).contains(&ratio), "{smoothing}: {ratio}");
+        }
+        assert_eq!(ThumbnailConfig::new().with_smoothing(0).smoothing, 1);
+        assert_eq!(ThumbnailConfig::new().with_smoothing(9).smoothing, 4);
     }
 
     #[test]

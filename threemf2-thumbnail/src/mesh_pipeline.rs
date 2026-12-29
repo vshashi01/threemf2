@@ -214,6 +214,8 @@ pub struct WireframeMesh {
     pub wireframe_color: Rgba,
     /// How much nearer the lines are drawn, so that surfaces do not hide their own edges.
     pub depth_bias: f32,
+    /// Moves the lines on the screen, in clip space.
+    pub offset: glam::Vec2,
 }
 
 impl<'r> Pipeline<'r> for WireframeMesh {
@@ -243,8 +245,8 @@ impl<'r> Pipeline<'r> for WireframeMesh {
 
         (
             [
-                clip_pos.x,
-                clip_pos.y,
+                clip_pos.x + self.offset.x,
+                clip_pos.y + self.offset.y,
                 clip_pos.z - self.depth_bias,
                 clip_pos.w,
             ],

@@ -23,6 +23,7 @@ mod mesh_pipeline;
 mod ray;
 mod rgba;
 mod scene;
+mod smoothing;
 #[cfg(test)]
 mod test_util;
 mod texture;
