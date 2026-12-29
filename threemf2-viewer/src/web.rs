@@ -8,7 +8,10 @@ use threemf2_thumbnail::Scene;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-use crate::{Camera, Error, Renderer, SceneData, Settings, ShaderSurface, request_device};
+use crate::{
+    Camera, Error, ObjectInfo, Renderer, SceneData, Settings, ShaderSurface, list_objects,
+    request_device,
+};
 
 /// Shows 3MF files in a canvas. Nothing is drawn until `render` is called.
 #[wasm_bindgen]
@@ -18,6 +21,9 @@ pub struct Viewer {
     configuration: wgpu::SurfaceConfiguration,
     renderer: Renderer,
     camera: Option<Camera>,
+    /// The file that is shown, unless it is a surface.
+    package: Option<ThreemfPackage>,
+    objects: Vec<ObjectInfo>,
     perspective: bool,
     settings: Settings,
 }
@@ -67,17 +73,52 @@ impl Viewer {
             renderer: Renderer::new(device, queue, configuration.format),
             configuration,
             camera: None,
+            package: None,
+            objects: Vec::new(),
             perspective: false,
             settings: Settings::default(),
         })
     }
 
-    /// Shows a 3MF file.
+    /// Loads a 3MF file and shows its build, see `showBuild`.
+    ///
+    /// If only the build cannot be shown, this fails but `objects` and `showObject` still work.
     pub async fn load(&mut self, file: Vec<u8>) -> Result<(), JsValue> {
+        self.package = None;
+        self.objects.clear();
+        self.camera = None;
         let package =
             ThreemfPackage::from_reader(Cursor::new(file), true).map_err(Error::Package)?;
-        let scene = Scene::from_package(&package).map_err(Error::Package)?;
-        self.show(&SceneData::new(&scene, &[])?).await
+        self.objects = list_objects(&package);
+        self.package = Some(package);
+        self.show_build().await
+    }
+
+    /// Shows the final result: everything in the build, placed, clipped and with boolean operations done.
+    #[wasm_bindgen(js_name = showBuild)]
+    pub async fn show_build(&mut self) -> Result<(), JsValue> {
+        let package = self.package.as_ref().ok_or(Error::Empty)?;
+        let scene = Scene::from_package(package).map_err(Error::Package)?;
+        let data = SceneData::new(&scene, &[])?;
+        drop(scene);
+        self.show(&data).await
+    }
+
+    /// Returns a description of every object in the file, also of those that are not in the build.
+    pub fn objects(&self) -> Vec<String> {
+        self.objects.iter().map(ToString::to_string).collect()
+    }
+
+    /// Shows the data of an object as it is stored: in its own coordinates, without clipping and with all
+    /// parts of boolean shapes. `index` is its position in `objects`.
+    #[wasm_bindgen(js_name = showObject)]
+    pub async fn show_object(&mut self, index: usize) -> Result<(), JsValue> {
+        let package = self.package.as_ref().ok_or(Error::Empty)?;
+        let object = self.objects.get(index).ok_or(Error::Empty)?;
+        let scene = object.scene(package)?;
+        let data = SceneData::new(&scene, &[])?;
+        drop(scene);
+        self.show(&data).await
     }
 
     /// Shows an implicit surface given by WGSL code with a function
@@ -101,7 +142,11 @@ impl Viewer {
         if let Some(slope) = max_slope {
             surface = surface.with_max_slope(slope);
         }
-        self.show(&SceneData::new(&Scene::new(), &[surface])?).await
+        let data = SceneData::new(&Scene::new(), &[surface])?;
+        self.package = None;
+        self.objects.clear();
+        self.camera = None;
+        self.show(&data).await
     }
 
     /// Draws the scene in the size of the canvas.
@@ -220,9 +265,14 @@ impl Viewer {
 }
 
 impl Viewer {
+    /// Shows a scene from the angles of the last one, if there is one.
     async fn show(&mut self, data: &SceneData) -> Result<(), JsValue> {
         self.renderer.set_scene(data).await?;
         let mut camera = Camera::new(data);
+        if let Some(last) = &self.camera {
+            let [yaw, pitch] = last.angles();
+            camera.set_angles(yaw, pitch);
+        }
         camera.set_perspective(self.perspective);
         camera.fit(self.aspect_ratio());
         self.camera = Some(camera);

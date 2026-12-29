@@ -11,6 +11,11 @@
 <header>
   <label class="button">Open file<input id="file" type="file" accept=".3mf"></label>
   <button id="example">Implicit surface</button>
+  <select id="mode" aria-label="What to show" disabled>
+    <option value="build">Build: final result</option>
+    <option value="objects">Objects: as stored</option>
+  </select>
+  <select id="object" aria-label="Object" hidden></select>
   <select id="view" aria-label="View">
     <option value="" selected disabled hidden>View</option>
     <option value="120,30">Default</option>

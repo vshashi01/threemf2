@@ -71,8 +71,9 @@ async function draw() {
   requestAnimationFrame(draw);
 }
 
-/// Shows something new. `load` gets the viewer and returns a promise.
-async function show(name, load) {
+/// Shows something new. `load` gets the viewer and returns a promise. `isNew` is false for another
+/// look at the same file.
+async function show(name, load, isNew = true) {
   if (busy && !viewer) return;
   while (busy) await new Promise(requestAnimationFrame);
   busy = true;
@@ -85,12 +86,37 @@ async function show(name, load) {
     scale = 1;
     isFirst = true;
     showMessage("");
-    document.title = `${name} – 3MF viewer`;
+    canvas.classList.remove("outdated");
   } catch (error) {
     showMessage(`${name}: ${error.message ?? error}`, true);
+    // The canvas still has what was shown before
+    canvas.classList.add("outdated");
+  }
+  if (isNew) {
+    document.title = `${name} – 3MF viewer`;
+    listObjects();
   }
   busy = false;
   change(() => {});
+}
+
+/// Starts in the build mode, and offers the objects of the file for the other one.
+function listObjects() {
+  const objects = viewer.objects();
+  element("object").replaceChildren(...objects.map((name, index) => new Option(name, index)));
+  element("object").hidden = true;
+  element("mode").value = "build";
+  element("mode").disabled = objects.length === 0;
+}
+
+/// Shows what is chosen in the bar.
+function showChoice() {
+  const list = element("object");
+  const showsObject = element("mode").value === "objects";
+  list.hidden = !showsObject;
+  const name = showsObject ? list.selectedOptions[0].text : "Build";
+  const index = Number(list.value);
+  show(name, (viewer) => (showsObject ? viewer.showObject(index) : viewer.showBuild()), false);
 }
 
 const openFile = (file) =>
@@ -117,6 +143,9 @@ fn surface_value(p: vec3f) -> f32 {
 element("example").addEventListener("click", () =>
   show("Gyroid", (viewer) => viewer.loadSurface(GYROID, [0, 0, 0], [50, 50, 50], 1)),
 );
+
+element("mode").addEventListener("change", showChoice);
+element("object").addEventListener("change", showChoice);
 
 element("view").addEventListener("change", ({ target }) => {
   const [yaw, pitch] = target.value.split(",").map(Number);

@@ -6,6 +6,7 @@
 
 mod camera;
 mod error;
+mod objects;
 mod renderer;
 mod scene_data;
 mod surface;
@@ -14,6 +15,7 @@ mod web;
 
 pub use camera::Camera;
 pub use error::Error;
+pub use objects::{ObjectInfo, ObjectKind, list_objects};
 pub use renderer::{Renderer, Settings, request_device};
 pub use scene_data::{SceneBounds, SceneData};
 pub use surface::ShaderSurface;

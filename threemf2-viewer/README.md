@@ -34,6 +34,17 @@ The browser needs WebGPU, and only offers it to pages from `localhost` or over H
 | Zoom | Wheel | Two fingers | `+` and `-` |
 | Fit | Double click | | `f` |
 
+## Modes
+
+- **Build** shows the final result: every item of the build at its place, with beam lattices clipped and boolean
+  operations done.
+- **Objects** shows the data of one object as it is stored: in its own coordinates, with complete beam lattices,
+  and boolean shapes as their uncut base and operands. The list has every object in the file, also those that are
+  not in the build. Turn off the surface and turn on the wireframe to see parts inside of others.
+
+In JavaScript these are `showBuild()`, `objects()` and `showObject(index)`. In Rust, use `Scene::from_package`, or
+`list_objects` and `ObjectInfo::scene`.
+
 ## Use it in a page
 
 `examples/serve.rs` builds the module into `web/pkg`. [`web/main.js`](web/main.js) is a complete example.

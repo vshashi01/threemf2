@@ -130,19 +130,36 @@ impl<'a> Scene<'a> {
         Self::collect(&package.root, Some(package))
     }
 
+    /// Creates a scene with the data of a single object as it is stored, in its own coordinates.
+    ///
+    /// The object does not have to be part of the build. Nothing is cut: beam lattices are complete, and
+    /// boolean shapes are shown as their base and operands. `part` is the path of the model part with the
+    /// object, or `None` for the root model.
+    #[cfg(feature = "scene-parts")]
+    pub fn from_object(
+        package: &'a ThreemfPackage,
+        part: Option<&PathResource>,
+        id: ResourceId,
+    ) -> Result<Self, Error> {
+        let part = match part {
+            None => None,
+            Some(path) => {
+                let (path, _) = package.sub_models.get_key_value(path).ok_or_else(|| {
+                    Error::ResourceNotFound(format!("Model part {path} is not in the package"))
+                })?;
+                Some(path)
+            }
+        };
+        let mut scene = Self::new();
+        let mut collector = Collector::new(&package.root, Some(package));
+        collector.as_stored = true;
+        collector.collect_object(&mut scene, ObjectKey { part, id }, glam::Mat4::IDENTITY)?;
+        Ok(scene)
+    }
+
     fn collect(root: &'a Model, package: Option<&'a ThreemfPackage>) -> Result<Self, Error> {
         let mut scene = Self::new();
-        let mut collector = Collector {
-            root,
-            package,
-            path: Vec::new(),
-            palettes: HashMap::new(),
-            paints: HashMap::new(),
-            lattices: HashMap::new(),
-            trees: HashMap::new(),
-            booleans: HashMap::new(),
-            undisplaced: HashMap::new(),
-        };
+        let mut collector = Collector::new(root, package);
 
         for item in &root.build.item {
             let transform = to_mat4(item.transform.as_ref());
@@ -318,6 +335,8 @@ struct Collector<'a> {
     root: &'a Model,
     /// Where the other model parts are, if known.
     package: Option<&'a ThreemfPackage>,
+    /// Leaves out everything that cuts objects, to show their data instead of the result.
+    as_stored: bool,
     /// The objects being collected, from the build item down, to find loops of references.
     path: Vec<ObjectKey<'a>>,
     /// The property groups of the model parts, `None` for those without any.
@@ -335,6 +354,21 @@ struct Collector<'a> {
 }
 
 impl<'a> Collector<'a> {
+    fn new(root: &'a Model, package: Option<&'a ThreemfPackage>) -> Self {
+        Self {
+            root,
+            package,
+            as_stored: false,
+            path: Vec::new(),
+            palettes: HashMap::new(),
+            paints: HashMap::new(),
+            lattices: HashMap::new(),
+            trees: HashMap::new(),
+            booleans: HashMap::new(),
+            undisplaced: HashMap::new(),
+        }
+    }
+
     /// Returns the object that a reference in the model part `from` stands for.
     fn resolve(
         &self,
@@ -414,8 +448,20 @@ impl<'a> Collector<'a> {
         }
 
         if let Some(shape) = object.get_boolean_shape_object() {
-            let solid = self.boolean(key, shape)?;
-            scene.booleans.push(BooleanEntry { solid, transform });
+            if self.as_stored {
+                let base = self.resolve(key.part, shape.path.as_ref(), shape.objectid)?;
+                let base_transform = to_mat4(shape.transform.as_ref());
+                self.collect_object(scene, base, transform * base_transform)?;
+                for boolean in &shape.booleans {
+                    let operand =
+                        self.resolve(key.part, boolean.path.as_ref(), boolean.objectid)?;
+                    let operand_transform = to_mat4(boolean.transform.as_ref());
+                    self.collect_object(scene, operand, transform * operand_transform)?;
+                }
+            } else {
+                let solid = self.boolean(key, shape)?;
+                scene.booleans.push(BooleanEntry { solid, transform });
+            }
         }
 
         if let Some(components) = object.get_components_object() {
@@ -504,6 +550,7 @@ impl<'a> Collector<'a> {
         let beams = Arc::new(BeamLatticeSurface::with_palette(mesh, palette)?);
         let clip = match &lattice.clippingmode {
             None | Some(ClippingMode::None) => None,
+            Some(_) if self.as_stored => None,
             Some(mode) => Some(LatticeClip {
                 mesh: self.clipping_mesh(key, lattice)?,
                 keep_inside: *mode == ClippingMode::Inside,
