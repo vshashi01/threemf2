@@ -10,6 +10,7 @@ mod camera;
 mod error;
 mod layers;
 mod objects;
+mod open_edges;
 mod renderer;
 mod scene_data;
 mod surface;

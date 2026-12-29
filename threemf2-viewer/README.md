@@ -61,6 +61,16 @@ type `support`, and `surface`, can be open walls. They are visible from both sid
 In JavaScript, use `hasSupports()` and `setMarkSupports(enable)`. In Rust, use `Settings::support_color`, which is off by
 default.
 
+## Open edges
+
+In a manifold mesh, every edge joins exactly two triangles. All other edges are drawn as thick yellow lines, dashed where
+something is in front of them, and the tree shows how many there are. Triangles with vertices of their own at exactly
+the same place count as joined. Objects of the types `support` and `surface` can be open, so theirs are not shown, and
+neither are those of the parts of finished boolean shapes.
+
+In JavaScript, use `hasOpenEdges()` and `setOpenEdges(enable)`. In Rust, use `Settings::open_edge_color`, which is off by
+default, and `TreeNode::open_edges`.
+
 ## Slices and toolpaths
 
 A slider goes through the layers, and `Page Up` and `Page Down` move it by one. All layers up to the chosen one are

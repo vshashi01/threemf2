@@ -89,6 +89,7 @@ main { display: flex; flex: 1; min-height: 0; }
 .row .open { width: 22px; flex: none; }
 .row .name { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row small { color: var(--muted); }
+.row .open-edges { color: light-dark(#8a6400, #ffe100); }
 .row input { flex: none; }
 @media (max-width: 700px) {
   main { flex-direction: column; }

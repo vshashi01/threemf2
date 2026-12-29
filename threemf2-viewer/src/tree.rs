@@ -24,6 +24,9 @@ pub struct TreeNode {
     pub role: NodeRole,
     /// How many others it is inside of: 0 for the items of the build.
     pub depth: usize,
+    /// How many edges of its mesh do not join exactly two triangles, see
+    /// [`Settings::open_edge_color`](crate::Settings::open_edge_color). It is 0 for objects that can be open.
+    pub open_edges: usize,
 }
 
 /// The objects in a scene. A node is given by its position in [`Self::nodes`].
@@ -50,10 +53,28 @@ impl ObjectTree {
             object: ObjectInfo::new(node.part, node.object),
             role: node.role,
             depth: node.depth,
+            open_edges: 0,
         };
         Self {
             nodes: nodes.iter().map(node).collect(),
         }
+    }
+
+    /// Returns whether the mesh of a node, if there is one, can have open edges.
+    pub(crate) fn is_open(&self, node: usize) -> bool {
+        let node = self.nodes.get(node.wrapping_sub(1));
+        node.is_some_and(|node| node.object.is_open())
+    }
+
+    pub(crate) fn set_open_edges(&mut self, node: usize, count: usize) {
+        if let Some(node) = self.nodes.get_mut(node.wrapping_sub(1)) {
+            node.open_edges = count;
+        }
+    }
+
+    /// Returns whether a mesh is not manifold.
+    pub fn has_open_edges(&self) -> bool {
+        self.nodes.iter().any(|node| node.open_edges > 0)
     }
 
     /// Returns all nodes. Each is followed by the ones inside of it.

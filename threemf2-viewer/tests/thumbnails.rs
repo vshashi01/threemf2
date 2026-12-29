@@ -1163,3 +1163,92 @@ fn test_supports_have_one_color() {
         assert_eq!(colors(&image), [red, lit_blue, wall]);
     });
 }
+
+/// A box without a top inside of a closed one, next to an open support
+#[test]
+fn test_open_edges() {
+    let package = package(None, |model| {
+        let mut add = |size: f64, object_type, is_open: bool| {
+            let (vertices, mut triangles) = cuboid([-size; 3], [size; 3]);
+            if is_open {
+                triangles.retain(|corners| corners.iter().any(|i| vertices[*i][2] < size));
+                assert_eq!(triangles.len(), 10);
+            }
+            model
+                .add_mesh_object(|mesh| {
+                    mesh.object_type(object_type);
+                    mesh.add_vertices(&vertices).add_triangles(&triangles);
+                    Ok(())
+                })
+                .unwrap()
+        };
+        let objects = [
+            add(5.0, ObjectType::Model, true),
+            add(10.0, ObjectType::Model, false),
+            add(3.0, ObjectType::Support, true),
+        ];
+        model
+            .add_components_object(|components| {
+                for object in objects {
+                    components.add_component(object);
+                }
+                Ok(())
+            })
+            .unwrap()
+    });
+    let data = SceneData::new(&Scene::from_package(&package).unwrap(), &[]).unwrap();
+    assert!(data.tree().has_open_edges());
+    let counts: Vec<_> = data.tree().nodes().iter().map(|n| n.open_edges).collect();
+    assert_eq!(counts, [0, 4, 0, 0]);
+
+    let yellow = [255, 225, 0];
+    with_renderer(|renderer| {
+        let settings = Settings {
+            open_edge_color: Some(yellow),
+            ..Settings::default()
+        };
+        let top = [90.0, 90.0];
+        let count = |image: &[u8]| {
+            let pixels = image.as_chunks::<4>().0.iter();
+            pixels.filter(|pixel| pixel[..3] == yellow).count()
+        };
+        let image = draw(renderer, &data, top, &Settings::default());
+        assert_eq!(count(&image), 0);
+
+        // Dashed behind the closed box
+        let image = draw(renderer, &data, top, &settings);
+        save("open-edges-covered", &image);
+        let covered = count(&image);
+
+        let mut camera = Camera::new(&data);
+        camera.set_angles(top[0], top[1]);
+        camera.fit(1.0);
+        let mut draw_without = |hidden: &[usize], settings: &Settings| {
+            let mut selection = Selection::default();
+            selection.hidden.extend(hidden);
+            renderer.select(data.tree(), &selection);
+            let image = renderer.render_to_pixels([SIZE; 2], &camera, settings);
+            image.unwrap()
+        };
+        let image = draw_without(&[2], &settings);
+        save("open-edges", &image);
+        let visible = count(&image);
+        assert!(visible > 1000, "{visible}");
+        assert!(
+            (visible / 3..visible * 2 / 3).contains(&covered),
+            "{covered} of {visible}"
+        );
+
+        assert_eq!(count(&draw_without(&[1, 2], &settings)), 0);
+        // Cuts off the open side
+        let section = Some(Section {
+            normal: [0.0, 0.0, 1.0],
+            distance: 0.0,
+        });
+        let settings = Settings {
+            section,
+            ..settings
+        };
+        assert_eq!(count(&draw_without(&[2], &settings)), 0);
+    });
+}

@@ -28,6 +28,7 @@ struct Settings {
     wireframe_color: vec4f,
     // The color of supports. The alpha is 0 if they have none of their own
     support_color: vec4f,
+    open_edge_color: vec4f,
     // The plane of the section view: its normal, which points to the side that is cut off, and its distance
     // from the origin. The normal is 0 without one
     section: vec4f,
@@ -53,7 +54,7 @@ struct Globals {
 // What to do with every node of the tree of objects. The first one stands for objects without a node
 @group(0) @binding(2) var<storage, read> nodes: array<u32>;
 
-const OBJECT_SIZE: u32 = 50u;
+const OBJECT_SIZE: u32 = 51u;
 const NONE: u32 = 0xffffffffu;
 const FAR_AWAY: f32 = 1e30;
 
@@ -113,6 +114,7 @@ fn object_data(o: u32) -> u32 { return words[o + 32u]; }
 fn object_nodes(o: u32) -> u32 { return words[o + 33u]; }
 fn object_paint(o: u32) -> u32 { return words[o + 34u]; }
 fn object_node(o: u32) -> u32 { return words[o + 49u]; }
+fn object_edges(o: u32) -> u32 { return words[o + 50u]; }
 
 // Returns true if an object has the color of supports instead of its own.
 fn is_marked_support(o: u32) -> bool {

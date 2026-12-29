@@ -17,6 +17,8 @@ use crate::{
 /// A strong blue, which is easy to tell from the default color of meshes.
 const SUPPORT_COLOR: [u8; 3] = [0, 60, 255];
 
+const OPEN_EDGE_COLOR: [u8; 3] = [255, 225, 0];
+
 /// Shows 3MF files in a canvas. Nothing is drawn until `render` is called.
 #[wasm_bindgen]
 pub struct Viewer {
@@ -109,6 +111,7 @@ impl Viewer {
             settings: Settings {
                 transparency: true,
                 support_color: Some(SUPPORT_COLOR),
+                open_edge_color: Some(OPEN_EDGE_COLOR),
                 ..Default::default()
             },
         })
@@ -257,7 +260,7 @@ impl Viewer {
         self.show(&data).await
     }
 
-    /// Returns the tree of the objects that are shown, as an array of `{ name, kind, description, role, depth }`.
+    /// Returns the tree of the objects that are shown, as an array of `{ name, kind, description, role, depth, openEdges }`.
     ///
     /// Every node is followed by the ones inside of it, whose `depth` is larger. The `role` is `item`,
     /// `component`, `base` or `operand`. Other functions take the position in this array for a node.
@@ -280,6 +283,7 @@ impl Viewer {
                 ("description", object.to_string().into()),
                 ("role", role.into()),
                 ("depth", (node.depth as u32).into()),
+                ("openEdges", (node.open_edges as u32).into()),
             ])
         };
         self.tree.nodes().iter().map(node).collect()
@@ -511,6 +515,18 @@ impl Viewer {
     #[wasm_bindgen(js_name = setModelColors)]
     pub fn set_model_colors(&mut self, enable: bool) {
         self.settings.model_colors = enable;
+    }
+
+    /// Returns whether a mesh that is shown is not manifold.
+    #[wasm_bindgen(js_name = hasOpenEdges)]
+    pub fn has_open_edges(&self) -> bool {
+        self.tree.has_open_edges()
+    }
+
+    /// Draws the edges that do not join exactly two triangles in yellow.
+    #[wasm_bindgen(js_name = setOpenEdges)]
+    pub fn set_open_edges(&mut self, enable: bool) {
+        self.settings.open_edge_color = enable.then_some(OPEN_EDGE_COLOR);
     }
 
     /// Returns whether something that is shown is a support.

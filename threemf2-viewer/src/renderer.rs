@@ -65,6 +65,9 @@ pub struct Settings {
     /// Color of everything that is a support, instead of its own colors. `None` draws supports like all other
     /// objects, as thumbnails do.
     pub support_color: Option<[u8; 3]>,
+    /// Color of the edges of meshes that do not join exactly two triangles, which a manifold mesh does not have.
+    /// They are dashed where something is in front of them. `None` does not draw them, as in thumbnails.
+    pub open_edge_color: Option<[u8; 3]>,
     /// Draws the objects with the colors of the model.
     pub model_colors: bool,
     /// Draws the edges of meshes. Other kinds of objects have none.
@@ -95,6 +98,7 @@ impl Default for Settings {
             outline_color: [255, 0, 170],
             outline_width: 3.0,
             support_color: None,
+            open_edge_color: None,
             model_colors: true,
             wireframe: false,
             surface: true,
@@ -113,6 +117,7 @@ impl Settings {
         Self {
             surface: true,
             wireframe: false,
+            open_edge_color: None,
             ..*self
         }
     }
@@ -177,6 +182,7 @@ struct Globals {
     wireframe_color: Vec4,
     /// All 0 for none.
     support_color: Vec4,
+    open_edge_color: Vec4,
     /// The plane of the section view.
     section: Vec4,
     output: u32,
@@ -199,6 +205,7 @@ impl Globals {
             lattice_color: color(settings.beam_lattice_color),
             wireframe_color: color(settings.wireframe_color),
             support_color: settings.support_color.map_or(Vec4::ZERO, color),
+            open_edge_color: settings.open_edge_color.map_or(Vec4::ZERO, color),
             section: settings
                 .section
                 .map_or(Vec4::ZERO, |section| section.uniform(camera)),
@@ -247,6 +254,8 @@ struct Pipelines {
     layout: wgpu::PipelineLayout,
     module: wgpu::ShaderModule,
     wireframe: OnceCell<wgpu::RenderPipeline>,
+    /// For the visible and the hidden ones.
+    open_edges: [OnceCell<wgpu::RenderPipeline>; 2],
     /// For every [`SurfaceKind`], for solid and see-through surfaces.
     surfaces: [[OnceCell<wgpu::RenderPipeline>; 2]; 5],
 }
@@ -283,6 +292,7 @@ struct GpuScene {
     /// The flags of every node of the tree.
     nodes: wgpu::Buffer,
     meshes: Vec<Draw>,
+    open_edges: Vec<Draw>,
     lattices: Vec<Draw>,
     cut_lattices: Vec<Draw>,
     booleans: Vec<Draw>,
@@ -422,6 +432,7 @@ impl Renderer {
             has_transparency: data.has_transparency,
             nodes,
             meshes: data.meshes.clone(),
+            open_edges: data.open_edges.clone(),
             lattices: data.lattices.clone(),
             cut_lattices: data.cut_lattices.clone(),
             booleans: data.booleans.clone(),
@@ -986,6 +997,12 @@ impl GpuScene {
         if settings.wireframe && !is_second {
             draw_with(&|| pipelines.wireframe(), &self.meshes, 18);
         }
+        if settings.open_edge_color.is_some() && !is_second {
+            // The visible ones cover the dashes
+            for is_covered in [true, false] {
+                draw_with(&|| pipelines.open_edges(is_covered), &self.open_edges, 6);
+            }
+        }
     }
 }
 
@@ -1034,8 +1051,16 @@ impl GpuLayers {
 impl LayerPipelines {
     fn new(device: &wgpu::Device, layout: &wgpu::PipelineLayout) -> Self {
         let module = shader(device, "layers", &[COMMON[0], LAYERS]);
-        let pipeline =
-            |vertex, fragment| scene_pipeline(device, layout, &module, [vertex, fragment], false);
+        let pipeline = |vertex, fragment| {
+            scene_pipeline(
+                device,
+                layout,
+                &module,
+                [vertex, fragment],
+                false,
+                wgpu::CompareFunction::Less,
+            )
+        };
         Self {
             slice_sides: pipeline("vertex_slice_side", "fragment_slice"),
             slice_fills: pipeline("vertex_slice_fill", "fragment_slice"),
@@ -1055,6 +1080,7 @@ impl Pipelines {
         let module = shader(device, "scene", &[COMMON, SCENE].concat());
         Self {
             wireframe: OnceCell::new(),
+            open_edges: Default::default(),
             surfaces: Default::default(),
             device: device.clone(),
             layout,
@@ -1068,13 +1094,39 @@ impl Pipelines {
         entries: [&str; 2],
         is_see_through: bool,
     ) -> wgpu::RenderPipeline {
-        scene_pipeline(&self.device, &self.layout, module, entries, is_see_through)
+        scene_pipeline(
+            &self.device,
+            &self.layout,
+            module,
+            entries,
+            is_see_through,
+            wgpu::CompareFunction::Less,
+        )
     }
 
     fn wireframe(&self) -> &wgpu::RenderPipeline {
         let entries = ["vertex_wireframe", "fragment_wireframe"];
         self.wireframe
             .get_or_init(|| self.create(&self.module, entries, false))
+    }
+
+    fn open_edges(&self, is_covered: bool) -> &wgpu::RenderPipeline {
+        let (fragment, depth) = if is_covered {
+            ("fragment_covered_edge", wgpu::CompareFunction::Always)
+        } else {
+            ("fragment_open_edge", wgpu::CompareFunction::Less)
+        };
+        let entries = ["vertex_open_edge", fragment];
+        self.open_edges[is_covered as usize].get_or_init(|| {
+            scene_pipeline(
+                &self.device,
+                &self.layout,
+                &self.module,
+                entries,
+                false,
+                depth,
+            )
+        })
     }
 
     fn surface(&self, kind: SurfaceKind, is_see_through: bool) -> &wgpu::RenderPipeline {
@@ -1218,6 +1270,7 @@ fn scene_pipeline(
     module: &wgpu::ShaderModule,
     [vertex, fragment]: [&str; 2],
     is_see_through: bool,
+    depth_compare: wgpu::CompareFunction,
 ) -> wgpu::RenderPipeline {
     // See `shaders/see_through.wgsl`
     let blended = |format, [src_factor, dst_factor]: [wgpu::BlendFactor; 2]| {
@@ -1256,8 +1309,10 @@ fn scene_pipeline(
         primitive: Default::default(),
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(!is_see_through),
-            depth_compare: Some(wgpu::CompareFunction::Less),
+            depth_write_enabled: Some(
+                !is_see_through && depth_compare != wgpu::CompareFunction::Always,
+            ),
+            depth_compare: Some(depth_compare),
             stencil: Default::default(),
             bias: Default::default(),
         }),

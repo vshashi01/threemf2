@@ -11,6 +11,7 @@ use std::sync::Arc;
 use glam::{DAffine3, DMat3, DMat4, DVec3, Mat4, Vec3};
 use threemf2::model::domain::boolean::BooleanOperation;
 use threemf2::model::domain::material::{BlendMethod, Filter, TileStyle};
+use threemf2::model::domain::mesh::Vertex;
 use threemf2_thumbnail::parts::{
     Aabb, Base, BooleanSolid, Bvh, Cap, ColorKind, Group, Lattice, MeshPaint, Paint, Palette,
     Shape, Texture, TriangleTree,
@@ -19,15 +20,18 @@ use threemf2_thumbnail::{BeamLatticeSurface, ImplicitSurface, Rgba, Scene};
 
 use crate::Error;
 use crate::camera::{Camera, axes};
+use crate::open_edges::open_edges;
 use crate::surface::ShaderSurface;
 use crate::tree::ObjectTree;
 
-const OBJECT_SIZE: usize = 50;
+const OBJECT_SIZE: usize = 51;
 
 /// Position of the list of shapes in the record of an object.
 const LIST: usize = 48;
 /// Position of the number of the node.
 const NODE: usize = 49;
+/// Position of the open edges of a mesh.
+const EDGES: usize = 50;
 
 /// Most levels of boolean shapes in each other, see `MAX_LEVELS` in `shaders/boolean.wgsl`.
 const MAX_LEVELS: usize = 16;
@@ -66,6 +70,8 @@ const EXACT_VIEWS: [[f32; 2]; 7] = [
 pub struct SceneData {
     pub(crate) words: Vec<u32>,
     pub(crate) meshes: Vec<Draw>,
+    /// The open edges of the meshes.
+    pub(crate) open_edges: Vec<Draw>,
     /// Beams and balls that are drawn whole.
     pub(crate) lattices: Vec<Draw>,
     /// Beams and balls that a clipping mesh cuts.
@@ -178,6 +184,7 @@ impl SceneData {
         let mut data = Self {
             words: Vec::new(),
             meshes: Vec::new(),
+            open_edges: Vec::new(),
             lattices: Vec::new(),
             cut_lattices: Vec::new(),
             booleans: Vec::new(),
@@ -195,12 +202,28 @@ impl SceneData {
             let draw = draw(entries.len(), count);
             let local = Local::new(tree.tree().bounds());
             let [triangles, nodes] = packer.tree(&tree, &local);
+            // Nothing is wrong with open edges of walls
+            let mut edges = Vec::new();
+            if entries.iter().any(|entry| !data.tree.is_open(entry.node)) {
+                edges = open_edges(mesh);
+            }
+            let edge_position = packer.edges(&edges, &local);
+            if !edges.is_empty() {
+                data.open_edges.push(Draw {
+                    count: edges.len() as u32,
+                    ..draw
+                });
+            }
             for (object, entry) in (draw.first_object..).zip(entries) {
+                if !data.tree.is_open(entry.node) {
+                    data.tree.set_open_edges(entry.node, edges.len());
+                }
                 let paint = packer.mesh_paint(entry.paint.as_deref(), &tree, count);
                 let mut record = packer.record(&entry.transform, &local, entry.color);
                 record.data = triangles;
                 record.nodes = nodes;
                 record.paint = paint;
+                record.edges = edge_position;
                 record.node = entry.node as u32;
                 packer.write(object, &record);
             }
@@ -439,6 +462,7 @@ struct Record {
     list: u32,
     /// The number of its node in the tree, starting at 1, or 0 for none.
     node: u32,
+    edges: u32,
 }
 
 impl Record {
@@ -505,6 +529,7 @@ impl Record {
         ];
         words[LIST] = self.list;
         words[NODE] = self.node;
+        words[EDGES] = self.edges;
         for (word, value) in words.iter_mut().zip(floats.chain(rest)) {
             *word = value;
         }
@@ -596,6 +621,15 @@ impl Packer {
         self.words.reserve(corners.len() * 9);
         for corner in corners.iter().flatten() {
             self.floats(local.point(*corner).to_array());
+        }
+        position
+    }
+
+    fn edges(&mut self, edges: &[[Vertex; 2]], local: &Local) -> u32 {
+        let position = self.position();
+        for end in edges.iter().flatten() {
+            let end = DVec3::new(end.x.value(), end.y.value(), end.z.value());
+            self.floats((end - local.center).as_vec3().to_array());
         }
         position
     }

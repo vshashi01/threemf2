@@ -189,6 +189,7 @@ let seeThrough = new Set();
 
 function showTree() {
   element("supports-label").hidden = !viewer.hasSupports();
+  element("open-edges-label").hidden = !viewer.hasOpenEdges();
   nodes = viewer.tree();
   // Where the nodes inside of each one end
   const open = [];
@@ -247,6 +248,13 @@ function createRow(node) {
   const kind = document.createElement("small");
   kind.textContent = ` ${role}${node.kind}`;
   name.append(node.name, kind);
+  if (node.openEdges > 0) {
+    const mark = document.createElement("small");
+    mark.className = "open-edges";
+    mark.textContent = ` ${node.openEdges} open edge${node.openEdges === 1 ? "" : "s"}`;
+    name.append(mark);
+    name.title += ", not manifold";
+  }
   name.addEventListener("click", (event) => select(node.index, event.ctrlKey || event.metaKey));
   name.addEventListener("dblclick", () => change((viewer) => viewer.fitSelection()));
   row.append(open, name);
@@ -431,6 +439,7 @@ for (const [id, set] of [
   ["perspective", "setPerspective"],
   ["colors", "setModelColors"],
   ["supports", "setMarkSupports"],
+  ["open-edges", "setOpenEdges"],
   ["surface", "setSurface"],
   ["wireframe", "setWireframe"],
 ]) {
