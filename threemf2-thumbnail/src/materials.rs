@@ -455,25 +455,18 @@ mod tests {
     use std::io::Cursor;
 
     use pretty_assertions::assert_eq;
+    use threemf2::model::builder::{ModelBuilder, ObjectId};
     use threemf2::model::domain::beamlattice::{BallMode, ClippingMode};
     use threemf2::model::domain::boolean::BooleanOperation;
-    use threemf2::model::domain::material::{
-        ColorElement, ColorGroup, Composite, Multi, Tex2Coord, Texture2D, Texture2DGroup,
-        TextureContentType,
-    };
+    use threemf2::model::domain::material::TextureContentType;
     use threemf2::model::domain::model::Model;
-    use threemf2::model::domain::object::ObjectKind;
-    use threemf2::model::domain::resources::{Base, BaseMaterials};
-    use threemf2::model::domain::types::Double;
     use threemf2::package::ThreemfPackage;
-    use threemf2::package::domain::content_types::ContentTypes;
+    use threemf2::package::builder::ThreemfPackageBuilder;
 
     use super::*;
     use crate::implicit::ImplicitSurface;
     use crate::scene::Scene;
-    use crate::test_util::{
-        ball, beam, boolean_shape, box_mesh, lattice, lattice_mesh, model, object,
-    };
+    use crate::test_util::{add_boolean, add_mesh, build_model, cuboid, root_model};
     use crate::{ThumbnailConfig, ThumbnailGenerator};
 
     const RED: Rgba = Rgba([255, 0, 0, 255]);
@@ -489,94 +482,74 @@ mod tests {
         OptionalResourceId::new(id)
     }
 
-    fn color_group(id: ResourceId, colors: &[&str]) -> ColorGroup {
-        let color = |hex: &&str| ColorElement {
-            color: Color::from_hex(hex).unwrap(),
-        };
-        ColorGroup {
-            id,
-            color: colors.iter().map(color).collect(),
-            any_extensions: Default::default(),
-        }
+    fn add_colors(model: &mut ModelBuilder, colors: &[&str]) -> ResourceId {
+        model.add_color_group(|group| {
+            for hex in colors {
+                group.add_color(Color::from_hex(hex).unwrap());
+            }
+        })
     }
 
-    fn multi(
-        id: ResourceId,
+    fn add_multi(
+        model: &mut ModelBuilder,
         pids: &[u32],
         methods: Option<&str>,
         rows: &[&[u32]],
-    ) -> MultiProperties {
-        MultiProperties {
-            id,
-            pids: pids.to_vec().into(),
-            blendmethods: methods.map(|methods| methods.into()),
-            multi: rows
-                .iter()
-                .map(|row| Multi {
-                    pindices: row.to_vec().into(),
-                })
-                .collect(),
-            any_extensions: Default::default(),
-            multi_any_extensions: Default::default(),
-        }
+    ) -> ResourceId {
+        model
+            .add_multi_properties(|group| {
+                group.pids(pids);
+                if let Some(methods) = methods {
+                    group.blendmethods_raw(methods);
+                }
+                for row in rows {
+                    group.add_multi(row);
+                }
+            })
+            .unwrap()
     }
 
-    /// Base materials 1 (red, blue, an invalid color), colors 2 (red, green, blue and half
-    /// transparent white), composites 3 of the base materials and the texture coordinates 4.
+    /// Starts a model with base materials 1 (red, blue, an invalid color), colors 2 (red, green,
+    /// blue and half transparent white), composites 3 of the base materials and the texture
+    /// coordinates 4 of the texture 5.
+    fn painted_model() -> ModelBuilder {
+        let mut model = root_model();
+        let materials = model.add_base_materials(|materials| {
+            for color in ["#FF0000", "#0000FFFF", "blue"] {
+                materials.add_base("material", color);
+            }
+        });
+        let colors = add_colors(&mut model, &["#FF0000", "#00FF00", "#0000FF", "#FFFFFF80"]);
+        let composites = model
+            .add_composite_materials(|composites| {
+                composites
+                    .matid(materials)
+                    .matindices(&[0, 1])
+                    .add_composite(&[2.0, 0.0])
+                    .add_composite(&[0.0, 0.0])
+                    .add_composite(&[]);
+            })
+            .unwrap();
+        let coordinates = model
+            .add_texture2d_group(|group| {
+                group
+                    .texid(5)
+                    .add_tex_coords(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+            })
+            .unwrap();
+        let texture = model
+            .add_texture2d(|texture| {
+                texture.path(TEXTURE)?.content_type(TextureContentType::Png);
+                Ok(())
+            })
+            .unwrap();
+        let ids = [materials, colors, composites, coordinates, texture];
+        assert_eq!(ids, [1, 2, 3, 4, 5]);
+        model
+    }
+
     fn resources() -> Resources {
-        let mut resources = model(vec![], &[]).resources;
-        let base = |color: &str| Base {
-            name: "material".into(),
-            displaycolor: color.into(),
-            any_extensions: Default::default(),
-        };
-        resources.basematerials.push(BaseMaterials {
-            id: 1,
-            base: vec![base("#FF0000"), base("#0000FFFF"), base("blue")],
-            any_extensions: Default::default(),
-        });
-        let colors = ["#FF0000", "#00FF00", "#0000FF", "#FFFFFF80"];
-        resources.colorgroup.push(color_group(2, &colors));
-        let composite = |values: &[f64]| Composite {
-            values: values.iter().map(|&v| Double::new(v)).collect(),
-        };
-        resources.compositematerials.push(CompositeMaterials {
-            id: 3,
-            matid: 1,
-            matindices: vec![0, 1].into(),
-            composite: vec![
-                composite(&[2.0, 0.0]),
-                composite(&[0.0, 0.0]),
-                composite(&[]),
-            ],
-            any_extensions: Default::default(),
-        });
-        let coordinate = |u, v| Tex2Coord {
-            u: Double::new(u),
-            v: Double::new(v),
-        };
-        resources.texture2dgroup.push(Texture2DGroup {
-            id: 4,
-            texid: 5,
-            tex2coord: vec![
-                coordinate(0.0, 0.0),
-                coordinate(1.0, 0.0),
-                coordinate(1.0, 1.0),
-                coordinate(0.0, 1.0),
-            ],
-            any_extensions: Default::default(),
-            tex2coord_any_extensions: Default::default(),
-        });
-        resources.texture2d.push(Texture2D {
-            id: 5,
-            path: PathResource::new(TEXTURE, true).unwrap(),
-            contenttype: TextureContentType::Png,
-            tilestyleu: None,
-            tilestylev: None,
-            filter: None,
-            any_extensions: Default::default(),
-        });
-        resources
+        build_model(painted_model(), &[]).resources
     }
 
     /// Red and green above blue and white, in blocks of 32 pixels.
@@ -637,7 +610,7 @@ mod tests {
         }
         assert_eq!(color(&palette, 2, [0, 9, 0], MIDDLE), None);
 
-        assert!(Palette::new(&model(vec![], &[]).resources, |_| None).is_none());
+        assert!(Palette::new(&build_model(root_model(), &[]).resources, |_| None).is_none());
         // A missing or damaged image leaves the other groups alone
         for bytes in [None, Some(vec![1, 2, 3])] {
             let palette = Palette::new(&resources(), |_| bytes.clone()).unwrap();
@@ -658,133 +631,148 @@ mod tests {
 
     #[test]
     fn test_multi_properties_blend_layers() {
-        let mut resources = resources();
+        let mut model = painted_model();
         let half = "#FFFFFF80";
-        resources
-            .colorgroup
-            .push(color_group(6, &[half, "#00FF0000"]));
-        resources
-            .colorgroup
-            .push(color_group(7, &["#FF00FF", half]));
-        resources.multiproperties = vec![
-            // Colors above a material cover it as far as they are opaque
-            multi(10, &[1, 6], None, &[&[0, 0], &[0, 1], &[1]]),
-            // The lowest layer is opaque
-            multi(11, &[6, 7], Some("multiply"), &[&[0, 0], &[0, 1, 99]]),
-            // The first method belongs to the layer above the material, which is only covered
-            multi(
-                12,
-                &[1, 7, 2],
-                Some("mix multiply"),
-                &[&[1, 0, 0], &[1, 0, 2]],
-            ),
-            multi(13, &[1, 99], None, &[&[0, 0]]),
-            multi(14, &[10, 2], None, &[&[0, 0]]),
-            multi(15, &[1], None, &[&[1]]),
-            multi(16, &[], None, &[&[]]),
-        ];
+        let white = add_colors(&mut model, &[half, "#00FF0000"]);
+        let pink = add_colors(&mut model, &["#FF00FF", half]);
+        let mut multi =
+            |pids: &[u32], methods, rows: &[&[u32]]| add_multi(&mut model, pids, methods, rows);
+        // Colors above a material cover it as far as they are opaque
+        let covered = multi(&[1, white], None, &[&[0, 0], &[0, 1], &[1]]);
+        // The lowest layer is opaque
+        let opaque = multi(&[white, pink], Some("multiply"), &[&[0, 0], &[0, 1, 99]]);
+        // The first method belongs to the layer above the material, which is only covered
+        let methods = Some("mix multiply");
+        let three_layers = multi(&[1, pink, 2], methods, &[&[1, 0, 0], &[1, 0, 2]]);
+        let missing_layer = multi(&[1, 99], None, &[&[0, 0]]);
+        let nested = multi(&[covered, 2], None, &[&[0, 0]]);
+        let single = multi(&[1], None, &[&[1]]);
+        let no_layers = multi(&[1], None, &[&[]]);
+
+        let mut resources = build_model(model, &[]).resources;
+        // The builder does not allow a group without layers
+        resources.multiproperties.last_mut().unwrap().pids = vec![].into();
         let palette = palette(&resources);
         let entry = |pid, index| color(&palette, pid, [index; 3], MIDDLE);
 
         // White covers 128 / 255 of the light
-        let pink = Some(Rgba([255, 188, 188, 255]));
-        assert_eq!(entry(10, 0), pink);
-        assert_eq!(entry(10, 1), Some(RED));
+        let pale_red = Some(Rgba([255, 188, 188, 255]));
+        assert_eq!(entry(covered, 0), pale_red);
+        assert_eq!(entry(covered, 1), Some(RED));
         // The index that is left out is 0
-        assert_eq!(entry(10, 2), Some(Rgba([188, 188, 255, 255])));
-        assert_eq!(entry(11, 0), Some(Rgba([255, 0, 255, 255])));
-        assert_eq!(entry(11, 1), Some(Rgba([255; 4])));
-        assert_eq!(entry(12, 0), Some(RED));
-        assert_eq!(entry(12, 1), Some(BLUE));
-        assert_eq!(entry(15, 0), Some(BLUE));
-        for pid in [13, 14, 16] {
+        assert_eq!(entry(covered, 2), Some(Rgba([188, 188, 255, 255])));
+        assert_eq!(entry(opaque, 0), Some(Rgba([255, 0, 255, 255])));
+        assert_eq!(entry(opaque, 1), Some(Rgba([255; 4])));
+        assert_eq!(entry(three_layers, 0), Some(RED));
+        assert_eq!(entry(three_layers, 1), Some(BLUE));
+        assert_eq!(entry(single, 0), Some(BLUE));
+        for pid in [missing_layer, nested, no_layers] {
             assert_eq!(entry(pid, 0), None, "{pid}");
         }
     }
 
     #[test]
     fn test_triangles_override_the_object() {
-        let mut mesh = box_mesh([0.0; 3], [1.0; 3]);
-        let triangles = &mut mesh.triangles.triangle;
-        triangles[1].p1 = some(1);
-        // Without p1, the triangle has the properties of the object
-        triangles[2].pid = id(1);
-        triangles[3].pid = id(1);
-        triangles[3].p1 = some(1);
-        // Without p3, p1 applies to the whole triangle
-        triangles[4].p1 = some(0);
-        triangles[4].p2 = some(1);
-        let mut object = object(1, ObjectKind::Mesh(mesh.clone()));
-        object.pid = id(2);
-        object.pindex = some(2);
-
+        type Properties = ([Option<u32>; 3], Option<u32>);
         let palette = palette(&resources());
-        let paint = MeshPaint::new(&palette, &object, &mesh).unwrap();
-        assert!(!paint.is_uniform());
-        let color = |triangle| paint.color(triangle, MIDDLE, 1.0).unwrap();
+        let cube = cuboid([0.0; 3], [1.0; 3]);
+        // Paints the cube, whose object has a color of its own if `pid` is given
+        let paint = |pid: Option<u32>, properties: &dyn Fn(usize) -> Properties| {
+            let mut model = root_model();
+            model
+                .add_mesh_object(|object| {
+                    if let Some(pid) = pid {
+                        object.pid(pid);
+                    }
+                    object.pindex(2).add_vertices(&cube.vertices);
+                    for (i, triangle) in cube.triangles.iter().enumerate() {
+                        let (corners, pid) = properties(i);
+                        let [p1, p2, p3] = corners.map(OptionalResourceIndex::from);
+                        object.add_triangle_with_properties(
+                            triangle,
+                            p1,
+                            p2,
+                            p3,
+                            pid.map_or(OptionalResourceId::none(), id),
+                        );
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let object = build_model(model, &[]).resources.object.remove(0);
+            MeshPaint::new(&palette, &object, object.get_mesh().unwrap())
+        };
+
+        let mixed = paint(Some(2), &|triangle| match triangle {
+            1 => ([Some(1), None, None], None),
+            // Without p1, the triangle has the properties of the object
+            2 => ([None; 3], Some(1)),
+            3 => ([Some(1), None, None], Some(1)),
+            // Without p3, p1 applies to the whole triangle
+            4 => ([Some(0), Some(1), None], None),
+            _ => ([None; 3], None),
+        })
+        .unwrap();
+        assert!(!mixed.is_uniform());
+        let color = |triangle| mixed.color(triangle, MIDDLE, 1.0).unwrap();
         let colors: Vec<_> = (0..5).map(color).collect();
         assert_eq!(colors, [BLUE, GREEN, BLUE, BLUE, RED]);
 
         // The same color everywhere is recognized
-        for triangle in &mut mesh.triangles.triangle {
-            (triangle.pid, triangle.p1) = (id(2), some(1));
-            (triangle.p2, triangle.p3) = (some(1), some(1));
-        }
-        let paint = MeshPaint::new(&palette, &object, &mesh).unwrap();
-        assert!(paint.is_uniform());
-        assert_eq!(paint.default_color(), Some(GREEN));
+        let uniform = paint(Some(2), &|_| ([Some(1); 3], Some(2))).unwrap();
+        assert!(uniform.is_uniform());
+        assert_eq!(uniform.default_color(), Some(GREEN));
 
-        object.pid = OptionalResourceId::none();
-        let plain = box_mesh([0.0; 3], [1.0; 3]);
-        assert!(MeshPaint::new(&palette, &object, &plain).is_none());
+        assert!(paint(None, &|_| ([None; 3], None)).is_none());
     }
 
-    /// A cube with a face of texture, one with a gradient and others with single colors.
+    /// Adds a cube with a face of texture, one with a gradient and others with single colors.
+    fn add_painted_cube(model: &mut ModelBuilder) -> ObjectId {
+        let cube = cuboid([0.0; 3], [10.0; 3]);
+        add_mesh(model, |mesh| {
+            mesh.add_vertices(&cube.vertices);
+            for (i, triangle) in cube.triangles.iter().enumerate() {
+                let (pid, corners) = match i {
+                    // The corners of a side are 0, 1, 2 and 0, 2, 3 in its rectangle
+                    4 | 6 | 8 | 10 => (4, [0, 1, 2]),
+                    5 | 7 | 9 | 11 => (4, [0, 2, 3]),
+                    2 => (2, [0, 1, 2]),
+                    3 => (2, [0, 2, 2]),
+                    _ => (1, [0; 3]),
+                };
+                let [p1, p2, p3] = corners.map(some);
+                mesh.add_triangle_with_properties(triangle, p1, p2, p3, id(pid));
+            }
+        })
+    }
+
     fn painted_cube() -> Model {
-        let mut cube = box_mesh([0.0; 3], [10.0; 3]);
-        for (i, triangle) in cube.triangles.triangle.iter_mut().enumerate() {
-            let (pid, corners) = match i {
-                // The corners of a side are 0, 1, 2 and 0, 2, 3 in its rectangle
-                4 | 6 | 8 | 10 => (4, [0, 1, 2]),
-                5 | 7 | 9 | 11 => (4, [0, 2, 3]),
-                2 => (2, [0, 1, 2]),
-                3 => (2, [0, 2, 2]),
-                _ => (1, [0; 3]),
-            };
-            triangle.pid = id(pid);
-            [triangle.p1, triangle.p2, triangle.p3] = corners.map(some);
-        }
-        let mut model = model(vec![object(100, ObjectKind::Mesh(cube))], &[100]);
-        let objects = std::mem::take(&mut model.resources.object);
-        model.resources = resources();
-        model.resources.object = objects;
-        model
+        let mut model = painted_model();
+        let cube = add_painted_cube(&mut model);
+        build_model(model, &[cube])
     }
 
     fn package(root: Model) -> ThreemfPackage {
-        let path = PathResource::new(TEXTURE, true).unwrap();
-        ThreemfPackage::new(
-            root,
-            HashMap::new(),
-            HashMap::new(),
-            HashMap::from([(path, image())]),
-            HashMap::new(),
-            ContentTypes { defaults: vec![] },
-        )
+        let mut package = ThreemfPackageBuilder::new();
+        package.set_root_model(root);
+        package
+            .add_unknown_opc_part(TEXTURE, "image/png", image())
+            .unwrap();
+        package.build().unwrap()
     }
 
     /// Triangles and rays find the same colors, for every kind of group
     #[test]
     fn test_mesh_and_boolean_shape_have_the_same_colors() {
-        let mut model = painted_cube();
-        let shape = boolean_shape(100, BooleanOperation::Difference, &[]);
-        model
-            .resources
-            .object
-            .push(object(101, ObjectKind::BooleanShape(shape)));
-        let mesh = package(model.clone());
-        model.build.item[0].objectid = 101;
-        let boolean = package(model);
+        let mesh = package(painted_cube());
+        let mut model = painted_model();
+        let cube = add_painted_cube(&mut model);
+        // Cuts off nothing
+        let far_away = cuboid([50.0; 3], [51.0; 3]);
+        let far_away = add_mesh(&mut model, |mesh| far_away.add_to(mesh));
+        let operands = [(far_away, None)];
+        let shape = add_boolean(&mut model, cube, BooleanOperation::Difference, &operands);
+        let boolean = package(build_model(model, &[shape]));
 
         for (yaw, pitch) in [(35.0, 30.0), (215.0, -30.0), (125.0, 20.0)] {
             let config = ThumbnailConfig::default().with_camera_angles(yaw, pitch);
@@ -842,9 +830,7 @@ mod tests {
             let generator = ThumbnailGenerator::new(config);
             generator.render_buffers(scene).unwrap().0.raw().to_vec()
         };
-        let ObjectKind::Mesh(mesh) = package.root.resources.object[0].kind.as_ref().unwrap() else {
-            unreachable!()
-        };
+        let mesh = package.root.resources.object[0].get_mesh().unwrap();
         let plain = Scene::new().with_mesh(mesh, None);
         let painted = Scene::from_package(&package).unwrap();
         assert_eq!(render(&painted, false), render(&plain, true));
@@ -853,28 +839,33 @@ mod tests {
 
     #[test]
     fn test_beam_lattice_colors() {
-        let mut painted = beam(0, 1);
-        (painted.pid, painted.p1, painted.p2) = (id(2), some(0), some(1));
-        let mut single = beam(2, 3);
-        single.p1 = some(1);
-        let mut lattice = lattice(1.0, vec![painted, single, beam(4, 5)]);
-        (lattice.pid, lattice.pindex) = (id(1), some(0));
-        lattice.ballmode = Some(BallMode::All);
-        lattice.ballradius = Some(Double::new(2.0));
-        let mut own = ball(5, None);
-        (own.pid, own.p) = (id(2), some(1));
-        lattice.balls = crate::test_util::balls(vec![own]);
+        let mut model = painted_model();
+        let clip = model
+            .add_mesh_object(|object| {
+                object.pid(2).pindex(2);
+                cuboid([-5.0; 3], [30.0, 30.0, 0.5]).add_to(object);
+                Ok(())
+            })
+            .unwrap();
         let point = |i: usize| [(i % 2) as f64 * 20.0, (i / 2) as f64 * 10.0, 0.0];
         let vertices: Vec<_> = (0..6).map(point).collect();
-
-        lattice.clippingmode = Some(ClippingMode::Inside);
-        lattice.clippingmesh = id(50);
-        let mesh = lattice_mesh(&vertices, lattice);
-        let mut clip = object(50, ObjectKind::Mesh(box_mesh([-5.0; 3], [30.0, 30.0, 0.5])));
-        (clip.pid, clip.pindex) = (id(2), some(2));
-        let mut model = model(vec![], &[1]);
-        model.resources = resources();
-        model.resources.object = vec![object(1, ObjectKind::Mesh(mesh)), clip];
+        let lattice = add_mesh(&mut model, |mesh| {
+            mesh.add_vertices(&vertices).add_beam_lattice(|lattice| {
+                lattice
+                    .radius(1.0)
+                    .pid(1)
+                    .pindex(0)
+                    .add_beam_advanced(0, 1, |beam| beam.pid(2).pindex_1(some(0)).pindex_2(some(1)))
+                    .add_beam_advanced(2, 3, |beam| beam.pindex_1(some(1)))
+                    .add_beam(4, 5)
+                    .ballmode(BallMode::All)
+                    .ballradius(2.0)
+                    .add_ball_advanced(5, |ball| ball.pid(2).pindex(some(1)))
+                    .clippingmode(ClippingMode::Inside)
+                    .clippingmesh(clip);
+            });
+        });
+        let model = build_model(model, &[lattice]);
 
         let scene = Scene::from_model(&model).unwrap();
         let color = |p| scene.lattices[0].surface.color(p);

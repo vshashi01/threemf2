@@ -112,11 +112,10 @@ impl<S: ImplicitSurface, C: ImplicitSurface> ImplicitSurface for Clipped<S, C> {
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
+    use threemf2::model::builder::{BeamLatticeBuilder, MeshBuilder, ObjectId};
     use threemf2::model::domain::beamlattice::ClippingMode;
-    use threemf2::model::domain::mesh::Mesh;
     use threemf2::model::domain::model::Model;
-    use threemf2::model::domain::object::ObjectKind;
-    use threemf2::model::domain::types::OptionalResourceId;
+    use threemf2::model::domain::transform::Transform;
     use threemf2::package::Error;
 
     use super::*;
@@ -124,8 +123,8 @@ mod tests {
     use crate::rgba::Rgba;
     use crate::scene::to_mat4;
     use crate::test_util::{
-        box_mesh, check_depth, distortion, grid, inverted, joined, model, object, sphere_mesh,
-        winds_around,
+        Polyhedron, add_grid, add_mesh, build_placed, check_depth, cuboid, distortion, grid_mesh,
+        inverted, joined, root_model, sphere, winds_around,
     };
     use crate::{BeamLatticeSurface, MeshDistance, Scene, ThumbnailConfig, ThumbnailGenerator};
 
@@ -135,27 +134,41 @@ mod tests {
             .with_camera_angles(-125.0, 25.0)
     }
 
+    /// A model that builds a lattice, object 2, after `clip` was added as object 1.
+    fn lattice_model(
+        clip: impl FnOnce(&mut MeshBuilder),
+        transform: Option<&Transform>,
+        configure: impl FnOnce(&mut BeamLatticeBuilder),
+    ) -> Model {
+        let mut model = root_model();
+        add_mesh(&mut model, clip);
+        let lattice = add_mesh(&mut model, |mesh| {
+            add_grid(mesh, 3, 2.5);
+            mesh.add_beam_lattice(configure);
+        });
+        build_placed(model, lattice, transform)
+    }
+
     /// A lattice, object 2, that is clipped by object 1.
-    fn clipped_model(clip: Mesh, mode: ClippingMode) -> Model {
-        let mut mesh = grid(3, 2.5);
-        let lattice = mesh.beamlattice.as_mut().unwrap();
-        lattice.clippingmode = Some(mode);
-        lattice.clippingmesh = OptionalResourceId::new(1);
-        model(
-            vec![
-                object(1, ObjectKind::Mesh(clip)),
-                object(2, ObjectKind::Mesh(mesh)),
-            ],
-            &[2],
+    fn clipped_model(
+        clip: &Polyhedron,
+        mode: ClippingMode,
+        transform: Option<&Transform>,
+    ) -> Model {
+        lattice_model(
+            |mesh| clip.add_to(mesh),
+            transform,
+            |lattice| {
+                lattice.clippingmode(mode).clippingmesh(ObjectId(1));
+            },
         )
     }
 
-    fn check(clip: Mesh) {
-        let lattice = BeamLatticeSurface::new(&grid(3, 2.5)).unwrap();
+    fn check(clip: Polyhedron) {
+        let lattice = BeamLatticeSurface::new(&grid_mesh(3, 2.5)).unwrap();
         for mode in [ClippingMode::Inside, ClippingMode::Outside] {
             for transform in [None, Some(distortion())] {
-                let mut model = clipped_model(clip.clone(), mode.clone());
-                model.build.item[0].transform = transform.clone();
+                let model = clipped_model(&clip, mode.clone(), transform.as_ref());
                 let scene = Scene::from_model(&model).unwrap();
                 let (color, depth) = ThumbnailGenerator::new(config())
                     .render_buffers(&scene)
@@ -181,22 +194,22 @@ mod tests {
 
     #[test]
     fn test_lattice_clipped_by_a_sphere() {
-        check(sphere_mesh([10.0; 3], 11.0, 8));
+        check(sphere([10.0; 3], 11.0, 8));
     }
 
     #[test]
     fn test_lattice_clipped_by_a_mesh_with_a_cavity() {
         check(joined(&[
-            box_mesh([-1.0; 3], [18.0; 3]),
-            inverted(sphere_mesh([9.0; 3], 8.0, 6)),
+            cuboid([-1.0; 3], [18.0; 3]),
+            inverted(sphere([9.0; 3], 8.0, 6)),
         ]));
     }
 
     #[test]
     fn test_lattice_clipped_by_overlapping_shells() {
         check(joined(&[
-            box_mesh([-1.0; 3], [12.0; 3]),
-            box_mesh([8.0; 3], [21.0; 3]),
+            cuboid([-1.0; 3], [12.0; 3]),
+            cuboid([8.0; 3], [21.0; 3]),
         ]));
     }
 
@@ -204,7 +217,7 @@ mod tests {
     #[test]
     fn test_camera_fits_what_is_left() {
         let bounds = |mode| {
-            let model = clipped_model(box_mesh([-50.0; 3], [5.0; 3]), mode);
+            let model = clipped_model(&cuboid([-50.0; 3], [5.0; 3]), mode, None);
             let scene = Scene::from_model(&model).unwrap();
             assert_eq!(scene.meshes.len(), 1);
             scene.lattices[0].surface.bounds()
@@ -222,10 +235,10 @@ mod tests {
     #[test]
     fn test_lattice_clipped_away() {
         for (clip, mode) in [
-            (box_mesh([50.0; 3], [60.0; 3]), ClippingMode::Inside),
-            (box_mesh([-50.0; 3], [60.0; 3]), ClippingMode::Outside),
+            (cuboid([50.0; 3], [60.0; 3]), ClippingMode::Inside),
+            (cuboid([-50.0; 3], [60.0; 3]), ClippingMode::Outside),
         ] {
-            let model = clipped_model(clip, mode);
+            let model = clipped_model(&clip, mode, None);
             let scene = Scene::from_model(&model).unwrap();
             let (_, depth) = ThumbnailGenerator::new(config())
                 .render_buffers(&scene)
@@ -236,8 +249,16 @@ mod tests {
 
     #[test]
     fn test_clipping_mode_none_ignores_the_mesh() {
-        let mut model = clipped_model(box_mesh([-50.0; 3], [5.0; 3]), ClippingMode::None);
-        model.resources.object.remove(0);
+        // Not even a missing one is an error
+        let model = lattice_model(
+            |_| {},
+            None,
+            |lattice| {
+                lattice
+                    .clippingmode(ClippingMode::None)
+                    .clippingmesh(ObjectId(9));
+            },
+        );
         let scene = Scene::from_model(&model).unwrap();
         assert_eq!(
             scene.lattices[0].surface.bounds(),
@@ -247,20 +268,33 @@ mod tests {
 
     #[test]
     fn test_invalid_clipping_meshes_are_errors() {
-        let clip = || box_mesh([-1.0; 3], [5.0; 3]);
-        let refer_to = |id: OptionalResourceId| {
-            let mut model = clipped_model(clip(), ClippingMode::Inside);
-            let Some(ObjectKind::Mesh(mesh)) = &mut model.resources.object[1].kind else {
-                unreachable!()
-            };
-            mesh.beamlattice.as_mut().unwrap().clippingmesh = id;
+        let refer_to = |id: Option<u32>| {
+            let clip = cuboid([-1.0; 3], [5.0; 3]);
+            let model = lattice_model(
+                |mesh| clip.add_to(mesh),
+                None,
+                |lattice| {
+                    lattice.clippingmode(ClippingMode::Inside);
+                    if let Some(id) = id {
+                        lattice.clippingmesh(ObjectId(id));
+                    }
+                },
+            );
             Scene::from_model(&model).unwrap_err().to_string()
         };
-        assert!(refer_to(OptionalResourceId::none()).contains("has no clipping mesh"));
-        assert!(refer_to(OptionalResourceId::new(2)).contains("its own object"));
-        assert!(refer_to(OptionalResourceId::new(9)).contains("not found"));
+        assert!(refer_to(None).contains("has no clipping mesh"));
+        assert!(refer_to(Some(2)).contains("its own object"));
+        assert!(refer_to(Some(9)).contains("not found"));
 
-        let with_lattice = clipped_model(grid(2, 1.0), ClippingMode::Inside);
+        let with_lattice = lattice_model(
+            |mesh| add_grid(mesh, 2, 1.0),
+            None,
+            |lattice| {
+                lattice
+                    .clippingmode(ClippingMode::Inside)
+                    .clippingmesh(ObjectId(1));
+            },
+        );
         let error = Scene::from_model(&with_lattice).unwrap_err();
         assert!(matches!(&error, Error::ThumbnailError(m) if m.contains("a beam lattice itself")));
     }
@@ -289,7 +323,7 @@ mod tests {
         );
         assert_eq!(Clipped::outside(&all, &half).value([1.75, 0.0, 0.0]), -1.0);
 
-        let mesh = MeshDistance::new(&box_mesh([0.0; 3], [2.0; 3])).unwrap();
+        let mesh = MeshDistance::new(&cuboid([0.0; 3], [2.0; 3]).mesh()).unwrap();
         assert_eq!(Clipped::outside(&mesh, &mesh).max_slope(), Some(1.0));
     }
 }

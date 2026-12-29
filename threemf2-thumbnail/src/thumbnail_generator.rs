@@ -523,17 +523,14 @@ impl Default for ThumbnailGenerator {
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
-    use threemf2::model::domain::model::ThreemfExtensions;
 
     use super::*;
-    use threemf2::model::domain::build::Build;
-    use threemf2::model::domain::resources::Resources;
-    use threemf2::model::domain::types::UuidResource;
 
     use crate::implicit::from_fn;
-    use crate::test_util::{boolean_shape, box_mesh, grid, model, object, sphere_mesh};
+    use crate::test_util::{
+        Polyhedron, add_boolean, add_grid, add_mesh, build_model, cuboid, root_model, sphere,
+    };
     use threemf2::model::domain::boolean::BooleanOperation;
-    use threemf2::model::domain::object::ObjectKind;
 
     use std::cmp::Ordering;
     use std::fs::File;
@@ -839,22 +836,15 @@ mod tests {
     /// A mesh, a beam lattice, a boolean shape and a gyroid that pass through each other
     #[test]
     fn test_generate_thumbnail_with_every_kind_of_object() {
-        let plate = box_mesh([-12.0, -12.0, 8.0], [32.0, 32.0, 10.0]);
-        let shape = boolean_shape(1, BooleanOperation::Difference, &[(2, None)]);
-        let objects = vec![
-            object(
-                1,
-                ObjectKind::Mesh(box_mesh([-8.0, 2.0, 0.0], [12.0, 28.0, 20.0])),
-            ),
-            object(
-                2,
-                ObjectKind::Mesh(sphere_mesh([-8.0, 2.0, 20.0], 13.0, 24)),
-            ),
-            object(3, ObjectKind::BooleanShape(shape)),
-            object(4, ObjectKind::Mesh(grid(3, 1.5))),
-            object(5, ObjectKind::Mesh(plate)),
-        ];
-        let model = model(objects, &[3, 4, 5]);
+        let mut model = root_model();
+        let mut add = |surface: Polyhedron| add_mesh(&mut model, |mesh| surface.add_to(mesh));
+        let block = add(cuboid([-8.0, 2.0, 0.0], [12.0, 28.0, 20.0]));
+        let ball = add(sphere([-8.0, 2.0, 20.0], 13.0, 24));
+        let plate = add(cuboid([-12.0, -12.0, 8.0], [32.0, 32.0, 10.0]));
+        let operands = [(ball, None)];
+        let shape = add_boolean(&mut model, block, BooleanOperation::Difference, &operands);
+        let lattice = add_mesh(&mut model, |mesh| add_grid(mesh, 3, 1.5));
+        let model = build_model(model, &[shape, lattice, plate]);
 
         let scale = std::f32::consts::TAU / 12.0;
         let bounds = Bounds::new([5.0, -10.0, -2.0], [30.0, 12.0, 24.0]);
@@ -877,7 +867,7 @@ mod tests {
     /// Lines are as strong as without smoothing, and nothing else changes
     #[test]
     fn test_smoothing_keeps_size_and_wireframe() {
-        let mesh = box_mesh([0.0; 3], [10.0; 3]);
+        let mesh = cuboid([0.0; 3], [10.0; 3]).mesh();
         let scene = Scene::new().with_mesh(&mesh, None);
         let darkness = |smoothing| {
             let config = ThumbnailConfig::default()
@@ -904,35 +894,7 @@ mod tests {
 
     #[test]
     fn test_empty_model_error() {
-        let model = Model {
-            lang: None,
-            unit: None,
-            metadata: vec![],
-            resources: Resources {
-                object: vec![],
-                basematerials: vec![],
-                slicestack: vec![],
-                colorgroup: vec![],
-                compositematerials: vec![],
-                texture2dgroup: vec![],
-                multiproperties: vec![],
-                texture2d: vec![],
-                disp2dgroup: vec![],
-                toolpathresource: Default::default(),
-                normvectorgroup: vec![],
-                displacement2d: vec![],
-                any_extensions: Default::default(),
-            },
-            build: Build {
-                uuid: None,
-                toolpathid: Default::default(),
-                item: vec![],
-                any_extensions: Default::default(),
-            },
-            requiredextensions: ThreemfExtensions::default(),
-            recommendedextensions: ThreemfExtensions::default(),
-            any_extensions: Default::default(),
-        };
+        let model = build_model(root_model(), &[]);
 
         let generator = ThumbnailGenerator::default();
         let result = generator.generate(&model);
@@ -951,7 +913,7 @@ mod implicit_tests {
     use super::*;
     use crate::euc::texture::Texture;
     use crate::implicit::{Bounds, ImplicitSurface, from_fn};
-    use crate::test_util::{box_mesh, distortion, mesh, translation, view};
+    use crate::test_util::{Polyhedron, cuboid, distortion, translation, view};
 
     const BACKGROUND: Rgba = Rgba([255, 0, 0, 255]);
     const BLUE: Rgba = Rgba([0, 0, 255, 255]);
@@ -1102,7 +1064,7 @@ mod implicit_tests {
     /// A small mesh used to be cut away by the planes of the camera.
     #[test]
     fn test_small_mesh_is_drawn() {
-        let cube = box_mesh([-0.5; 3], [0.5; 3]);
+        let cube = cuboid([-0.5; 3], [0.5; 3]).mesh();
         let scene = Scene::new().with_mesh(&cube, None);
         let (_, depth) = generator().render_buffers(&scene).unwrap();
         assert!(drawn(&depth) > 10_000);
@@ -1114,7 +1076,7 @@ mod implicit_tests {
         // At rounder angles, the edges run exactly through the sample points
         let generator =
             ThumbnailGenerator::new(ThumbnailConfig::default().with_camera_angles(-131.0, 27.0));
-        let cube = box_mesh([-10.0; 3], [10.0; 3]);
+        let cube = cuboid([-10.0; 3], [10.0; 3]).mesh();
         let bounds = Bounds::new([-11.0; 3], [11.0; 3]);
         let implicit =
             from_fn(bounds, |p| Vec3::from(p).abs().max_element() - 10.0).with_max_slope(1.0);
@@ -1153,7 +1115,7 @@ mod implicit_tests {
     /// of the two is drawn.
     #[test]
     fn test_mesh_and_implicit_hide_each_other() {
-        let plate = box_mesh([-20.0, -20.0, -1.0], [20.0, 20.0, 1.0]);
+        let plate = cuboid([-20.0, -20.0, -1.0], [20.0, 20.0, 1.0]).mesh();
         let sphere = Sphere {
             radius: 12.0,
             slope: Some(1.0),
@@ -1208,10 +1170,11 @@ mod implicit_tests {
             slope: Some(1.0),
         };
         // A narrow triangle, seen from its side at x = -20 (in front) or x = 20 (behind)
-        let triangle = mesh(
+        let triangle = Polyhedron::new(
             &[[0.0, -1.0, -5.0], [0.0, 1.0, -5.0], [0.0, 0.0, 5.0]],
             &[[0, 1, 2]],
-        );
+        )
+        .mesh();
         let white = |x: f64| {
             let scene = Scene::new()
                 .with_implicit(&sphere, None)
@@ -1229,7 +1192,7 @@ mod implicit_tests {
     #[test]
     fn test_surface_is_capped_at_its_box() {
         let solid = from_fn(Bounds::new([-10.0; 3], [10.0; 3]), |_| -1.0);
-        let cube = box_mesh([-10.0; 3], [10.0; 3]);
+        let cube = cuboid([-10.0; 3], [10.0; 3]).mesh();
         let (color, depth) = generator()
             .render_buffers(&Scene::new().with_implicit(&solid, None))
             .unwrap();
@@ -1334,13 +1297,15 @@ mod implicit_tests {
 mod lattice_tests {
     use pretty_assertions::assert_eq;
     use threemf2::model::domain::beamlattice::{BallMode, CapMode};
-    use threemf2::model::domain::object::ObjectKind;
-    use threemf2::model::domain::types::Double;
 
     use super::*;
     use crate::BeamLatticeSurface;
     use crate::implicit::ImplicitSurface;
-    use crate::test_util::{beam, distortion, grid, lattice, lattice_mesh, model, object};
+    use crate::test_util::{
+        Polyhedron, add_grid, add_mesh, build_model, build_placed, distortion, grid_mesh,
+        root_model,
+    };
+    use threemf2::model::builder::MeshBuilder;
 
     fn generator() -> ThumbnailGenerator {
         ThumbnailGenerator::new(ThumbnailConfig::default().with_camera_angles(-125.0, 25.0))
@@ -1350,12 +1315,19 @@ mod lattice_tests {
         depth.raw().iter().filter(|d| **d < 1.0).count()
     }
 
+    /// A model that builds one mesh.
+    fn single_mesh(build: impl FnOnce(&mut MeshBuilder)) -> Model {
+        let mut model = root_model();
+        let object = add_mesh(&mut model, build);
+        build_model(model, &[object])
+    }
+
     /// Lattices need no triangles, and stretching stretches the beams with them.
     #[test]
     fn test_lattice_of_a_model_with_a_distorting_transform() {
-        let mesh = grid(3, 1.5);
-        let mut model = model(vec![object(1, ObjectKind::Mesh(mesh.clone()))], &[1]);
-        model.build.item[0].transform = Some(distortion());
+        let mut model = root_model();
+        let lattice = add_mesh(&mut model, |mesh| add_grid(mesh, 3, 1.5));
+        let model = build_placed(model, lattice, Some(&distortion()));
 
         let scene = Scene::from_model(&model).unwrap();
         assert_eq!(scene.lattices.len(), 1);
@@ -1372,7 +1344,7 @@ mod lattice_tests {
                 self.0.bounds()
             }
         }
-        let slow = Slow(BeamLatticeSurface::new(&mesh).unwrap());
+        let slow = Slow(BeamLatticeSurface::new(&grid_mesh(3, 1.5)).unwrap());
         let slow_scene = Scene::new().with_implicit(&slow, Some(&distortion()));
         let (_, slow_depth) = generator().render_buffers(&slow_scene).unwrap();
         let different = depth
@@ -1386,7 +1358,9 @@ mod lattice_tests {
 
     #[test]
     fn test_lattice_is_shared_and_colored() {
-        let model = model(vec![object(1, ObjectKind::Mesh(grid(2, 1.0)))], &[1, 1]);
+        let mut model = root_model();
+        let lattice = add_mesh(&mut model, |mesh| add_grid(mesh, 2, 1.0));
+        let model = build_model(model, &[lattice, lattice]);
         let scene = Scene::from_model(&model).unwrap();
         let [a, b] = &scene.lattices[..] else {
             panic!("two lattices expected");
@@ -1405,12 +1379,17 @@ mod lattice_tests {
     /// The camera fits the thickness of the beams, not only their ends.
     #[test]
     fn test_thick_beam_is_not_cropped() {
-        let mut thick = lattice(8.0, vec![beam(0, 1)]);
-        thick.cap = Some(CapMode::Butt);
-        thick.ballmode = Some(BallMode::All);
-        thick.ballradius = Some(Double::new(9.0));
-        let mesh = lattice_mesh(&[[0.0; 3], [1.0, 0.0, 0.0]], thick);
-        let model = model(vec![object(1, ObjectKind::Mesh(mesh))], &[1]);
+        let model = single_mesh(|mesh| {
+            mesh.add_vertices(&[[0.0; 3], [1.0, 0.0, 0.0]])
+                .add_beam_lattice(|lattice| {
+                    lattice
+                        .radius(8.0)
+                        .cap(CapMode::Butt)
+                        .ballmode(BallMode::All)
+                        .ballradius(9.0)
+                        .add_beam(0, 1);
+                });
+        });
         let scene = Scene::from_model(&model).unwrap();
         let (_, depth) = generator().render_buffers(&scene).unwrap();
         let depth = depth.raw();
@@ -1424,23 +1403,28 @@ mod lattice_tests {
 
     #[test]
     fn test_lattice_without_beams_draws_nothing() {
-        let mut short = lattice(1.0, vec![beam(0, 1)]);
-        short.minlength = Double::new(100.0);
-        let mesh = lattice_mesh(&[[0.0; 3], [1.0, 0.0, 0.0]], short);
-        let model = model(vec![object(1, ObjectKind::Mesh(mesh))], &[1]);
+        let model = single_mesh(|mesh| {
+            mesh.add_vertices(&[[0.0; 3], [1.0, 0.0, 0.0]])
+                .add_beam_lattice(|lattice| {
+                    lattice.radius(1.0).minlength(100.0).add_beam(0, 1);
+                });
+        });
         let scene = Scene::from_model(&model).unwrap();
         assert_eq!(drawn(&generator().render_buffers(&scene).unwrap().1), 0);
     }
 
     #[test]
     fn test_invalid_vertices_are_errors() {
-        let mesh = lattice_mesh(&[[0.0; 3]], lattice(1.0, vec![beam(0, 1)]));
-        let lattice_model = model(vec![object(1, ObjectKind::Mesh(mesh))], &[1]);
+        let lattice_model = single_mesh(|mesh| {
+            mesh.add_vertex(&[0.0; 3]).add_beam_lattice(|lattice| {
+                lattice.radius(1.0).add_beam(0, 1);
+            });
+        });
         let result = generator().generate(&lattice_model);
         assert!(matches!(result, Err(Error::ThumbnailError(_))));
 
-        let mesh = crate::test_util::mesh(&[[0.0; 3]], &[[0, 0, 1]]);
-        let mesh_model = model(vec![object(1, ObjectKind::Mesh(mesh))], &[1]);
+        let mesh_model =
+            single_mesh(|mesh| Polyhedron::new(&[[0.0; 3]], &[[0, 0, 1]]).add_to(mesh));
         let result = generator().generate(&mesh_model);
         assert!(matches!(result, Err(Error::ThumbnailError(_))));
     }

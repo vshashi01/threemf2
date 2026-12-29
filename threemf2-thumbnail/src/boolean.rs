@@ -467,19 +467,15 @@ fn intersect<'t>(a: &[Span<'t>], b: &[Span<'t>]) -> Vec<Span<'t>> {
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
-    use threemf2::model::domain::boolean::BooleanShape;
-    use threemf2::model::domain::component::{Component, Components};
-    use threemf2::model::domain::mesh::Mesh;
+    use threemf2::model::builder::{BooleanBuilder, BooleanObjectBuilder, ModelBuilder, ObjectId};
     use threemf2::model::domain::model::Model;
-    use threemf2::model::domain::object::{Object, ObjectKind};
     use threemf2::model::domain::transform::Transform;
-    use threemf2::model::domain::types::PathResource;
 
     use super::*;
     use crate::scene::to_mat4;
     use crate::test_util::{
-        boolean_shape, box_mesh, check_depth, distortion, grid, model, object, sphere_mesh,
-        translation, winds_around,
+        Polyhedron, add_boolean, add_grid, add_mesh, build_model, build_placed, check_depth,
+        cuboid, distortion, grid, grid_mesh, joined, root_model, sphere, translation, winds_around,
     };
     use crate::{BeamLatticeSurface, Scene, ThumbnailConfig, ThumbnailGenerator};
 
@@ -493,18 +489,29 @@ mod tests {
             .with_camera_angles(-125.0, 25.0)
     }
 
-    fn mesh_object(id: u32, mesh: &Mesh) -> Object {
-        object(id, ObjectKind::Mesh(mesh.clone()))
+    fn add(model: &mut ModelBuilder, surface: &Polyhedron) -> ObjectId {
+        add_mesh(model, |mesh| surface.add_to(mesh))
     }
 
-    fn boolean_object(id: u32, shape: BooleanShape) -> Object {
-        object(id, ObjectKind::BooleanShape(shape))
+    fn add_shape(
+        model: &mut ModelBuilder,
+        build: impl FnOnce(&mut BooleanObjectBuilder),
+    ) -> ObjectId {
+        model
+            .add_booleanshape_object(|shape| {
+                build(shape);
+                Ok(())
+            })
+            .unwrap()
     }
 
     /// Tests if a point is inside a mesh placed with a transform.
-    fn placed<'m>(mesh: &'m Mesh, transform: &Option<Transform>) -> impl Fn(DVec3) -> bool + 'm {
+    fn placed<'s>(
+        surface: &'s Polyhedron,
+        transform: &Option<Transform>,
+    ) -> impl Fn(DVec3) -> bool + 's {
         let inverse = to_mat4(transform.as_ref()).as_dmat4().inverse();
-        move |p| winds_around(mesh, inverse.transform_point3(p))
+        move |p| winds_around(surface, inverse.transform_point3(p))
     }
 
     fn combine(
@@ -519,13 +526,17 @@ mod tests {
         }
     }
 
-    /// Renders the last object and compares it with an inside test. Returns the number of hits.
-    fn check(mut objects: Vec<Object>, contains: impl Fn(DVec3) -> bool) -> usize {
-        let id = objects.last().unwrap().id;
-        let mut model = model(std::mem::take(&mut objects), &[id]);
+    /// Renders the object that `add` returns and compares it with an inside test. Returns the
+    /// number of hits.
+    fn check(
+        add: impl Fn(&mut ModelBuilder) -> ObjectId,
+        contains: impl Fn(DVec3) -> bool,
+    ) -> usize {
         let mut hits = 0;
         for transform in [None, Some(distortion())] {
-            model.build.item[0].transform = transform.clone();
+            let mut model = root_model();
+            let object = add(&mut model);
+            let model = build_placed(model, object, transform.as_ref());
             let scene = Scene::from_model(&model).unwrap();
             let (_, depth) = ThumbnailGenerator::new(config())
                 .render_buffers(&scene)
@@ -540,26 +551,36 @@ mod tests {
         Scene::from_model(model).unwrap_err().to_string()
     }
 
+    /// Adds the operands and a boolean shape of them.
+    fn add_combined(
+        model: &mut ModelBuilder,
+        base: &Polyhedron,
+        operation: BooleanOperation,
+        operand: &Polyhedron,
+    ) -> ObjectId {
+        let base = add(model, base);
+        let operand = add(model, operand);
+        add_boolean(model, base, operation, &[(operand, None)])
+    }
+
     fn check_stretched_operands(operation: BooleanOperation) {
-        let base = box_mesh([-5.0; 3], [5.0; 3]);
-        let ball = sphere_mesh([0.0; 3], 4.0, 6);
-        let operands = [
-            (2, Some(translation(-4.0, -3.0, 2.0))),
+        let base = cuboid([-5.0; 3], [5.0; 3]);
+        let ball = sphere([0.0; 3], 4.0, 6);
+        let transforms = [
+            Some(translation(-4.0, -3.0, 2.0)),
             // Mirrored and stretched
-            (
-                2,
-                Some(Transform([
-                    -1.5, 0.0, 0.2, 0.0, 0.8, 0.0, 0.3, 0.0, 1.2, -1.0, -2.0, 3.0,
-                ])),
-            ),
+            Some(Transform([
+                -1.5, 0.0, 0.2, 0.0, 0.8, 0.0, 0.3, 0.0, 1.2, -1.0, -2.0, 3.0,
+            ])),
         ];
-        let inside: Vec<_> = operands.iter().map(|(_, t)| placed(&ball, t)).collect();
-        let objects = vec![
-            mesh_object(1, &base),
-            mesh_object(2, &ball),
-            boolean_object(3, boolean_shape(1, operation, &operands)),
-        ];
-        let hits = check(objects, |p| {
+        let inside: Vec<_> = transforms.iter().map(|t| placed(&ball, t)).collect();
+        let shape = |model: &mut ModelBuilder| {
+            let base = add(model, &base);
+            let ball = add(model, &ball);
+            let operands = transforms.clone().map(|transform| (ball, transform));
+            add_boolean(model, base, operation, &operands)
+        };
+        let hits = check(shape, |p| {
             combine(
                 operation,
                 winds_around(&base, p),
@@ -586,37 +607,43 @@ mod tests {
 
     #[test]
     fn test_nested_shapes_with_a_transform_on_the_base() {
-        let cube = box_mesh([-5.0; 3], [5.0; 3]);
-        let ball = sphere_mesh([0.0; 3], 6.0, 6);
-        let shift = Some(translation(1.0, 2.0, -3.0));
-        let hole = Some(translation(-3.0, 0.0, 0.0));
-        let mut outer = boolean_shape(3, Difference, &[(2, hole.clone())]);
-        outer.transform = shift.clone();
+        let cube = cuboid([-5.0; 3], [5.0; 3]);
+        let ball = sphere([0.0; 3], 6.0, 6);
+        let shift = translation(1.0, 2.0, -3.0);
+        let hole = translation(-3.0, 0.0, 0.0);
 
-        let objects = vec![
-            mesh_object(1, &cube),
-            mesh_object(2, &ball),
-            boolean_object(3, boolean_shape(1, Intersection, &[(2, None)])),
-            boolean_object(4, outer),
-        ];
+        let shape = |model: &mut ModelBuilder| {
+            let cube = add(model, &cube);
+            let ball = add(model, &ball);
+            let inner = add_boolean(model, cube, Intersection, &[(ball, None)]);
+            model
+                .add_booleanshape_object(|outer| {
+                    outer
+                        .base_object(inner, Difference)
+                        .base_transform(&shift.to_column_major_matrix())
+                        .add_boolean_advanced(ball, |operand| {
+                            operand.transform(&hole.to_column_major_matrix());
+                            Ok(())
+                        })?;
+                    Ok(())
+                })
+                .unwrap()
+        };
+        let (shift, hole) = (Some(shift.clone()), Some(hole.clone()));
         let (in_cube, in_ball) = (placed(&cube, &shift), placed(&ball, &shift));
         let in_hole = placed(&ball, &hole);
-        let hits = check(objects, |p| in_cube(p) && in_ball(p) && !in_hole(p));
+        let hits = check(shape, |p| in_cube(p) && in_ball(p) && !in_hole(p));
         assert!(hits > 50, "{hits}");
     }
 
     /// Combines a box with another one that has faces at the same place, which leave nothing between
     /// them.
     fn check_touching_faces(min: [f64; 3], max: [f64; 3]) {
-        let base = box_mesh([-0.3; 3], [0.6; 3]);
-        let operand = box_mesh(min, max);
+        let base = cuboid([-0.3; 3], [0.6; 3]);
+        let operand = cuboid(min, max);
         for operation in OPERATIONS {
-            let objects = vec![
-                mesh_object(1, &base),
-                mesh_object(2, &operand),
-                boolean_object(3, boolean_shape(1, operation, &[(2, None)])),
-            ];
-            let hits = check(objects, |p| {
+            let shape = |model: &mut ModelBuilder| add_combined(model, &base, operation, &operand);
+            let hits = check(shape, |p| {
                 let inside = winds_around(&operand, p);
                 combine(operation, winds_around(&base, p), std::iter::once(inside))
             });
@@ -645,29 +672,24 @@ mod tests {
     }
 
     fn check_beam_lattice_in_the_base(operation: BooleanOperation) {
-        let mut base = box_mesh([2.0; 3], [8.0; 3]);
-        let only_box = base.clone();
-        let mut lattice_mesh = grid(2, 1.5);
-        let lattice = BeamLatticeSurface::new(&lattice_mesh).unwrap();
-        // Join the box and the lattice into one mesh
-        let offset = base.vertices.vertex.len() as u32;
-        base.vertices
-            .vertex
-            .append(&mut lattice_mesh.vertices.vertex);
-        let mut beams = lattice_mesh.beamlattice.unwrap();
-        for beam in &mut beams.beams.beam {
-            beam.v1 += offset;
-            beam.v2 += offset;
-        }
-        base.beamlattice = Some(beams);
+        let only_box = cuboid([2.0; 3], [8.0; 3]);
+        let lattice = BeamLatticeSurface::new(&grid_mesh(2, 1.5)).unwrap();
+        // The box and the lattice in one mesh
+        let (nodes, beams) = grid(2);
+        let base = joined(&[Polyhedron::new(&nodes, &[]), only_box.clone()]);
+        let ball = sphere([0.0, 0.0, 10.0], 9.0, 5);
 
-        let ball = sphere_mesh([0.0, 0.0, 10.0], 9.0, 5);
-        let objects = vec![
-            mesh_object(1, &base),
-            mesh_object(2, &ball),
-            boolean_object(3, boolean_shape(1, operation, &[(2, None)])),
-        ];
-        let hits = check(objects, |p| {
+        let shape = |model: &mut ModelBuilder| {
+            let base = add_mesh(model, |mesh| {
+                base.add_to(mesh);
+                mesh.add_beam_lattice(|lattice| {
+                    lattice.radius(1.5).add_beams(&beams);
+                });
+            });
+            let ball = add(model, &ball);
+            add_boolean(model, base, operation, &[(ball, None)])
+        };
+        let hits = check(shape, |p| {
             let in_base = lattice.value(p.as_vec3().to_array()) < 0.0 || winds_around(&only_box, p);
             combine(operation, in_base, std::iter::once(winds_around(&ball, p)))
         });
@@ -691,7 +713,7 @@ mod tests {
 
     #[test]
     fn test_empty_results_draw_nothing() {
-        let base = box_mesh([-1.0; 3], [1.0; 3]);
+        let base = cuboid([-1.0; 3], [1.0; 3]);
         let flat = Transform([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         for (operation, transform) in [
             (Intersection, translation(5.0, 0.0, 0.0)),
@@ -701,24 +723,22 @@ mod tests {
                 Transform([2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0]),
             ),
         ] {
-            let shape = boolean_shape(1, operation, &[(1, Some(transform))]);
-            let objects = vec![mesh_object(1, &base), boolean_object(2, shape)];
-            assert_eq!(check(objects, |_| false), 0);
+            let shape = |model: &mut ModelBuilder| {
+                let base = add(model, &base);
+                add_boolean(model, base, operation, &[(base, Some(transform.clone()))])
+            };
+            assert_eq!(check(shape, |_| false), 0);
         }
     }
 
     /// The normals point out of the solid, also where another part was cut away.
     #[test]
     fn test_cut_faces_are_lit() {
-        let base = box_mesh([-5.0; 3], [5.0; 3]);
-        let ball = sphere_mesh([-5.0, -5.0, 5.0], 5.0, 12);
-        let shape = boolean_shape(1, Difference, &[(2, None)]);
-        let objects = vec![
-            mesh_object(1, &base),
-            mesh_object(2, &ball),
-            boolean_object(3, shape),
-        ];
-        let model = model(objects, &[3]);
+        let base = cuboid([-5.0; 3], [5.0; 3]);
+        let ball = sphere([-5.0, -5.0, 5.0], 5.0, 12);
+        let mut model = root_model();
+        let shape = add_combined(&mut model, &base, Difference, &ball);
+        let model = build_model(model, &[shape]);
         let scene = Scene::from_model(&model).unwrap();
         let (color, depth) = ThumbnailGenerator::new(config())
             .render_buffers(&scene)
@@ -734,23 +754,21 @@ mod tests {
 
     #[test]
     fn test_shapes_in_components_are_collected() {
-        let component = |x: f64| Component {
-            objectid: 2,
-            transform: Some(translation(x, 0.0, 0.0)),
-            path: None,
-            uuid: None,
-            any_extensions: Default::default(),
-        };
-        let components = Components {
-            component: vec![component(-5.0), component(5.0)],
-            any_extensions: Default::default(),
-        };
-        let objects = vec![
-            mesh_object(1, &box_mesh([-1.0; 3], [1.0; 3])),
-            boolean_object(2, boolean_shape(1, Union, &[(1, None)])),
-            object(3, ObjectKind::Components(components)),
-        ];
-        let model = model(objects, &[3]);
+        let mut model = root_model();
+        let cube = add(&mut model, &cuboid([-1.0; 3], [1.0; 3]));
+        let shape = add_boolean(&mut model, cube, Union, &[(cube, None)]);
+        let components = model
+            .add_components_object(|components| {
+                for x in [-5.0, 5.0] {
+                    components.add_component_advanced(shape, |component| {
+                        component.transform(&translation(x, 0.0, 0.0).to_column_major_matrix());
+                        Ok(())
+                    })?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let model = build_model(model, &[components]);
         let scene = Scene::from_model(&model).unwrap();
         assert_eq!((scene.booleans.len(), scene.meshes.len()), (2, 0));
         // The shape is only prepared once
@@ -766,58 +784,87 @@ mod tests {
 
     #[test]
     fn test_invalid_shapes_are_errors() {
-        let cube = || mesh_object(1, &box_mesh([-1.0; 3], [1.0; 3]));
-        let build = |shape| error(&model(vec![cube(), boolean_object(2, shape)], &[2]));
+        // The ids that the objects get, and one that no object has
+        let [cube, second, third, missing] = [1, 2, 3, 9].map(ObjectId);
+        let with_cube = || {
+            let mut model = root_model();
+            assert_eq!(add(&mut model, &cuboid([-1.0; 3], [1.0; 3])), cube);
+            model
+        };
 
-        assert!(build(boolean_shape(9, Union, &[(1, None)])).contains("ID 9 not found"));
-        assert!(build(boolean_shape(1, Union, &[(9, None)])).contains("ID 9 not found"));
-        assert!(build(boolean_shape(2, Union, &[(1, None)])).contains("refers back to itself"));
-        assert!(build(boolean_shape(1, Union, &[(2, None)])).contains("not a plain mesh"));
+        let build = |base, operand| {
+            let mut model = with_cube();
+            let shape = add_boolean(&mut model, base, Union, &[(operand, None)]);
+            assert_eq!(shape, second);
+            error(&build_model(model, &[shape]))
+        };
+        assert!(build(missing, cube).contains("ID 9 not found"));
+        assert!(build(cube, missing).contains("ID 9 not found"));
+        assert!(build(second, cube).contains("refers back to itself"));
+        assert!(build(cube, second).contains("not a plain mesh"));
 
-        let path = Some(PathResource::new("/3D/other.model", true).unwrap());
-        let mut other_base = boolean_shape(1, Union, &[(1, None)]);
-        other_base.path = path.clone();
-        assert!(build(other_base).contains("another model part"));
-        let mut other_operand = boolean_shape(1, Union, &[(1, None)]);
-        other_operand.booleans[0].path = path;
-        assert!(build(other_operand).contains("another model part"));
+        const OTHER: &str = "/3D/other.model";
+        let build = |configure: fn(&mut BooleanObjectBuilder)| {
+            let mut model = with_cube();
+            let shape = add_shape(&mut model, configure);
+            error(&build_model(model, &[shape]))
+        };
+        let other_base = build(|shape| {
+            let base = ObjectId(1);
+            shape.base_object(base, Union).add_boolean(base);
+            shape.base_path(OTHER).unwrap();
+        });
+        assert!(other_base.contains("another model part"));
+        let other_operand = build(|shape| {
+            let base = ObjectId(1);
+            let with_path = |operand: &mut BooleanBuilder| {
+                operand.path(OTHER)?;
+                Ok(())
+            };
+            shape.base_object(base, Union);
+            shape.add_boolean_advanced(base, with_path).unwrap();
+        });
+        assert!(other_operand.contains("another model part"));
 
         // Two shapes that use each other
-        let objects = vec![
-            cube(),
-            boolean_object(2, boolean_shape(3, Union, &[(1, None)])),
-            boolean_object(3, boolean_shape(2, Union, &[(1, None)])),
-        ];
-        assert!(error(&model(objects, &[2])).contains("refers back to itself"));
+        let mut model = with_cube();
+        assert_eq!(
+            add_boolean(&mut model, third, Union, &[(cube, None)]),
+            second
+        );
+        assert_eq!(
+            add_boolean(&mut model, second, Union, &[(cube, None)]),
+            third
+        );
+        assert!(error(&build_model(model, &[second])).contains("refers back to itself"));
 
-        let components = ObjectKind::Components(Components {
-            component: vec![],
-            any_extensions: Default::default(),
-        });
-        let objects = vec![
-            cube(),
-            object(2, components),
-            boolean_object(3, boolean_shape(2, Union, &[(1, None)])),
-        ];
-        assert!(error(&model(objects, &[3])).contains("not a mesh or a boolean shape"));
+        let mut model = with_cube();
+        let components = model.add_components_object(|_| Ok(())).unwrap();
+        let shape = add_boolean(&mut model, components, Union, &[(cube, None)]);
+        assert!(error(&build_model(model, &[shape])).contains("not a mesh or a boolean shape"));
 
-        let objects = vec![
-            cube(),
-            mesh_object(2, &grid(2, 1.0)),
-            boolean_object(3, boolean_shape(1, Union, &[(2, None)])),
-        ];
-        assert!(error(&model(objects, &[3])).contains("not a plain mesh"));
+        let mut model = with_cube();
+        let lattice = add_mesh(&mut model, |mesh| add_grid(mesh, 2, 1.0));
+        let shape = add_boolean(&mut model, cube, Union, &[(lattice, None)]);
+        assert!(error(&build_model(model, &[shape])).contains("not a plain mesh"));
     }
 
     #[test]
     fn test_too_deeply_nested_shapes_are_an_error() {
-        let mut objects = vec![mesh_object(1, &box_mesh([-1.0; 3], [1.0; 3]))];
-        for id in 2..1000 {
-            objects.push(boolean_object(id, boolean_shape(id - 1, Union, &[])));
-        }
-        assert!(error(&model(objects.clone(), &[999])).contains("nested too deeply"));
+        let build = |items: &[usize]| {
+            let mut model = root_model();
+            let cube = add(&mut model, &cuboid([-1.0; 3], [1.0; 3]));
+            let mut objects = vec![cube];
+            for i in 0..998 {
+                let shape = add_boolean(&mut model, objects[i], Union, &[(cube, None)]);
+                objects.push(shape);
+            }
+            let items: Vec<_> = items.iter().map(|&i| objects[i]).collect();
+            error(&build_model(model, &items))
+        };
+        assert!(build(&[998]).contains("nested too deeply"));
         // Also when the build items work their way up
-        let build: Vec<u32> = (2..1000).step_by(100).collect();
-        assert!(error(&model(objects, &build)).contains("nested too deeply"));
+        let items: Vec<usize> = (1..999).step_by(100).collect();
+        assert!(build(&items).contains("nested too deeply"));
     }
 }

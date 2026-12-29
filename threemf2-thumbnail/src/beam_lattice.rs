@@ -460,11 +460,10 @@ impl Beam {
 mod tests {
     use glam::DVec3;
     use pretty_assertions::assert_eq;
-    use threemf2::model::domain::beamlattice::Beam;
-    use threemf2::model::domain::types::Double;
+    use threemf2::model::builder::{BeamBuilder, BeamLatticeBuilder};
 
     use super::*;
-    use crate::test_util::{Random, ball, balls, beam, grid, lattice, lattice_mesh};
+    use crate::test_util::{Polyhedron, Random, grid_mesh, lattice_mesh};
 
     /// A sphere or a beam in the words of the specification, to compare with.
     enum Expected {
@@ -545,12 +544,9 @@ mod tests {
         [A, B, C].map(DVec3::from_array)
     }
 
-    fn with_radii(r1: f64, r2: f64) -> Beam {
-        Beam {
-            r1: Some(Double::new(r1)),
-            r2: Some(Double::new(r2)),
-            ..beam(0, 1)
-        }
+    /// Sets both radii of a beam.
+    fn radii(r1: f64, r2: f64) -> impl Fn(BeamBuilder) -> BeamBuilder {
+        move |beam| beam.radius_1(r1).radius_2(r2)
     }
 
     #[test]
@@ -561,13 +557,13 @@ mod tests {
             for cap2 in &caps {
                 // The last one is so wide that one cap covers the other end
                 for (r1, r2) in [(1.0, 1.0), (0.5, 1.5), (1.5, 0.0), (0.4, 7.0)] {
-                    let tapered = Beam {
-                        cap1: Some(cap1.clone()),
-                        cap2: Some(cap2.clone()),
-                        ..with_radii(r1, r2)
+                    let tapered = |lattice: &mut BeamLatticeBuilder| {
+                        lattice.radius(9.0).add_beam_advanced(0, 1, |beam| {
+                            radii(r1, r2)(beam).cap_1(cap1.clone()).cap_2(cap2.clone())
+                        });
                     };
                     check(
-                        &lattice_mesh(&[A, B], lattice(9.0, vec![tapered])),
+                        &lattice_mesh(&[A, B], tapered),
                         &[Expected::Beam(
                             [a, b],
                             [r1, r2],
@@ -585,16 +581,15 @@ mod tests {
         let sphere = || [CapMode::Sphere, CapMode::Sphere];
 
         // r2 falls back to r1, r1 to the radius of the lattice, and the cap to a sphere
-        let only_r1 = Beam {
-            r1: Some(Double::new(0.5)),
-            ..beam(0, 1)
-        };
-        let only_r2 = Beam {
-            r2: Some(Double::new(0.25)),
-            ..beam(1, 2)
-        };
+        let mesh = lattice_mesh(&[A, B, C], |lattice| {
+            lattice
+                .radius(1.0)
+                .add_beam_advanced(0, 1, |beam| beam.radius_1(0.5))
+                .add_beam_advanced(1, 2, |beam| beam.radius_2(0.25))
+                .add_beam(2, 0);
+        });
         check(
-            &lattice_mesh(&[A, B, C], lattice(1.0, vec![only_r1, only_r2, beam(2, 0)])),
+            &mesh,
             &[
                 Expected::Beam([a, b], [0.5, 0.5], sphere()),
                 Expected::Beam([b, c], [1.0, 0.25], sphere()),
@@ -603,14 +598,13 @@ mod tests {
         );
 
         // Each cap falls back to the cap of the lattice
-        let one_cap = Beam {
-            cap2: Some(CapMode::Sphere),
-            ..with_radii(1.5, 0.5)
-        };
-        let mut butt = lattice(1.0, vec![one_cap]);
-        butt.cap = Some(CapMode::Butt);
+        let mesh = lattice_mesh(&[A, B], |lattice| {
+            lattice
+                .cap(CapMode::Butt)
+                .add_beam_advanced(0, 1, |beam| radii(1.5, 0.5)(beam).cap_2(CapMode::Sphere));
+        });
         check(
-            &lattice_mesh(&[A, B], butt),
+            &mesh,
             &[Expected::Beam(
                 [a, b],
                 [1.5, 0.5],
@@ -627,33 +621,42 @@ mod tests {
                 Expected::Beam([start, end], [0.5; 2], [CapMode::Sphere, CapMode::Sphere])
             })
         };
-        let mesh = |mode: Option<BallMode>, elements: Vec<_>| {
-            let mut lattice = lattice(0.5, vec![beam(0, 1), beam(1, 2)]);
-            lattice.ballmode = mode;
-            lattice.ballradius = Some(Double::new(1.0));
-            lattice.balls = balls(elements);
+        let mesh = |mode: Option<BallMode>| {
             // The last vertex is not the end of a beam and never gets a ball
-            lattice_mesh(&[A, B, C, [9.0, 9.0, 9.0]], lattice)
+            lattice_mesh(&[A, B, C, [9.0, 9.0, 9.0]], |lattice| {
+                lattice
+                    .radius(0.5)
+                    .add_beams(&[(0, 1), (1, 2)])
+                    .ballradius(1.0)
+                    .add_ball_advanced(1, |ball| ball.radius(2.0))
+                    .add_ball(2)
+                    .add_ball_advanced(3, |ball| ball.radius(3.0));
+                if let Some(mode) = mode {
+                    lattice.ballmode(mode);
+                }
+            })
         };
-        let elements = || vec![ball(1, Some(2.0)), ball(2, None), ball(3, Some(3.0))];
 
         for mode in [None, Some(BallMode::None)] {
-            check(&mesh(mode, elements()), &beams());
+            check(&mesh(mode), &beams());
         }
 
         let mut expected = Vec::from(beams());
         expected.extend([Expected::Ball(b, 2.0), Expected::Ball(c, 1.0)]);
-        check(&mesh(Some(BallMode::Mixed), elements()), &expected);
+        check(&mesh(Some(BallMode::Mixed)), &expected);
 
         expected.push(Expected::Ball(a, 1.0));
-        check(&mesh(Some(BallMode::All), elements()), &expected);
+        check(&mesh(Some(BallMode::All)), &expected);
     }
 
     #[test]
     fn test_short_beams_are_left_out() {
-        let mut short = lattice(0.5, vec![beam(0, 1), beam(1, 2), beam(2, 2)]);
-        short.minlength = Double::new(3.0);
-        let mesh = lattice_mesh(&[[0.0; 3], [2.9, 0.0, 0.0], [2.9, 3.0, 0.0]], short);
+        let mesh = lattice_mesh(&[[0.0; 3], [2.9, 0.0, 0.0], [2.9, 3.0, 0.0]], |lattice| {
+            lattice
+                .radius(0.5)
+                .minlength(3.0)
+                .add_beams(&[(0, 1), (1, 2), (2, 2)]);
+        });
         check(
             &mesh,
             &[Expected::Beam(
@@ -667,7 +670,7 @@ mod tests {
     /// The tree finds the same distance as looking at every beam.
     #[test]
     fn test_tree_finds_the_nearest_beam() {
-        let surface = BeamLatticeSurface::new(&grid(6, 1.5)).unwrap();
+        let surface = BeamLatticeSurface::new(&grid_mesh(6, 1.5)).unwrap();
         assert_eq!(surface.shapes.len(), 540);
         let mut random = Random::new();
         for _ in 0..5000 {
@@ -684,13 +687,14 @@ mod tests {
     /// The normal is the direction in which the distance grows.
     #[test]
     fn test_gradient() {
-        let tapered = Beam {
-            cap1: Some(CapMode::Butt),
-            cap2: Some(CapMode::Hemisphere),
-            ..with_radii(1.5, 0.5)
-        };
-        let surface =
-            BeamLatticeSurface::new(&lattice_mesh(&[A, B], lattice(1.0, vec![tapered]))).unwrap();
+        let mesh = lattice_mesh(&[A, B], |lattice| {
+            lattice.add_beam_advanced(0, 1, |beam| {
+                radii(1.5, 0.5)(beam)
+                    .cap_1(CapMode::Butt)
+                    .cap_2(CapMode::Hemisphere)
+            });
+        });
+        let surface = BeamLatticeSurface::new(&mesh).unwrap();
         let mut random = Random::new();
         let mut checked = 0;
         while checked < 1000 {
@@ -728,18 +732,35 @@ mod tests {
             other => panic!("{other:?}"),
         };
 
-        assert!(error(&crate::test_util::mesh(&[A], &[])).contains("no beam lattice"));
-        let missing_vertex = lattice_mesh(&[A, B], lattice(1.0, vec![beam(0, 2)]));
-        assert!(error(&missing_vertex).contains("out of range"));
-        let negative = lattice_mesh(&[A, B], lattice(1.0, vec![with_radii(-1.0, 1.0)]));
-        assert!(error(&negative).contains("invalid radius"));
-        let undefined = lattice_mesh(&[A, B], lattice(f64::NAN, vec![beam(0, 1)]));
-        assert!(error(&undefined).contains("invalid radius"));
+        assert!(error(&Polyhedron::new(&[A], &[]).mesh()).contains("no beam lattice"));
 
-        let mut no_radius = lattice(1.0, vec![beam(0, 1)]);
-        no_radius.ballmode = Some(BallMode::All);
-        assert!(error(&lattice_mesh(&[A, B], no_radius.clone())).contains("no radius"));
-        no_radius.balls = balls(vec![ball(7, Some(1.0))]);
-        assert!(error(&lattice_mesh(&[A, B], no_radius)).contains("out of range"));
+        let build = |configure: fn(&mut BeamLatticeBuilder)| {
+            error(&lattice_mesh(&[A, B], |lattice| {
+                configure(lattice.radius(1.0));
+            }))
+        };
+        let missing_vertex = build(|lattice| {
+            lattice.add_beam(0, 2);
+        });
+        assert!(missing_vertex.contains("out of range"));
+        let negative = build(|lattice| {
+            lattice.add_beam_advanced(0, 1, |beam| beam.radius_1(-1.0));
+        });
+        assert!(negative.contains("invalid radius"));
+        let undefined = build(|lattice| {
+            lattice.radius(f64::NAN).add_beam(0, 1);
+        });
+        assert!(undefined.contains("invalid radius"));
+        let no_radius = build(|lattice| {
+            lattice.ballmode(BallMode::All).add_beam(0, 1);
+        });
+        assert!(no_radius.contains("no radius"));
+        let missing_center = build(|lattice| {
+            lattice
+                .ballmode(BallMode::All)
+                .add_beam(0, 1)
+                .add_ball_advanced(7, |ball| ball.radius(1.0));
+        });
+        assert!(missing_center.contains("out of range"));
     }
 }

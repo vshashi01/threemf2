@@ -1,15 +1,13 @@
 //! Shapes and models for the tests.
 
 use glam::DVec3;
-use threemf2::model::domain::beamlattice::{Ball, Balls, Beam, BeamLattice, Beams};
-use threemf2::model::domain::boolean::{Boolean, BooleanOperation, BooleanShape};
-use threemf2::model::domain::build::{Build, Item};
-use threemf2::model::domain::mesh::{Mesh, Triangle, Triangles, Vertex, Vertices};
-use threemf2::model::domain::model::{Model, ThreemfExtensions};
-use threemf2::model::domain::object::{Object, ObjectKind};
-use threemf2::model::domain::resources::Resources;
+use threemf2::model::builder::{BeamLatticeBuilder, MeshBuilder, ModelBuilder, ObjectId};
+use threemf2::model::domain::boolean::BooleanOperation;
+use threemf2::model::domain::mesh::Mesh;
+use threemf2::model::domain::model::Model;
+use threemf2::model::domain::model::Unit;
+use threemf2::model::domain::object::ObjectKind;
 use threemf2::model::domain::transform::Transform;
-use threemf2::model::domain::types::{Double, OptionalResourceId, OptionalResourceIndex};
 
 use crate::camera::OrthographicCamera;
 use crate::euc::buffer::Buffer2d;
@@ -20,43 +18,88 @@ use crate::ray::View;
 use crate::scene::Scene;
 use crate::{ThumbnailConfig, ThumbnailGenerator};
 
-pub fn mesh(vertices: &[[f64; 3]], triangles: &[[u32; 3]]) -> Mesh {
-    Mesh {
-        vertices: Vertices {
-            vertex: vertices
-                .iter()
-                .map(|&[x, y, z]| Vertex::new(x, y, z))
-                .collect(),
-            any_extensions: Default::default(),
-            vertex_any_extensions: Default::default(),
-        },
-        triangles: Triangles {
-            triangle: triangles
-                .iter()
-                .map(|&[v1, v2, v3]| Triangle {
-                    v1,
-                    v2,
-                    v3,
-                    p1: OptionalResourceIndex::none(),
-                    p2: OptionalResourceIndex::none(),
-                    p3: OptionalResourceIndex::none(),
-                    pid: OptionalResourceId::none(),
-                })
-                .collect(),
-            any_extensions: Default::default(),
-            triangle_any_extensions: Default::default(),
-        },
-        trianglesets: None,
-        beamlattice: None,
-        any_extensions: Default::default(),
+/// The corners and triangles of a surface, to build meshes from and to compare them with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Polyhedron {
+    pub vertices: Vec<[f64; 3]>,
+    pub triangles: Vec<[usize; 3]>,
+}
+
+impl Polyhedron {
+    pub fn new(vertices: &[[f64; 3]], triangles: &[[usize; 3]]) -> Self {
+        Self {
+            vertices: vertices.to_vec(),
+            triangles: triangles.to_vec(),
+        }
+    }
+
+    pub fn add_to(&self, mesh: &mut MeshBuilder) {
+        mesh.add_vertices(&self.vertices)
+            .add_triangles(&self.triangles);
+    }
+
+    pub fn mesh(&self) -> Mesh {
+        build_mesh(|mesh| self.add_to(mesh))
     }
 }
 
-pub fn box_mesh(min: [f64; 3], max: [f64; 3]) -> Mesh {
+/// Starts a model whose objects are placed by [`build_model`] or [`build_placed`].
+pub fn root_model() -> ModelBuilder {
+    ModelBuilder::new(Unit::Millimeter, true)
+}
+
+/// Finishes a model that builds the given objects.
+pub fn build_model(mut model: ModelBuilder, items: &[ObjectId]) -> Model {
+    model.add_build(None).unwrap();
+    for item in items {
+        model.add_build_item(*item).unwrap();
+    }
+    model.build().unwrap()
+}
+
+/// Finishes a model that builds one object, placed with a transform.
+pub fn build_placed(
+    mut model: ModelBuilder,
+    object: ObjectId,
+    transform: Option<&Transform>,
+) -> Model {
+    model.add_build(None).unwrap();
+    model
+        .add_build_item_advanced(object, |item| {
+            if let Some(transform) = transform {
+                item.transform(&transform.to_column_major_matrix());
+            }
+            Ok(())
+        })
+        .unwrap();
+    model.build().unwrap()
+}
+
+/// Adds a mesh object.
+pub fn add_mesh(model: &mut ModelBuilder, build: impl FnOnce(&mut MeshBuilder)) -> ObjectId {
+    model
+        .add_mesh_object(|object| {
+            build(object);
+            Ok(())
+        })
+        .unwrap()
+}
+
+/// Builds a mesh on its own, without a model around it.
+pub fn build_mesh(build: impl FnOnce(&mut MeshBuilder)) -> Mesh {
+    let mut model = ModelBuilder::new(Unit::Millimeter, false);
+    add_mesh(&mut model, build);
+    match model.build().unwrap().resources.object.remove(0).kind {
+        Some(ObjectKind::Mesh(mesh)) => mesh,
+        _ => unreachable!(),
+    }
+}
+
+pub fn cuboid(min: [f64; 3], max: [f64; 3]) -> Polyhedron {
     let vertices: [[f64; 3]; 8] = std::array::from_fn(|corner| {
         std::array::from_fn(|i| if corner >> i & 1 == 0 { min[i] } else { max[i] })
     });
-    mesh(
+    Polyhedron::new(
         &vertices,
         &[
             [0, 2, 3],
@@ -76,7 +119,7 @@ pub fn box_mesh(min: [f64; 3], max: [f64; 3]) -> Mesh {
 }
 
 /// A closed sphere of triangles, with its corners on the sphere.
-pub fn sphere_mesh(center: [f64; 3], radius: f64, rings: u32) -> Mesh {
+pub fn sphere(center: [f64; 3], radius: f64, rings: usize) -> Polyhedron {
     use std::f64::consts::PI;
 
     let segments = rings * 2;
@@ -98,7 +141,7 @@ pub fn sphere_mesh(center: [f64; 3], radius: f64, rings: u32) -> Mesh {
         }
     }
 
-    let index = |ring: u32, segment: u32| 2 + (ring - 1) * segments + segment % segments;
+    let index = |ring: usize, segment: usize| 2 + (ring - 1) * segments + segment % segments;
     let mut triangles = Vec::new();
     for s in 0..segments {
         triangles.push([0, index(1, s), index(1, s + 1)]);
@@ -108,64 +151,9 @@ pub fn sphere_mesh(center: [f64; 3], radius: f64, rings: u32) -> Mesh {
             triangles.push([index(r, s), index(r + 1, s + 1), index(r, s + 1)]);
         }
     }
-    mesh(&vertices, &triangles)
-}
-
-pub fn object(id: u32, kind: ObjectKind) -> Object {
-    Object {
-        id,
-        kind: Some(kind),
-        name: None,
-        pid: OptionalResourceId::none(),
-        pindex: OptionalResourceIndex::none(),
-        thumbnail: None,
-        partnumber: None,
-        uuid: None,
-        objecttype: None,
-        meshresolution: None,
-        slicestackid: OptionalResourceId::none(),
-        slicepath: None,
-        any_extensions: Default::default(),
-        metadatagroup: Default::default(),
-    }
-}
-
-/// A model that builds the objects with the given ids.
-pub fn model(objects: Vec<Object>, build: &[u32]) -> Model {
-    Model {
-        lang: None,
-        unit: None,
-        metadata: vec![],
-        resources: Resources {
-            object: objects,
-            basematerials: vec![],
-            slicestack: vec![],
-            colorgroup: vec![],
-            compositematerials: vec![],
-            texture2dgroup: vec![],
-            multiproperties: vec![],
-            texture2d: vec![],
-            disp2dgroup: vec![],
-            toolpathresource: Default::default(),
-            normvectorgroup: vec![],
-            displacement2d: vec![],
-            any_extensions: Default::default(),
-        },
-        build: Build {
-            uuid: None,
-            toolpathid: Default::default(),
-            item: build
-                .iter()
-                .map(|&objectid| Item {
-                    objectid,
-                    ..Default::default()
-                })
-                .collect(),
-            any_extensions: Default::default(),
-        },
-        requiredextensions: ThreemfExtensions::default(),
-        recommendedextensions: ThreemfExtensions::default(),
-        any_extensions: Default::default(),
+    Polyhedron {
+        vertices,
+        triangles,
     }
 }
 
@@ -180,70 +168,15 @@ pub fn distortion() -> Transform {
     ])
 }
 
-pub fn beam(v1: u32, v2: u32) -> Beam {
-    Beam {
-        v1,
-        v2,
-        r1: None,
-        r2: None,
-        p1: OptionalResourceIndex::none(),
-        p2: OptionalResourceIndex::none(),
-        pid: OptionalResourceId::none(),
-        cap1: None,
-        cap2: None,
-    }
-}
-
-pub fn ball(vindex: u32, r: Option<f64>) -> Ball {
-    Ball {
-        vindex,
-        r: r.map(Double::new),
-        p: OptionalResourceIndex::none(),
-        pid: OptionalResourceId::none(),
-    }
-}
-
-pub fn lattice(radius: f64, beams: Vec<Beam>) -> BeamLattice {
-    BeamLattice {
-        minlength: Double::new(0.001),
-        radius: Double::new(radius),
-        ballmode: None,
-        ballradius: None,
-        clippingmode: None,
-        clippingmesh: OptionalResourceId::none(),
-        representationmesh: OptionalResourceId::none(),
-        pid: OptionalResourceId::none(),
-        pindex: OptionalResourceIndex::none(),
-        cap: None,
-        beams: Beams {
-            beam: beams,
-            any_extensions: Default::default(),
-            beam_any_extensions: Default::default(),
-        },
-        balls: None,
-        beamsets: None,
-        any_extensions: Default::default(),
-    }
-}
-
-pub fn balls(balls: Vec<Ball>) -> Option<Balls> {
-    Some(Balls {
-        ball: balls,
-        any_extensions: Default::default(),
-        ball_any_extensions: Default::default(),
+/// A mesh without triangles, only with a beam lattice.
+pub fn lattice_mesh(vertices: &[[f64; 3]], build: impl FnOnce(&mut BeamLatticeBuilder)) -> Mesh {
+    build_mesh(|mesh| {
+        mesh.add_vertices(vertices).add_beam_lattice(build);
     })
 }
 
-/// A mesh without triangles, only with a beam lattice.
-pub fn lattice_mesh(vertices: &[[f64; 3]], lattice: BeamLattice) -> Mesh {
-    Mesh {
-        beamlattice: Some(lattice),
-        ..mesh(vertices, &[])
-    }
-}
-
-/// A cubic grid of beams between `n` nodes in each direction, 10 apart, from the origin.
-pub fn grid(n: u32, radius: f64) -> Mesh {
+/// The nodes and beams of a cubic grid with `n` nodes in each direction, 10 apart, from the origin.
+pub fn grid(n: u32) -> (Vec<[f64; 3]>, Vec<(u32, u32)>) {
     let index = |x, y, z| x + n * (y + n * z);
     let mut vertices = Vec::new();
     let mut beams = Vec::new();
@@ -253,18 +186,31 @@ pub fn grid(n: u32, radius: f64) -> Mesh {
                 vertices.push([x, y, z].map(|e| e as f64 * 10.0));
                 let start = index(x, y, z);
                 if x + 1 < n {
-                    beams.push(beam(start, index(x + 1, y, z)));
+                    beams.push((start, index(x + 1, y, z)));
                 }
                 if y + 1 < n {
-                    beams.push(beam(start, index(x, y + 1, z)));
+                    beams.push((start, index(x, y + 1, z)));
                 }
                 if z + 1 < n {
-                    beams.push(beam(start, index(x, y, z + 1)));
+                    beams.push((start, index(x, y, z + 1)));
                 }
             }
         }
     }
-    lattice_mesh(&vertices, lattice(radius, beams))
+    (vertices, beams)
+}
+
+/// Adds the beam lattice of a [`grid`] to a mesh without vertices.
+pub fn add_grid(mesh: &mut MeshBuilder, n: u32, radius: f64) {
+    let (vertices, beams) = grid(n);
+    mesh.add_vertices(&vertices).add_beam_lattice(|lattice| {
+        lattice.radius(radius).add_beams(&beams);
+    });
+}
+
+/// A mesh without triangles, only with the beam lattice of a [`grid`].
+pub fn grid_mesh(n: u32, radius: f64) -> Mesh {
+    build_mesh(|mesh| add_grid(mesh, n, radius))
 }
 
 /// Repeatable random numbers.
@@ -291,42 +237,34 @@ impl Random {
     }
 }
 
-/// Joins meshes into one.
-pub fn joined(meshes: &[Mesh]) -> Mesh {
-    let mut result = mesh(&[], &[]);
-    for mesh in meshes {
-        let offset = result.vertices.vertex.len() as u32;
-        result.vertices.vertex.extend(mesh.vertices.vertex.clone());
-        for triangle in &mesh.triangles.triangle {
-            result.triangles.triangle.push(Triangle {
-                v1: triangle.v1 + offset,
-                v2: triangle.v2 + offset,
-                v3: triangle.v3 + offset,
-                ..triangle.clone()
-            });
-        }
+/// Joins surfaces into one.
+pub fn joined(parts: &[Polyhedron]) -> Polyhedron {
+    let mut result = Polyhedron::new(&[], &[]);
+    for part in parts {
+        let offset = result.vertices.len();
+        result.vertices.extend(&part.vertices);
+        let triangles = part.triangles.iter();
+        result
+            .triangles
+            .extend(triangles.map(|triangle| triangle.map(|corner| corner + offset)));
     }
     result
 }
 
-/// Turns the mesh inside out, for example to make it a cavity of another one.
-pub fn inverted(mut mesh: Mesh) -> Mesh {
-    for triangle in &mut mesh.triangles.triangle {
-        std::mem::swap(&mut triangle.v1, &mut triangle.v2);
+/// Turns the surface inside out, for example to make it a cavity of another one.
+pub fn inverted(mut surface: Polyhedron) -> Polyhedron {
+    for triangle in &mut surface.triangles {
+        triangle.swap(0, 1);
     }
-    mesh
+    surface
 }
 
-/// Returns true if the mesh winds around the point a positive number of times, from the solid
+/// Returns true if the surface winds around the point a positive number of times, from the solid
 /// angles of all triangles.
-pub fn winds_around(mesh: &Mesh, p: DVec3) -> bool {
-    let corner = |i: u32| {
-        let v = &mesh.vertices.vertex[i as usize];
-        DVec3::new(v.x.value(), v.y.value(), v.z.value()) - p
-    };
+pub fn winds_around(surface: &Polyhedron, p: DVec3) -> bool {
+    let corner = |i: usize| DVec3::from_array(surface.vertices[i]) - p;
     // A plane between the point and all corners rules most points out quickly
-    let count = mesh.vertices.vertex.len() as u32;
-    let (min, max) = (0..count).map(corner).fold(
+    let (min, max) = (0..surface.vertices.len()).map(corner).fold(
         (DVec3::INFINITY, DVec3::NEG_INFINITY),
         |(min, max), corner| (min.min(corner), max.max(corner)),
     );
@@ -334,12 +272,11 @@ pub fn winds_around(mesh: &Mesh, p: DVec3) -> bool {
         return false;
     }
 
-    let angle: f64 = mesh
+    let angle: f64 = surface
         .triangles
-        .triangle
         .iter()
-        .map(|t| {
-            let (a, b, c) = (corner(t.v1), corner(t.v2), corner(t.v3));
+        .map(|triangle| {
+            let [a, b, c] = triangle.map(corner);
             let (la, lb, lc) = (a.length(), b.length(), c.length());
             let y = a.dot(b.cross(c));
             let x = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb;
@@ -405,26 +342,25 @@ pub fn check_depth(
     hits
 }
 
-/// A boolean shape of the object `base` with the operands, each with its transform.
-pub fn boolean_shape(
-    base: u32,
+/// Adds a boolean shape of the object `base` with the operands, each with its transform.
+pub fn add_boolean(
+    model: &mut ModelBuilder,
+    base: ObjectId,
     operation: BooleanOperation,
-    operands: &[(u32, Option<Transform>)],
-) -> BooleanShape {
-    BooleanShape {
-        objectid: base,
-        operation,
-        transform: None,
-        path: None,
-        booleans: operands
-            .iter()
-            .map(|(objectid, transform)| Boolean {
-                objectid: *objectid,
-                transform: transform.clone(),
-                path: None,
-                any_extensions: Default::default(),
-            })
-            .collect(),
-        any_extensions: Default::default(),
-    }
+    operands: &[(ObjectId, Option<Transform>)],
+) -> ObjectId {
+    model
+        .add_booleanshape_object(|shape| {
+            shape.base_object(base, operation);
+            for (operand, transform) in operands {
+                shape.add_boolean_advanced(*operand, |operand| {
+                    if let Some(transform) = transform {
+                        operand.transform(&transform.to_column_major_matrix());
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })
+        .unwrap()
 }

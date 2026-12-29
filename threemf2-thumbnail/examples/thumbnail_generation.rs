@@ -3,17 +3,16 @@
 //! This example demonstrates how to generate a thumbnail from a 3MF model
 //! and save it to a file.
 //!
-//! Run with: cargo run --example thumbnail_generation --features thumbnail-generation
+//! Run with: cargo run -p threemf2-thumbnail --example thumbnail_generation
 
-use threemf2::model::domain::{
-    model::{Model, ThreemfExtensions},
-    object::ObjectKind,
-};
+use threemf2::model::builder::ModelBuilder;
+use threemf2::model::domain::model::Model;
+use threemf2::model::domain::model::Unit;
 use threemf2_thumbnail::{ThumbnailConfig, ThumbnailGenerator};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Create a simple cube model for demonstration
-    let model = create_cube_model();
+    let model = create_cube_model()?;
 
     // Configure the thumbnail generator
     let config = ThumbnailConfig::new()
@@ -39,214 +38,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Creates a simple cube model for demonstration
-fn create_cube_model() -> Model {
-    use threemf2::model::domain::build::{Build, Item};
-    use threemf2::model::domain::mesh::{Mesh, Triangle, Triangles, Vertex, Vertices};
-    use threemf2::model::domain::object::Object;
-    use threemf2::model::domain::resources::Resources;
-    use threemf2::model::domain::types::{OptionalResourceId, OptionalResourceIndex};
+fn create_cube_model() -> Result<Model, Box<dyn std::error::Error>> {
+    let mut model = ModelBuilder::new(Unit::Millimeter, true);
 
-    // Define vertices for a cube
-    let vertices = Vertices {
-        vertex: vec![
-            Vertex::new(-1.0, -1.0, -1.0), // 0
-            Vertex::new(1.0, -1.0, -1.0),  // 1
-            Vertex::new(1.0, 1.0, -1.0),   // 2
-            Vertex::new(-1.0, 1.0, -1.0),  // 3
-            Vertex::new(-1.0, -1.0, 1.0),  // 4
-            Vertex::new(1.0, -1.0, 1.0),   // 5
-            Vertex::new(1.0, 1.0, 1.0),    // 6
-            Vertex::new(-1.0, 1.0, 1.0),   // 7
-        ],
-        any_extensions: Default::default(),
-        vertex_any_extensions: Default::default(),
-    };
+    let cube = model.add_mesh_object(|object| {
+        object.name("Cube");
+        object
+            .add_vertices(&[
+                [-1.0, -1.0, -1.0], // 0
+                [1.0, -1.0, -1.0],  // 1
+                [1.0, 1.0, -1.0],   // 2
+                [-1.0, 1.0, -1.0],  // 3
+                [-1.0, -1.0, 1.0],  // 4
+                [1.0, -1.0, 1.0],   // 5
+                [1.0, 1.0, 1.0],    // 6
+                [-1.0, 1.0, 1.0],   // 7
+            ])
+            // Two triangles for each of the six faces
+            .add_triangles(&[
+                // Bottom face
+                [0, 2, 1],
+                [0, 3, 2],
+                // Top face
+                [4, 5, 6],
+                [4, 6, 7],
+                // Front face
+                [0, 1, 5],
+                [0, 5, 4],
+                // Back face
+                [3, 7, 6],
+                [3, 6, 2],
+                // Left face
+                [0, 4, 7],
+                [0, 7, 3],
+                // Right face
+                [1, 2, 6],
+                [1, 6, 5],
+            ]);
+        Ok(())
+    })?;
 
-    // Define triangles for the cube (6 faces * 2 triangles each = 12 triangles)
-    let triangles = Triangles {
-        triangle: vec![
-            // Front face
-            Triangle {
-                v1: 0,
-                v2: 1,
-                v3: 2,
-                p1: OptionalResourceIndex::none(),
-                p2: OptionalResourceIndex::none(),
-                p3: OptionalResourceIndex::none(),
-                pid: OptionalResourceId::none(),
-            },
-            Triangle {
-                v1: 0,
-                v2: 2,
-                v3: 3,
-                p1: OptionalResourceIndex::none(),
-                p2: OptionalResourceIndex::none(),
-                p3: OptionalResourceIndex::none(),
-                pid: OptionalResourceId::none(),
-            },
-            // Back face
-            Triangle {
-                v1: 5,
-                v2: 4,
-                v3: 7,
-                p1: OptionalResourceIndex::none(),
-                p2: OptionalResourceIndex::none(),
-                p3: OptionalResourceIndex::none(),
-                pid: OptionalResourceId::none(),
-            },
-            Triangle {
-                v1: 5,
-                v2: 7,
-                v3: 6,
-                p1: OptionalResourceIndex::none(),
-                p2: OptionalResourceIndex::none(),
-                p3: OptionalResourceIndex::none(),
-                pid: OptionalResourceId::none(),
-            },
-            // Top face
-            Triangle {
-                v1: 3,
-                v2: 2,
-                v3: 6,
-                p1: OptionalResourceIndex::none(),
-                p2: OptionalResourceIndex::none(),
-                p3: OptionalResourceIndex::none(),
-                pid: OptionalResourceId::none(),
-            },
-            Triangle {
-                v1: 3,
-                v2: 6,
-                v3: 7,
-                p1: OptionalResourceIndex::none(),
-                p2: OptionalResourceIndex::none(),
-                p3: OptionalResourceIndex::none(),
-                pid: OptionalResourceId::none(),
-            },
-            // Bottom face
-            Triangle {
-                v1: 4,
-                v2: 5,
-                v3: 1,
-                p1: OptionalResourceIndex::none(),
-                p2: OptionalResourceIndex::none(),
-                p3: OptionalResourceIndex::none(),
-                pid: OptionalResourceId::none(),
-            },
-            Triangle {
-                v1: 4,
-                v2: 1,
-                v3: 0,
-                p1: OptionalResourceIndex::none(),
-                p2: OptionalResourceIndex::none(),
-                p3: OptionalResourceIndex::none(),
-                pid: OptionalResourceId::none(),
-            },
-            // Left face
-            Triangle {
-                v1: 4,
-                v2: 0,
-                v3: 3,
-                p1: OptionalResourceIndex::none(),
-                p2: OptionalResourceIndex::none(),
-                p3: OptionalResourceIndex::none(),
-                pid: OptionalResourceId::none(),
-            },
-            Triangle {
-                v1: 4,
-                v2: 3,
-                v3: 7,
-                p1: OptionalResourceIndex::none(),
-                p2: OptionalResourceIndex::none(),
-                p3: OptionalResourceIndex::none(),
-                pid: OptionalResourceId::none(),
-            },
-            // Right face
-            Triangle {
-                v1: 1,
-                v2: 5,
-                v3: 6,
-                p1: OptionalResourceIndex::none(),
-                p2: OptionalResourceIndex::none(),
-                p3: OptionalResourceIndex::none(),
-                pid: OptionalResourceId::none(),
-            },
-            Triangle {
-                v1: 1,
-                v2: 6,
-                v3: 2,
-                p1: OptionalResourceIndex::none(),
-                p2: OptionalResourceIndex::none(),
-                p3: OptionalResourceIndex::none(),
-                pid: OptionalResourceId::none(),
-            },
-        ],
-        any_extensions: Default::default(),
-        triangle_any_extensions: Default::default(),
-    };
-
-    let mesh = Mesh {
-        vertices,
-        triangles,
-        trianglesets: None,
-        beamlattice: None,
-        any_extensions: Default::default(),
-    };
-
-    let object = Object {
-        id: 1,
-        kind: Some(ObjectKind::Mesh(mesh)),
-        name: Some("Cube".into()),
-        pid: OptionalResourceId::none(),
-        pindex: OptionalResourceIndex::none(),
-        thumbnail: None,
-        partnumber: None,
-        uuid: None,
-        objecttype: None,
-        meshresolution: None,
-        slicestackid: OptionalResourceId::none(),
-        slicepath: None,
-        any_extensions: Default::default(),
-        metadatagroup: Default::default(),
-    };
-
-    let resources = Resources {
-        object: vec![object],
-        basematerials: vec![],
-        slicestack: vec![],
-        colorgroup: vec![],
-        compositematerials: vec![],
-        texture2dgroup: vec![],
-        multiproperties: vec![],
-        texture2d: vec![],
-        disp2dgroup: vec![],
-        toolpathresource: Default::default(),
-        normvectorgroup: vec![],
-        displacement2d: vec![],
-        any_extensions: Default::default(),
-    };
-
-    let build = Build {
-        uuid: None,
-        toolpathid: Default::default(),
-        item: vec![Item {
-            objectid: 1,
-            transform: None,
-            partnumber: None,
-            uuid: None,
-            path: None,
-            ..Default::default()
-        }],
-        any_extensions: Default::default(),
-    };
-
-    Model {
-        lang: None,
-        unit: None,
-        metadata: vec![],
-        resources,
-        build,
-        recommendedextensions: ThreemfExtensions::default(),
-        requiredextensions: ThreemfExtensions::default(),
-        any_extensions: Default::default(),
-    }
+    model.add_build(None)?;
+    model.add_build_item(cube)?;
+    Ok(model.build()?)
 }

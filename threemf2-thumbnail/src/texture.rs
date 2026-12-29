@@ -151,9 +151,9 @@ fn half_size(image: &RgbaImage) -> RgbaImage {
 mod tests {
     use pretty_assertions::assert_eq;
     use threemf2::model::domain::material::TextureContentType;
-    use threemf2::model::domain::types::PathResource;
 
     use super::*;
+    use crate::test_util::{build_model, root_model};
 
     const RED: [u8; 4] = [255, 0, 0, 255];
     const GREEN: [u8; 4] = [0, 255, 0, 255];
@@ -168,16 +168,20 @@ mod tests {
     fn texture(image: &RgbaImage, style: TileStyle, filter: Filter) -> Texture {
         let mut bytes = Cursor::new(Vec::new());
         image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
-        let resource = Texture2D {
-            id: 1,
-            path: PathResource::new("/3D/Textures/a.png", true).unwrap(),
-            contenttype: TextureContentType::Png,
-            tilestyleu: Some(style),
-            tilestylev: Some(style),
-            filter: Some(filter),
-            any_extensions: Default::default(),
-        };
-        Texture::new(&resource, bytes.into_inner())
+        let mut model = root_model();
+        model
+            .add_texture2d(|texture| {
+                texture
+                    .path("/3D/Textures/a.png")?
+                    .content_type(TextureContentType::Png)
+                    .tilestyle_u(style)
+                    .tilestyle_v(style)
+                    .filter(filter);
+                Ok(())
+            })
+            .unwrap();
+        let resources = build_model(model, &[]).resources;
+        Texture::new(&resources.texture2d[0], bytes.into_inner())
     }
 
     fn sample(texture: &Texture, u: f32, v: f32) -> [u8; 4] {

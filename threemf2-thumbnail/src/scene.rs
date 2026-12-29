@@ -586,67 +586,80 @@ pub(crate) fn vertex_position(mesh: &Mesh, index: u32) -> Result<glam::Vec3, Err
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::fs::File;
 
     use pretty_assertions::assert_eq;
+    use threemf2::model::builder::{ModelBuilder, ObjectId};
     use threemf2::model::domain::boolean::BooleanOperation;
-    use threemf2::model::domain::component::{Component, Components};
-    use threemf2::package::domain::content_types::ContentTypes;
-    use threemf2::package::domain::relationship::{Relationship, Relationships};
+    use threemf2::model::domain::model::Unit;
+    use threemf2::package::builder::ThreemfPackageBuilder;
 
     use super::*;
-    use crate::test_util::{boolean_shape, box_mesh, model, object, translation};
+    use crate::test_util::{cuboid, translation};
     use crate::{ThumbnailConfig, ThumbnailGenerator};
 
     const OTHER: &str = "/3D/other.model";
-    const ROOT: &str = "/3D/3dmodel.model";
+    const ROOT: &str = "/3D/3Dmodel.model";
+    /// Paths need the Production extension, which needs an UUID everywhere.
+    const UUID: &str = "3b2a5a4e-6c0f-4d5e-9a43-5d1c0e8f7a10";
 
-    fn path(path: &str) -> Option<PathResource> {
-        Some(PathResource::new(path, true).unwrap())
+    fn part(is_root: bool) -> ModelBuilder {
+        let mut model = ModelBuilder::new(Unit::Millimeter, is_root);
+        model.make_production_extension_required().unwrap();
+        model
     }
 
-    fn package(root: Model, other: Model) -> ThreemfPackage {
-        let relationships = Relationships {
-            relationships: vec![Relationship {
-                id: "rel0".into(),
-                target: path(ROOT).unwrap(),
-                relationship_type: RelationshipType::Model,
-            }],
-        };
-        ThreemfPackage::new(
-            root,
-            HashMap::from([(path(OTHER).unwrap(), other)]),
-            HashMap::new(),
-            HashMap::new(),
-            HashMap::from([(
-                PathResource::new("/_rels/.rels", false).unwrap(),
-                relationships,
-            )]),
-            ContentTypes { defaults: vec![] },
-        )
-    }
-
-    fn cube(id: ResourceId, size: f64) -> Object {
-        object(id, ObjectKind::Mesh(box_mesh([0.0; 3], [size; 3])))
-    }
-
-    fn components(id: ResourceId, parts: &[(ResourceId, Option<PathResource>)]) -> Object {
-        let component = parts
-            .iter()
-            .map(|(objectid, path)| Component {
-                objectid: *objectid,
-                transform: Some(translation(1.0, 2.0, 3.0)),
-                path: path.clone(),
-                uuid: None,
-                any_extensions: Default::default(),
+    /// Finishes a root model that builds objects, each in the given model part.
+    fn build_root(mut root: ModelBuilder, items: &[(ObjectId, Option<&str>)]) -> Model {
+        root.add_build(Some(UUID.into())).unwrap();
+        for (object, path) in items {
+            root.add_build_item_advanced(*object, |item| {
+                item.uuid(UUID);
+                if let Some(path) = path {
+                    item.path(path)?;
+                }
+                Ok(())
             })
-            .collect();
-        let components = Components {
-            component,
-            any_extensions: Default::default(),
-        };
-        object(id, ObjectKind::Components(components))
+            .unwrap();
+        }
+        root.build().unwrap()
+    }
+
+    fn package(root: Model, other: ModelBuilder) -> ThreemfPackage {
+        let mut package = ThreemfPackageBuilder::new();
+        package.set_root_model(root);
+        package.add_model(OTHER, other.build().unwrap()).unwrap();
+        package.build().unwrap()
+    }
+
+    fn add_cube(model: &mut ModelBuilder, size: f64) -> ObjectId {
+        model
+            .add_mesh_object(|object| {
+                object.uuid(UUID);
+                cuboid([0.0; 3], [size; 3]).add_to(object);
+                Ok(())
+            })
+            .unwrap()
+    }
+
+    fn add_components(model: &mut ModelBuilder, parts: &[(ObjectId, Option<&str>)]) -> ObjectId {
+        model
+            .add_components_object(|object| {
+                object.uuid(UUID);
+                for (part, path) in parts {
+                    object.add_component_advanced(*part, |component| {
+                        component
+                            .uuid(UUID)
+                            .transform(&translation(1.0, 2.0, 3.0).to_column_major_matrix());
+                        if let Some(path) = path {
+                            component.path(path)?;
+                        }
+                        Ok(())
+                    })?;
+                }
+                Ok(())
+            })
+            .unwrap()
     }
 
     /// The length of the first edge along x tells the cubes apart.
@@ -661,32 +674,47 @@ mod tests {
 
     #[test]
     fn test_same_ids_in_different_model_parts() {
-        let mut root = model(
-            vec![
-                cube(1, 10.0),
-                components(2, &[(1, None), (1, path(OTHER)), (1, path(ROOT))]),
-            ],
-            &[1, 1, 2],
-        );
-        root.build.item[1].path = path(OTHER);
-        // The components of the other part refer to objects of the same part
-        root.build.item.push(root.build.item[1].clone());
-        root.build.item[3].objectid = 2;
-        let other = model(vec![cube(1, 20.0), components(2, &[(1, None)])], &[]);
+        let mut root = part(true);
+        let cube = add_cube(&mut root, 10.0);
+        let parts = [(cube, None), (cube, Some(OTHER)), (cube, Some(ROOT))];
+        let components = add_components(&mut root, &parts);
 
-        let package = package(root, other);
+        // The components of the other part refer to objects of the same part
+        let mut other = part(false);
+        assert_eq!(add_cube(&mut other, 20.0), cube);
+        assert_eq!(add_components(&mut other, &[(cube, None)]), components);
+
+        let items = [
+            (cube, None),
+            (cube, Some(OTHER)),
+            (components, None),
+            (components, Some(OTHER)),
+        ];
+        let package = package(build_root(root, &items), other);
         let scene = Scene::from_package(&package).unwrap();
         assert_eq!(sizes(&scene), [10.0, 20.0, 10.0, 20.0, 10.0, 20.0]);
     }
 
     #[test]
     fn test_boolean_shape_of_other_model_parts() {
-        let mut shape = boolean_shape(1, BooleanOperation::Union, &[(1, None)]);
-        shape.booleans[0].path = path(OTHER);
-        let shape = object(2, ObjectKind::BooleanShape(shape));
-        let root = model(vec![cube(1, 10.0), shape], &[2]);
+        let mut root = part(true);
+        let cube = add_cube(&mut root, 10.0);
+        let shape = root
+            .add_booleanshape_object(|shape| {
+                shape.uuid(UUID);
+                shape
+                    .base_object(cube, BooleanOperation::Union)
+                    .add_boolean_advanced(cube, |operand| {
+                        operand.path(OTHER)?;
+                        Ok(())
+                    })?;
+                Ok(())
+            })
+            .unwrap();
+        let mut other = part(false);
+        add_cube(&mut other, 20.0);
 
-        let package = package(root, model(vec![cube(1, 20.0)], &[]));
+        let package = package(build_root(root, &[(shape, None)]), other);
         let scene = Scene::from_package(&package).unwrap();
         let bounds = scene.booleans[0].solid.bounding_box(&glam::Mat4::IDENTITY);
         assert_eq!(bounds.delta(), glam::Vec3::splat(20.0));
@@ -694,18 +722,26 @@ mod tests {
 
     #[test]
     fn test_invalid_references_to_model_parts_are_errors() {
-        let root = |id, target| {
-            let mut root = model(vec![cube(1, 1.0)], &[id]);
-            root.build.item[0].path = path(target);
-            root
-        };
-        let other = || model(vec![components(2, &[(1, path(ROOT))])], &[]);
-        let build = |root| error(Scene::from_package(&package(root, other())));
+        let mut other = part(false);
+        let cube = add_cube(&mut other, 1.0);
+        let components = add_components(&mut other, &[(cube, Some(ROOT))]);
 
-        assert!(error(Scene::from_model(&root(1, OTHER))).contains("another model part"));
-        assert!(build(root(1, "/3D/missing.model")).contains("not in the package"));
-        assert!(build(root(1, OTHER)).contains("ID 1 of /3D/other.model not found"));
-        assert!(build(root(2, OTHER)).contains("only the root model"));
+        let root = |id| {
+            let mut root = part(true);
+            add_cube(&mut root, 1.0);
+            build_root(root, &[(id, Some(OTHER))])
+        };
+        assert!(error(Scene::from_model(&root(cube))).contains("another model part"));
+
+        let mut package = package(root(cube), other);
+        assert!(Scene::from_package(&package).is_ok());
+        package.root = root(ObjectId(9));
+        assert!(error(Scene::from_package(&package)).contains("ID 9 of /3D/other.model not found"));
+        package.root = root(components);
+        assert!(error(Scene::from_package(&package)).contains("only the root model"));
+        // As after reading a package without its sub models
+        package.sub_models.clear();
+        assert!(error(Scene::from_package(&package)).contains("not in the package"));
     }
 
     /// The same objects, once in one file and once split up, look the same

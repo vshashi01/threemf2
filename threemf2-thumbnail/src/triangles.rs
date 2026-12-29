@@ -311,15 +311,15 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::test_util::{Random, box_mesh, inverted, joined, mesh, sphere_mesh, winds_around};
+    use crate::test_util::{Polyhedron, Random, cuboid, inverted, joined, sphere, winds_around};
 
-    fn meshes() -> Vec<Mesh> {
-        let shell = |min: f64, max: f64| box_mesh([min; 3], [max; 3]);
+    fn surfaces() -> Vec<Polyhedron> {
+        let shell = |min: f64, max: f64| cuboid([min; 3], [max; 3]);
         vec![
             shell(-1.0, 1.0),
-            sphere_mesh([0.5, 0.0, -0.5], 3.0, 9),
+            sphere([0.5, 0.0, -0.5], 3.0, 9),
             // A cavity
-            joined(&[shell(-3.0, 3.0), inverted(sphere_mesh([0.0; 3], 2.0, 6))]),
+            joined(&[shell(-3.0, 3.0), inverted(sphere([0.0; 3], 2.0, 6))]),
             // Shells that overlap, and one inside another
             joined(&[shell(-3.0, 1.0), shell(-1.0, 3.0), shell(-0.5, 0.5)]),
             // Inside out, which encloses nothing according to the fill rule
@@ -330,8 +330,8 @@ mod tests {
     #[test]
     fn test_distance_to_meshes() {
         let mut random = Random::new();
-        for mesh in meshes() {
-            let surface = MeshDistance::new(&mesh).unwrap();
+        for polyhedron in surfaces() {
+            let surface = MeshDistance::new(&polyhedron.mesh()).unwrap();
             for _ in 0..3000 {
                 let p = random.point(&surface.bounds(), 1.0).as_vec3();
                 let value = surface.value(p.to_array());
@@ -343,7 +343,7 @@ mod tests {
                     .fold(f32::INFINITY, f32::min);
                 assert_eq!(value.abs(), nearest);
                 if nearest > 1e-4 {
-                    assert_eq!(value < 0.0, winds_around(&mesh, p.as_dvec3()), "{p}");
+                    assert_eq!(value < 0.0, winds_around(&polyhedron, p.as_dvec3()), "{p}");
                 }
             }
         }
@@ -382,8 +382,8 @@ mod tests {
             DVec3::new(-1.0, 1.0, 1.0),
             DVec3::new(0.0, -1.0, 2.0),
         ];
-        for mesh in meshes() {
-            let tree = TriangleTree::new(&mesh).unwrap();
+        for surface in surfaces() {
+            let tree = TriangleTree::new(&surface.mesh()).unwrap();
             for direction in directions {
                 for x in coordinates {
                     for y in coordinates {
@@ -405,7 +405,7 @@ mod tests {
 
     #[test]
     fn test_crossings_have_depth_and_direction() {
-        let tree = TriangleTree::new(&box_mesh([-1.0; 3], [1.0; 3])).unwrap();
+        let tree = TriangleTree::new(&cuboid([-1.0; 3], [1.0; 3]).mesh()).unwrap();
         for direction in DVec3::AXES.into_iter().flat_map(|axis| [axis, -axis]) {
             let ray = Ray {
                 origin: direction * -5.0 + DVec3::new(0.1, 0.2, 0.3) * (1.0 - direction.abs()),
@@ -427,11 +427,14 @@ mod tests {
 
     #[test]
     fn test_empty_and_invalid_meshes() {
-        let empty = MeshDistance::new(&mesh(&[], &[])).unwrap();
+        let build = |vertices: &[[f64; 3]], triangles: &[[usize; 3]]| {
+            MeshDistance::new(&Polyhedron::new(vertices, triangles).mesh())
+        };
+        let empty = build(&[], &[]).unwrap();
         assert!(empty.bounds().is_empty());
         assert_eq!(empty.value([0.0; 3]), f32::INFINITY);
 
-        assert!(MeshDistance::new(&mesh(&[[0.0; 3]], &[[0, 0, 1]])).is_err());
-        assert!(MeshDistance::new(&mesh(&[[f64::NAN; 3]], &[[0, 0, 0]])).is_err());
+        assert!(build(&[[0.0; 3]], &[[0, 0, 1]]).is_err());
+        assert!(build(&[[f64::NAN; 3]], &[[0, 0, 0]]).is_err());
     }
 }
