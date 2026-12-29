@@ -26,9 +26,8 @@ struct Settings {
     back_face_color: vec4f,
     lattice_color: vec4f,
     wireframe_color: vec4f,
-    selection_color: vec4f,
-    // 1 to draw the number of the node instead of a color
-    draw_nodes: u32,
+    // What to draw, one of the constants below
+    output: u32,
 }
 
 struct Globals {
@@ -50,12 +49,14 @@ const MIRRORED: u32 = 2u;
 const KEEP_INSIDE: u32 = 4u;
 const LATTICE_COLOR: u32 = 8u;
 
+// What to draw: the image, the numbers of the nodes, or 1 where a selected object is
+const OUTPUT_NODES: u32 = 1u;
+const OUTPUT_SELECTION: u32 = 2u;
+
 // Flags of the nodes, see `tree.rs`
 const SELECTED: u32 = 1u;
 const HIDDEN: u32 = 2u;
-
-// How much of the color of a selected object is replaced
-const SELECTION_STRENGTH: f32 = 0.65;
+const HAS_SELECTED: u32 = 4u;
 
 // A vertex that is not in the image
 const NOWHERE: vec4f = vec4f(0.0, 0.0, -1.0, 1.0);
@@ -85,7 +86,14 @@ fn object_data(o: u32) -> u32 { return words[o + 32u]; }
 fn object_nodes(o: u32) -> u32 { return words[o + 33u]; }
 fn object_paint(o: u32) -> u32 { return words[o + 34u]; }
 fn object_node(o: u32) -> u32 { return words[o + 49u]; }
-fn is_hidden(o: u32) -> bool { return (nodes[object_node(o)] & HIDDEN) != 0u; }
+
+fn is_hidden(o: u32) -> bool {
+    let flags = nodes[object_node(o)];
+    let is_left_out = globals.settings.output == OUTPUT_SELECTION
+        && (flags & (SELECTED | HAS_SELECTED)) == 0u;
+    return (flags & HIDDEN) != 0u || is_left_out;
+}
+
 fn clip_triangles(o: u32) -> u32 { return words[o + 35u]; }
 fn clip_nodes(o: u32) -> u32 { return words[o + 36u]; }
 fn clip_paint(o: u32) -> u32 { return words[o + 37u]; }
@@ -217,20 +225,19 @@ fn shade(color: vec3f, normal: vec3f, view: vec3f) -> vec4f {
     return vec4f(min(color * (0.15 + diffuse + specular), vec3f(1.0)), 1.0);
 }
 
-// Mixes in the color of the selection.
-fn selection_tint(node: u32, color: vec3f) -> vec3f {
-    if (nodes[node] & SELECTED) == 0u {
-        return color;
-    }
-    return mix(color, globals.settings.selection_color.rgb, SELECTION_STRENGTH);
-}
-
 // Returns what to draw for a point of an object.
 fn draw_point(node: u32, color: vec3f, normal: vec3f, view: vec3f) -> vec4f {
-    if globals.settings.draw_nodes == 1u {
+    if globals.settings.output == OUTPUT_NODES {
         return unpack4x8unorm(node);
     }
-    return shade(selection_tint(node, color), normal, view);
+    if globals.settings.output == OUTPUT_SELECTION {
+        // The other parts of a boolean shape
+        if (nodes[node] & SELECTED) == 0u {
+            discard;
+        }
+        return vec4f(1.0);
+    }
+    return shade(color, normal, view);
 }
 
 // Returns a normal that can be used, facing the camera if there is none.

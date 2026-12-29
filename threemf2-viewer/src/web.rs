@@ -190,7 +190,7 @@ impl Viewer {
         self.tree.nodes().iter().map(node).collect()
     }
 
-    /// Highlights nodes of the tree with everything inside of them, instead of those before.
+    /// Outlines nodes of the tree with everything inside of them, instead of those before.
     pub fn select(&mut self, nodes: Vec<usize>) {
         self.selection.selected = nodes.into_iter().collect();
         self.renderer.select(&self.tree, &self.selection);
@@ -282,7 +282,13 @@ impl Viewer {
             _ => return,
         };
         let view = texture.texture.create_view(&Default::default());
-        self.renderer.render(&view, size, camera, &self.settings);
+        // The canvas can have more pixels than the page, or fewer while the camera moves
+        let scale = size[0] as f32 / self.canvas.client_width().max(1) as f32;
+        let settings = Settings {
+            outline_width: (self.settings.outline_width * scale).max(1.0),
+            ..self.settings
+        };
+        self.renderer.render(&view, size, camera, &settings);
         self.renderer.queue().present(texture);
     }
 

@@ -10,6 +10,8 @@ use crate::ObjectInfo;
 // Flags for the shaders, see `shaders/common.wgsl`
 const SELECTED: u32 = 1;
 const HIDDEN: u32 = 2;
+/// Something inside of it is selected.
+const HAS_SELECTED: u32 = 4;
 
 /// An object at one place in the scene. An object that is used several times has several nodes.
 #[derive(Debug, Clone, PartialEq)]
@@ -122,18 +124,18 @@ impl Selection {
             }
         }
 
+        for node in &self.selected {
+            let mut next = tree.parent(*node);
+            while let Some(node) = next.filter(|node| flags[node + 1] & HAS_SELECTED == 0) {
+                flags[node + 1] |= HAS_SELECTED;
+                next = tree.parent(node);
+            }
+        }
+
         if self.only_selected && !self.selected.is_empty() {
             // A boolean shape is only drawn as a whole, so it stays if one of its parts is selected
-            let mut needed = vec![false; tree.nodes.len()];
-            for node in &self.selected {
-                let mut next = tree.parent(*node);
-                while let Some(node) = next.filter(|node| !needed[*node]) {
-                    needed[node] = true;
-                    next = tree.parent(node);
-                }
-            }
-            for (flags, needed) in flags[1..].iter_mut().zip(needed) {
-                if *flags & SELECTED == 0 && !needed {
+            for flags in &mut flags[1..] {
+                if *flags & (SELECTED | HAS_SELECTED) == 0 {
                     *flags |= HIDDEN;
                 }
             }

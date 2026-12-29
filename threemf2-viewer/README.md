@@ -49,7 +49,7 @@ In JavaScript these are `showBuild()`, `objects()` and `showObject(index)`. In R
 ## Tree and selection
 
 The tree lists everything that is shown, with the components of assemblies and the parts of boolean shapes inside
-of them. Selected objects are highlighted, the boxes hide objects, and "Only selection" hides all others.
+of them. Selected objects get an outline, which is also visible through other objects. The boxes hide objects, and "Only selection" hides all others.
 
 What a click in the view selects depends on the mode:
 

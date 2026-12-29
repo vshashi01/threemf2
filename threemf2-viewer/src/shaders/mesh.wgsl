@@ -71,20 +71,15 @@ fn fragment_mesh(in: MeshOut) -> @location(0) vec4f {
     return draw_point(object_node(in.object), object_color(in.object, color), in.normal, view);
 }
 
-struct LineOut {
-    @builtin(position) position: vec4f,
-    @location(0) @interpolate(flat) node: u32,
-}
-
 // Draws the edges of the triangles as thin rectangles, 18 vertices for every triangle.
 @vertex
 fn vertex_wireframe(
     @builtin(vertex_index) vertex: u32,
     @builtin(instance_index) instance: u32,
-) -> LineOut {
+) -> @builtin(position) vec4f {
     let o = object_position(instance);
     if is_hidden(o) {
-        return LineOut(NOWHERE, 0u);
+        return NOWHERE;
     }
     let triangle = vertex / 18u;
     let edge = (vertex / 6u) % 3u;
@@ -96,19 +91,19 @@ fn vertex_wireframe(
     let a = line_end(transform_point(o + OUTWARD, corner_position(o, triangle, edge)));
     let b = line_end(transform_point(o + OUTWARD, corner_position(o, triangle, (edge + 1u) % 3u)));
     if a.w <= 0.0 || b.w <= 0.0 {
-        return LineOut(NOWHERE, 0u);
+        return NOWHERE;
     }
     let size = globals.settings.size;
     let along = (b.xy / b.w - a.xy / a.w) * size;
     let length = length(along);
     if length == 0.0 {
-        return LineOut(NOWHERE, 0u);
+        return NOWHERE;
     }
     let across = vec2f(-along.y, along.x) / length;
     var position = mix(a, b, corner.x);
     let offset = across * corner.y * globals.settings.line_width / size;
     position = vec4f(position.xy + offset * position.w, position.zw);
-    return LineOut(position, object_node(o));
+    return position;
 }
 
 // Moves a point of a line two pixels closer to the camera. A line reaches beyond the edge it stands
@@ -119,6 +114,6 @@ fn line_end(world: vec3f) -> vec4f {
 }
 
 @fragment
-fn fragment_wireframe(in: LineOut) -> @location(0) vec4f {
-    return vec4f(selection_tint(in.node, globals.settings.wireframe_color.rgb), 1.0);
+fn fragment_wireframe() -> @location(0) vec4f {
+    return vec4f(globals.settings.wireframe_color.rgb, 1.0);
 }

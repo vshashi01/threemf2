@@ -31,6 +31,7 @@ const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 const MAX_SMOOTHING: u32 = 4;
+const MAX_OUTLINE_WIDTH: f32 = 16.0;
 
 /// Most pixels to draw, to limit the memory for the smoothed image.
 const MAX_PIXELS: u64 = 1 << 25;
@@ -47,8 +48,10 @@ pub struct Settings {
     pub back_face_color: [u8; 3],
     pub beam_lattice_color: [u8; 3],
     pub wireframe_color: [u8; 3],
-    /// Mixed with the color of selected objects.
-    pub selection_color: [u8; 3],
+    /// Color of the outline around selected objects. It is also visible through other objects.
+    pub outline_color: [u8; 3],
+    /// Width of the outline in pixels, at most 16.
+    pub outline_width: f32,
     /// Draws the objects with the colors of the model.
     pub model_colors: bool,
     /// Draws the edges of meshes. Other kinds of objects have none.
@@ -68,7 +71,8 @@ impl Default for Settings {
             back_face_color: [128, 128, 128],
             beam_lattice_color: [255, 255, 0],
             wireframe_color: [0, 0, 0],
-            selection_color: [255, 0, 170],
+            outline_color: [255, 0, 170],
+            outline_width: 3.0,
             model_colors: true,
             wireframe: false,
             surface: true,
@@ -76,6 +80,21 @@ impl Default for Settings {
         }
     }
 }
+
+impl Settings {
+    /// Returns settings that draw all surfaces and no lines, to find out where objects are.
+    fn only_surfaces(&self) -> Self {
+        Self {
+            surface: true,
+            wireframe: false,
+            ..*self
+        }
+    }
+}
+
+// What to draw, see `shaders/common.wgsl`
+const OUTPUT_NODES: u32 = 1;
+const OUTPUT_SELECTION: u32 = 2;
 
 /// Everything the shaders need besides the scene.
 #[repr(C)]
@@ -89,8 +108,7 @@ struct Globals {
     back_face_color: Vec4,
     lattice_color: Vec4,
     wireframe_color: Vec4,
-    selection_color: Vec4,
-    draw_nodes: u32,
+    output: u32,
     padding: [u32; 3],
 }
 
@@ -105,11 +123,20 @@ impl Globals {
             back_face_color: color(settings.back_face_color),
             lattice_color: color(settings.beam_lattice_color),
             wireframe_color: color(settings.wireframe_color),
-            selection_color: color(settings.selection_color),
-            draw_nodes: 0,
+            output: 0,
             padding: [0; 3],
         }
     }
+}
+
+/// Everything that `shaders/resolve.wgsl` needs besides the images.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct ResolveSettings {
+    outline_color: Vec4,
+    outline_width: f32,
+    factor: u32,
+    padding: [u32; 2],
 }
 
 /// Draws scenes on the GPU.
@@ -117,6 +144,8 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     globals: wgpu::Buffer,
+    /// Like `globals`, to draw where the selected objects are.
+    selection_globals: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     pipelines: Pipelines,
     resolve: Resolve,
@@ -133,14 +162,17 @@ struct Pipelines {
     boolean: wgpu::RenderPipeline,
 }
 
-/// Shrinks the image to its final size.
+/// Shrinks the image to its final size and draws the outline.
 struct Resolve {
     pipeline: wgpu::RenderPipeline,
-    smoothing: wgpu::Buffer,
+    settings: wgpu::Buffer,
 }
 
 struct GpuScene {
     bind_group: wgpu::BindGroup,
+    /// The same with the other globals.
+    selection_bind_group: wgpu::BindGroup,
+    has_selection: bool,
     /// The flags of every node of the tree.
     nodes: wgpu::Buffer,
     meshes: Vec<Draw>,
@@ -153,8 +185,11 @@ struct GpuScene {
 /// The images that the scene is drawn into.
 struct Target {
     size: [u32; 2],
+    smoothing: u32,
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
+    /// Where the selected objects are, with a depth of its own.
+    selection: Option<[wgpu::TextureView; 2]>,
     resolve: wgpu::BindGroup,
 }
 
@@ -181,12 +216,16 @@ impl Renderer {
     ///
     /// The format should not convert to sRGB (such as `Bgra8Unorm`), as the colors are sRGB already.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("globals"),
-            size: size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniform = |label| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size_of::<Globals>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let globals = uniform("globals");
+        let selection_globals = uniform("selection globals");
         let buffer_layout = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -211,6 +250,7 @@ impl Renderer {
             device,
             queue,
             globals,
+            selection_globals,
             layout,
             pipelines,
             resolve,
@@ -265,26 +305,30 @@ impl Renderer {
                 contents: bytemuck::cast_slice(&Selection::default().flags(data.tree())),
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             });
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("scene"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.globals.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: words.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: nodes.as_entire_binding(),
-                },
-            ],
-        });
+        let bind_group = |globals: &wgpu::Buffer| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("scene"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: globals.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: words.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: nodes.as_entire_binding(),
+                    },
+                ],
+            })
+        };
         self.scene = Some(GpuScene {
-            bind_group,
+            bind_group: bind_group(&self.globals),
+            selection_bind_group: bind_group(&self.selection_globals),
+            has_selection: false,
             nodes,
             meshes: data.meshes.clone(),
             lattices: data.lattices.clone(),
@@ -296,8 +340,9 @@ impl Renderer {
     }
 
     /// Shows a selection. The tree must be the one of the current scene.
-    pub fn select(&self, tree: &ObjectTree, selection: &Selection) {
-        if let Some(scene) = &self.scene {
+    pub fn select(&mut self, tree: &ObjectTree, selection: &Selection) {
+        if let Some(scene) = &mut self.scene {
+            scene.has_selection = !selection.selected.is_empty();
             let flags = selection.flags(tree);
             self.queue
                 .write_buffer(&scene.nodes, 0, bytemuck::cast_slice(&flags));
@@ -320,13 +365,9 @@ impl Renderer {
             return Ok(None);
         }
         // Lines are hard to hit, so what is between them counts
-        let settings = Settings {
-            surface: true,
-            wireframe: false,
-            ..*settings
-        };
+        let settings = settings.only_surfaces();
         let globals = Globals {
-            draw_nodes: 1,
+            output: OUTPUT_NODES,
             ..Globals::new(camera, size, 1, &settings)
         };
         self.queue
@@ -343,7 +384,7 @@ impl Renderer {
         let view = color.create_view(&Default::default());
         let mut pass = scene_pass(&mut encoder, &view, &depth, wgpu::Color::TRANSPARENT);
         pass.set_scissor_rect(x, y, 1, 1);
-        scene.draw(&mut pass, &self.pipelines, &settings);
+        scene.draw(&mut pass, &scene.bind_group, &self.pipelines, &settings);
         drop(pass);
 
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -418,8 +459,17 @@ impl Renderer {
         }
         let smoothing = self.smoothing([width, height], settings);
         let size = [width * smoothing, height * smoothing];
-        if self.target.as_ref().is_none_or(|t| t.size != size) {
-            self.target = Some(self.create_target(size));
+        let outline_width = settings.outline_width.clamp(0.0, MAX_OUTLINE_WIDTH);
+        let has_outline =
+            outline_width > 0.0 && self.scene.as_ref().is_some_and(|scene| scene.has_selection);
+        // The images for the outline are kept, as selections change often
+        let fits = |target: &Target| {
+            target.size == size
+                && target.smoothing == smoothing
+                && (target.selection.is_some() || !has_outline)
+        };
+        if !self.target.as_ref().is_some_and(fits) {
+            self.target = Some(self.create_target(size, smoothing, has_outline));
         }
         let Some(target) = &self.target else {
             return;
@@ -428,20 +478,38 @@ impl Renderer {
         let globals = Globals::new(camera, size, smoothing, settings);
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
-        self.queue.write_buffer(
-            &self.resolve.smoothing,
-            0,
-            bytemuck::bytes_of(&[smoothing, 0, 0, 0]),
-        );
+        let resolve = ResolveSettings {
+            outline_color: color(settings.outline_color),
+            outline_width: if has_outline { outline_width } else { 0.0 },
+            factor: smoothing,
+            padding: [0; 2],
+        };
+        self.queue
+            .write_buffer(&self.resolve.settings, 0, bytemuck::bytes_of(&resolve));
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let [r, g, b] = settings.background_color.map(|c| f64::from(c) / 255.0);
         let background = wgpu::Color { r, g, b, a: 1.0 };
         let mut pass = scene_pass(&mut encoder, &target.color, &target.depth, background);
         if let Some(scene) = &self.scene {
-            scene.draw(&mut pass, &self.pipelines, settings);
+            scene.draw(&mut pass, &scene.bind_group, &self.pipelines, settings);
         }
         drop(pass);
+
+        if let (true, Some(scene), Some([color, depth])) =
+            (has_outline, &self.scene, &target.selection)
+        {
+            let settings = settings.only_surfaces();
+            let globals = Globals {
+                output: OUTPUT_SELECTION,
+                ..Globals::new(camera, [width, height], 1, &settings)
+            };
+            self.queue
+                .write_buffer(&self.selection_globals, 0, bytemuck::bytes_of(&globals));
+            let mut pass = scene_pass(&mut encoder, color, depth, wgpu::Color::TRANSPARENT);
+            let bind_group = &scene.selection_bind_group;
+            scene.draw(&mut pass, bind_group, &self.pipelines, &settings);
+        }
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("resolve"),
@@ -527,16 +595,22 @@ impl Renderer {
             .unwrap_or(1)
     }
 
-    fn create_target(&self, size: [u32; 2]) -> Target {
-        let view = |format, usage| {
+    fn create_target(&self, size: [u32; 2], smoothing: u32, has_outline: bool) -> Target {
+        let view = |size, format, usage| {
             self.device
                 .create_texture(&texture_descriptor(size, format, usage))
                 .create_view(&Default::default())
         };
-        let color = view(
-            COLOR_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let color_usage = usage | wgpu::TextureUsages::TEXTURE_BINDING;
+        let color = view(size, COLOR_FORMAT, color_usage);
+        // Without an outline, there still has to be an image
+        let selection_size = if has_outline {
+            size.map(|size| size / smoothing)
+        } else {
+            [1, 1]
+        };
+        let selection = view(selection_size, COLOR_FORMAT, color_usage);
         let resolve = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("resolve"),
             layout: &self.resolve.pipeline.get_bind_group_layout(0),
@@ -547,22 +621,34 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: self.resolve.smoothing.as_entire_binding(),
+                    resource: self.resolve.settings.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&selection),
                 },
             ],
         });
         Target {
             size,
+            smoothing,
             color,
-            depth: view(DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT),
+            depth: view(size, DEPTH_FORMAT, usage),
+            selection: has_outline.then(|| [selection, view(selection_size, DEPTH_FORMAT, usage)]),
             resolve,
         }
     }
 }
 
 impl GpuScene {
-    fn draw(&self, pass: &mut wgpu::RenderPass, pipelines: &Pipelines, settings: &Settings) {
-        pass.set_bind_group(0, &self.bind_group, &[]);
+    fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        bind_group: &wgpu::BindGroup,
+        pipelines: &Pipelines,
+        settings: &Settings,
+    ) {
+        pass.set_bind_group(0, bind_group, &[]);
         let mut draw_all = |pipeline: &wgpu::RenderPipeline, draws: &[Draw], vertices: u32| {
             // Browsers warn about draws without anything to draw
             let draws = draws
@@ -668,16 +754,13 @@ impl Resolve {
             multiview_mask: None,
             cache: None,
         });
-        let smoothing = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("smoothing"),
-            size: 16,
+        let settings = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("resolve"),
+            size: size_of::<ResolveSettings>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self {
-            pipeline,
-            smoothing,
-        }
+        Self { pipeline, settings }
     }
 }
 

@@ -777,8 +777,11 @@ fn test_picking_and_selection() {
         };
         renderer.select(tree, &selection);
         let after = image(renderer);
+        // Only the outline is drawn, around the hole
         assert_eq!(color(&before, side), color(&after, side));
-        assert_ne!(color(&before, hole), color(&after, hole));
+        assert_eq!(color(&before, hole), color(&after, hole));
+        let [r, g, b] = settings.outline_color;
+        assert_eq!(color(&after, pixel(21.8, 0.0)), [r, g, b, 255]);
 
         // The shape is still drawn as a whole, but the lattice is not
         selection.only_selected = true;
