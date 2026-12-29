@@ -333,12 +333,17 @@ impl ThumbnailGenerator {
                 &mut color_buffer,
                 &mut depth_buffer,
                 |entry, vertices, color_buffer, depth_buffer| {
+                    let area = view.screen_rect(&entry.transform, &vertex_bounds(vertices));
+                    if area.is_empty() {
+                        return;
+                    }
                     let paint = entry.paint.as_deref().filter(|_| model_colors);
                     let color = entry.color.or_else(|| paint?.default_color());
                     ColoredMesh {
                         mesh_color: color.unwrap_or(self.config.mesh_color),
                         back_face_color: self.config.back_face_color,
                         view_direction: camera_matrix.row(2).truncate(),
+                        area,
                         paint: paint.filter(|paint| !paint.is_uniform()).map(|paint| {
                             TrianglePaint {
                                 paint,
@@ -527,6 +532,15 @@ fn used_positions(mesh: &Mesh) -> Result<Vec<glam::Vec3>, Error> {
         .filter(|(_, used)| *used)
         .map(|(index, _)| vertex_position(mesh, index))
         .collect()
+}
+
+/// Returns the smallest box around the vertices.
+fn vertex_bounds(vertices: &[VertexIn]) -> Bounds {
+    let mut bounds = BoundingBox::default();
+    for vertex in vertices {
+        bounds.expand_to_include(&vertex.pos);
+    }
+    Bounds::new(bounds.min.to_array(), bounds.max.to_array())
 }
 
 /// Returns the area of every triangle on the screen, in pixels.
@@ -941,7 +955,9 @@ mod implicit_tests {
     use super::*;
     use crate::euc::texture::Texture;
     use crate::implicit::{Bounds, ImplicitSurface, from_fn};
-    use crate::test_util::{Polyhedron, cuboid, distortion, inverted, sphere, translation, view};
+    use crate::test_util::{
+        Polyhedron, cuboid, distortion, inverted, joined, sphere, translation, view,
+    };
 
     const BACKGROUND: Rgba = Rgba([255, 0, 0, 255]);
     const BLUE: Rgba = Rgba([0, 0, 255, 255]);
@@ -1096,6 +1112,36 @@ mod implicit_tests {
         let scene = Scene::new().with_mesh(&cube, None);
         let (_, depth) = generator().render_buffers(&scene).unwrap();
         assert!(drawn(&depth) > 10_000);
+    }
+
+    /// Only the pixels around a mesh are prepared to draw it, which must not change them: a ball
+    /// looks the same as when it is one mesh with parts that are far away, also at the border of
+    /// the image.
+    #[test]
+    fn test_area_of_a_mesh_does_not_change_its_pixels() {
+        let far = joined(&[-10.0, 9.0].map(|x| cuboid([x; 3], [x + 1.0; 3])));
+        for x in [-6.3, -5.0, 0.0, 2.17, 4.9] {
+            let ball = sphere([x, 0.3 * x, 0.1 * x], 1.0, 16);
+            let whole = joined(&[ball.clone(), far.clone()]).mesh();
+            let [ball, far] = [ball.mesh(), far.mesh()];
+            let [apart, whole] = [
+                Scene::new().with_mesh(&ball, None).with_mesh(&far, None),
+                Scene::new().with_mesh(&whole, None),
+            ]
+            .map(|scene| {
+                let config = ThumbnailConfig::default()
+                    .with_dimensions(203, 151)
+                    .with_zoom(2.0)
+                    .with_camera_angles(20.0, -60.0);
+                let (color, depth) = ThumbnailGenerator::new(config)
+                    .render_buffers(&scene)
+                    .unwrap();
+                assert!(drawn(&depth) > 100, "{x}");
+                (color.raw().to_vec(), depth.raw().to_vec())
+            });
+            // Not with assert_eq, which would print every pixel
+            assert!(apart == whole, "{x}");
+        }
     }
 
     /// The images are the same for any number of threads, also where different meshes have the same

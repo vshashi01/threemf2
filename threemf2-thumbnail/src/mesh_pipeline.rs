@@ -10,6 +10,7 @@ use crate::{
     },
     lighting::Lighting,
     materials::MeshPaint,
+    ray::ScreenRect,
     rgba::Rgba,
 };
 
@@ -92,6 +93,8 @@ pub struct ColoredMesh<'a> {
     pub back_face_color: Rgba,
     /// The direction in which the camera looks, in world space.
     pub view_direction: Vec3,
+    /// The pixels that the triangles can cover.
+    pub area: ScreenRect,
     /// Used instead of `mesh_color` where it has a color.
     pub paint: Option<TrianglePaint<'a>>,
 }
@@ -109,6 +112,10 @@ impl<'r> Pipeline<'r> for ColoredMesh<'_> {
 
     fn depth_mode(&self) -> DepthMode {
         DepthMode::LESS_WRITE
+    }
+
+    fn target_area(&self, _target_size: [usize; 2]) -> ([usize; 2], [usize; 2]) {
+        (self.area.min, self.area.max)
     }
 
     fn coordinate_mode(&self) -> CoordinateMode {
