@@ -3,7 +3,7 @@ use glam::{Vec3, Vec4Swizzles};
 use crate::{
     euc::{
         self,
-        math::WeightedSum,
+        math::{Unit, WeightedSum},
         pipeline::{AaMode, CoordinateMode, DepthMode, Pipeline},
         primitives::{LineTriangleList, TriangleList},
         rasterizer::{CullMode, TriangleConfig},
@@ -32,7 +32,6 @@ pub struct SurfaceVertexOut {
     pub world_normal: Vec3,
     pub color: Rgba,
     pub is_back_face: bool,
-    pub light_ndc: Vec3,
     pub triangle: u32,
     /// How much each corner of the triangle counts.
     pub weights: Vec3,
@@ -42,7 +41,6 @@ impl WeightedSum for SurfaceVertexOut {
     fn weighted_sum<const N: usize>(values: [Self; N], weights: [f32; N]) -> Self {
         let mut world_pos = Vec3::ZERO;
         let mut world_normal = Vec3::ZERO;
-        let mut light_ndc = Vec3::ZERO;
         let mut corner_weights = Vec3::ZERO;
         let mut r: f32 = 0.0;
         let mut g: f32 = 0.0;
@@ -53,7 +51,6 @@ impl WeightedSum for SurfaceVertexOut {
             let w = weights[i];
             world_pos += values[i].world_pos * w;
             world_normal += values[i].world_normal * w;
-            light_ndc += values[i].light_ndc * w;
             corner_weights += values[i].weights * w;
             r += values[i].color.0[0] as f32 * w;
             g += values[i].color.0[1] as f32 * w;
@@ -64,7 +61,6 @@ impl WeightedSum for SurfaceVertexOut {
         Self {
             world_pos,
             world_normal,
-            light_ndc,
             color: Rgba([r as u8, g as u8, b as u8, a as u8]),
             is_back_face: values[0].is_back_face,
             triangle: values[0].triangle,
@@ -73,53 +69,20 @@ impl WeightedSum for SurfaceVertexOut {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct WireframeVertexOut {
-    pub world_pos: Vec3,
-    //pub world_normal: Vec3,
-    pub vertex_color: Rgba,
-}
-
-impl WeightedSum for WireframeVertexOut {
-    fn weighted_sum<const N: usize>(values: [Self; N], weights: [f32; N]) -> Self {
-        let mut world_pos = Vec3::ZERO;
-        //let mut world_normal = Vec3::ZERO;
-        let mut r: f32 = 0.0;
-        let mut g: f32 = 0.0;
-        let mut b: f32 = 0.0;
-        let mut a: f32 = 0.0;
-
-        for i in 0..N {
-            let w = weights[i];
-            world_pos += values[i].world_pos * w;
-            // world_normal += values[i].world_normal * w;
-            r += values[i].vertex_color.0[0] as f32 * w;
-            g += values[i].vertex_color.0[1] as f32 * w;
-            b += values[i].vertex_color.0[2] as f32 * w;
-            a += values[i].vertex_color.0[3] as f32 * w;
-        }
-
-        Self {
-            world_pos,
-            //world_normal,
-            vertex_color: Rgba([r as u8, g as u8, b as u8, a as u8]),
-        }
-    }
-}
-
 /// The colors of a mesh that differ between its triangles or within them.
 pub struct TrianglePaint<'a> {
     pub paint: &'a MeshPaint,
-    /// The area of every triangle on the screen, in pixels.
+    /// The first triangle that is drawn.
+    pub first_triangle: u32,
+    /// The area of every drawn triangle on the screen, in pixels.
     pub pixel_areas: Vec<f32>,
 }
 
 pub struct ColoredMesh<'a> {
     // Transforms
-    pub model: glam::Mat4,           // Instance transforms
-    pub view_proj: glam::Mat4,       // Projection * View
-    pub light_view_proj: glam::Mat4, // LightProjection * LightView
-    pub normal_matrix: glam::Mat3,   // transpose(inverse(model))
+    pub model: glam::Mat4,         // Instance transforms
+    pub view_proj: glam::Mat4,     // Projection * View
+    pub normal_matrix: glam::Mat3, // transpose(inverse(model))
 
     // Light and camera
     pub lighting: Lighting,
@@ -175,16 +138,11 @@ impl<'r> Pipeline<'r> for ColoredMesh<'_> {
             clip_pos.z += BACK_FACE_DEPTH_BIAS * clip_pos.w;
         }
 
-        // ---- World → Light Clip (shadows)
-        let light_clip = self.light_view_proj * world_pos4;
-        let light_ndc = light_clip.xyz() / light_clip.w;
-
         (
             [clip_pos.x, clip_pos.y, clip_pos.z, clip_pos.w],
             SurfaceVertexOut {
                 world_pos,
                 world_normal,
-                light_ndc,
                 color: if is_back_face {
                     self.back_face_color
                 } else {
@@ -201,7 +159,7 @@ impl<'r> Pipeline<'r> for ColoredMesh<'_> {
         let paint = self.paint.as_ref().filter(|_| !vs_out.is_back_face);
         let own_color = paint.and_then(|colors| {
             let triangle = vs_out.triangle as usize;
-            let area = colors.pixel_areas[triangle];
+            let area = colors.pixel_areas[triangle - colors.first_triangle as usize];
             colors
                 .paint
                 .color(triangle, vs_out.weights.to_array(), area)
@@ -235,10 +193,10 @@ impl<'r> Pipeline<'r> for ColoredMesh<'_> {
     }
 }
 
+/// Marks the pixels that the edges of the triangles cover.
 pub struct WireframeMesh {
     pub model: glam::Mat4,
     pub view_proj: glam::Mat4,
-    pub wireframe_color: Rgba,
     /// How much nearer the lines are drawn, so that surfaces do not hide their own edges.
     pub depth_bias: f32,
     /// Moves the lines on the screen, in clip space.
@@ -248,13 +206,13 @@ pub struct WireframeMesh {
 impl<'r> Pipeline<'r> for WireframeMesh {
     type Vertex = VertexIn;
 
-    type VertexData = WireframeVertexOut;
+    type VertexData = Unit;
 
     type Primitives = LineTriangleList;
 
-    type Fragment = Rgba;
+    type Fragment = Unit;
 
-    type Pixel = Rgba;
+    type Pixel = bool;
 
     fn depth_mode(&self) -> DepthMode {
         // Hidden edges are left out, but edges do not hide anything themselves
@@ -265,7 +223,7 @@ impl<'r> Pipeline<'r> for WireframeMesh {
         CoordinateMode::OPENGL
     }
 
-    fn vertex(&self, vertex: &VertexIn) -> ([f32; 4], Self::VertexData) {
+    fn vertex(&self, vertex: &VertexIn) -> ([f32; 4], Unit) {
         let local_pos = glam::Vec4::new(vertex.pos.x, vertex.pos.y, vertex.pos.z, 1.0);
         let world_pos = self.model * local_pos;
         let clip_pos = self.view_proj * world_pos;
@@ -277,22 +235,15 @@ impl<'r> Pipeline<'r> for WireframeMesh {
                 clip_pos.z - self.depth_bias,
                 clip_pos.w,
             ],
-            WireframeVertexOut {
-                world_pos: glam::Vec3::new(world_pos.x, world_pos.y, world_pos.z),
-                vertex_color: self.wireframe_color,
-            },
+            Unit,
         )
     }
 
-    fn fragment(&self, vs_out: Self::VertexData) -> Self::Fragment {
-        vs_out.vertex_color
+    fn fragment(&self, _: Unit) -> Unit {
+        Unit
     }
 
-    fn blend(&self, _old: Self::Pixel, new: Self::Fragment) -> Self::Pixel {
-        new
-    }
-
-    fn aa_mode(&self) -> euc::pipeline::AaMode {
-        AaMode::Msaa { level: 2 }
+    fn blend(&self, _old: bool, _new: Unit) -> bool {
+        true
     }
 }
