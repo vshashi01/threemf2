@@ -46,6 +46,8 @@ pub struct Hit {
     /// Normal of the surface, not normalized. `None` if the surface has none there, which draws it
     /// facing the camera.
     pub normal: Option<DVec3>,
+    /// Color of the surface, if it has its own there.
+    pub color: Option<Rgba>,
 }
 
 /// The pixels an object can cover, with the ends excluded.
@@ -154,11 +156,21 @@ impl View {
         }
     }
 
+    /// Returns the area in pixels that a triangle covers. `normal` is the cross product of two of
+    /// its edges, in the coordinates of the object.
+    pub fn pixel_area(&self, local: &LocalView, normal: DVec3) -> f32 {
+        let across = local.local_from_clip.x_axis.truncate() * (2.0 / self.size[0] as f64);
+        let up = local.local_from_clip.y_axis.truncate() * (2.0 / self.size[1] as f64);
+        let direction = local.local_from_clip.z_axis.truncate();
+        let pixel = across.cross(up).dot(direction).abs();
+        (0.5 * normal.dot(direction).abs() / pixel) as f32
+    }
+
     /// Traces a ray through every pixel of `rect` and draws the hits that are nearer than what is
     /// already in the buffers.
     ///
     /// `trace` gets the pixel and the depth to stop at, and returns a hit with its normal in world
-    /// space.
+    /// space. Hits without a color get the base color.
     pub fn draw(
         &self,
         rect: ScreenRect,
@@ -183,7 +195,7 @@ impl View {
                 let depth = hit.depth as f32;
                 if depth < depths[x] {
                     depths[x] = depth;
-                    colors[x] = self.shade(base_color, x, y, &hit);
+                    colors[x] = self.shade(hit.color.unwrap_or(base_color), x, y, &hit);
                 }
             }
         };

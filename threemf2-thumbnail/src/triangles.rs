@@ -9,7 +9,9 @@ use threemf2::package::Error;
 
 use crate::bvh::{Aabb, Bvh};
 use crate::implicit::{Bounds, ImplicitSurface};
+use crate::materials::MeshPaint;
 use crate::ray::Ray;
+use crate::rgba::Rgba;
 use crate::scene::vertex_position;
 
 /// A direction that is unlikely to run along the triangles of a mesh.
@@ -22,6 +24,8 @@ const WINDING_DIRECTION: DVec3 = DVec3::new(0.531_7, 0.342_9, 0.774_3);
 #[derive(Debug, Clone)]
 pub struct TriangleTree {
     triangles: Vec<[Vec3; 3]>,
+    /// The position of each triangle in the mesh.
+    order: Vec<u32>,
     tree: Bvh,
 }
 
@@ -62,7 +66,11 @@ impl TriangleTree {
         let (tree, order) = Bvh::build(&boxes);
         let triangles = order.iter().map(|&i| triangles[i as usize]).collect();
 
-        Ok(Self { triangles, tree })
+        Ok(Self {
+            triangles,
+            order,
+            tree,
+        })
     }
 
     pub fn bounds(&self) -> Bounds {
@@ -78,6 +86,19 @@ impl TriangleTree {
     pub fn normal(&self, triangle: usize) -> DVec3 {
         let [a, b, c] = self.triangles[triangle].map(|corner| corner.as_dvec3());
         (b - a).cross(c - a)
+    }
+
+    /// Returns the color of the mesh at a point on a triangle. `pixel_area` is the area of the
+    /// triangle on the screen, infinite if unknown.
+    pub fn color(
+        &self,
+        paint: &MeshPaint,
+        triangle: usize,
+        point: DVec3,
+        pixel_area: f32,
+    ) -> Option<Rgba> {
+        let weights = corner_weights(point, &self.triangles[triangle]);
+        paint.color(self.order[triangle] as usize, weights, pixel_area)
     }
 
     /// Adds the places where the ray goes through the mesh before `end`, in no order.
@@ -174,6 +195,22 @@ fn side(cross: f64, p: DVec2, q: DVec2) -> i32 {
     }
 }
 
+/// Returns how much each corner of a triangle counts at a point on it.
+fn corner_weights(p: DVec3, triangle: &[Vec3; 3]) -> [f32; 3] {
+    let [a, b, c] = triangle.map(|corner| corner.as_dvec3());
+    let normal = (b - a).cross(c - a);
+    let area = normal.length_squared();
+    if area == 0.0 {
+        return [1.0, 0.0, 0.0];
+    }
+
+    // Rounding can put the point slightly outside
+    let weight = |p: DVec3, q: DVec3, r: DVec3| (q - p).cross(r - p).dot(normal).max(0.0) / area;
+    let weights = [weight(p, b, c), weight(p, c, a), weight(p, a, b)];
+    let sum: f64 = weights.iter().sum();
+    weights.map(|weight| (weight / sum) as f32)
+}
+
 /// Returns the distance from a point to a triangle (Ericson, Real-Time Collision Detection).
 fn distance_to_triangle(p: Vec3, &[a, b, c]: &[Vec3; 3]) -> f32 {
     let (ab, ac, ap) = (b - a, c - a, p - a);
@@ -221,6 +258,7 @@ fn distance_to_triangle(p: Vec3, &[a, b, c]: &[Vec3; 3]) -> f32 {
 #[derive(Debug, Clone)]
 pub struct MeshDistance {
     tree: Arc<TriangleTree>,
+    paint: Option<Arc<MeshPaint>>,
 }
 
 impl MeshDistance {
@@ -228,11 +266,11 @@ impl MeshDistance {
     ///
     /// Fails if they refer to missing vertices or a vertex is not finite.
     pub fn new(mesh: &Mesh) -> Result<Self, Error> {
-        Ok(Self::from_tree(Arc::new(TriangleTree::new(mesh)?)))
+        Ok(Self::from_tree(Arc::new(TriangleTree::new(mesh)?), None))
     }
 
-    pub(crate) fn from_tree(tree: Arc<TriangleTree>) -> Self {
-        Self { tree }
+    pub(crate) fn from_tree(tree: Arc<TriangleTree>, paint: Option<Arc<MeshPaint>>) -> Self {
+        Self { tree, paint }
     }
 }
 
@@ -254,6 +292,13 @@ impl ImplicitSurface for MeshDistance {
         let (nearest, _) = self.tree.nearest(p.into())?;
         let normal = self.tree.normal(nearest).try_normalize()?;
         Some(normal.as_vec3().to_array())
+    }
+
+    fn color(&self, p: [f32; 3]) -> Option<Rgba> {
+        let paint = self.paint.as_ref()?;
+        let p = Vec3::from(p);
+        let (nearest, _) = self.tree.nearest(p)?;
+        self.tree.color(paint, nearest, p.as_dvec3(), f32::INFINITY)
     }
 
     fn max_slope(&self) -> Option<f32> {

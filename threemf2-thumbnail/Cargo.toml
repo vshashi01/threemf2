@@ -17,7 +17,7 @@ readme.workspace = true
 [dependencies]
 threemf2 = { path = "../threemf2", features = ["package-write"] }
 glam = { version = "0.34.3" }
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 clipline = { version = "0.4.0" }
 # euc = { git = "https://github.com/zesterer/euc.git", default-features = false } //default par has a bug in it related to number of threads for shader
 

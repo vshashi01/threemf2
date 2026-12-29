@@ -9,6 +9,7 @@ use crate::{
         rasterizer::CullMode,
     },
     lighting::Lighting,
+    materials::MeshPaint,
     rgba::Rgba,
 };
 
@@ -16,6 +17,10 @@ use crate::{
 pub struct VertexIn {
     pub pos: Vec3,
     pub normal: Vec3,
+    /// Position of the triangle in the mesh.
+    pub triangle: u32,
+    /// Which corner of the triangle this is, from 0 to 2.
+    pub corner: u8,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -24,6 +29,9 @@ pub struct SurfaceVertexOut {
     pub world_normal: Vec3,
     pub color: Rgba,
     pub light_ndc: Vec3,
+    pub triangle: u32,
+    /// How much each corner of the triangle counts.
+    pub weights: Vec3,
 }
 
 impl WeightedSum for SurfaceVertexOut {
@@ -31,6 +39,7 @@ impl WeightedSum for SurfaceVertexOut {
         let mut world_pos = Vec3::ZERO;
         let mut world_normal = Vec3::ZERO;
         let mut light_ndc = Vec3::ZERO;
+        let mut corner_weights = Vec3::ZERO;
         let mut r: f32 = 0.0;
         let mut g: f32 = 0.0;
         let mut b: f32 = 0.0;
@@ -41,6 +50,7 @@ impl WeightedSum for SurfaceVertexOut {
             world_pos += values[i].world_pos * w;
             world_normal += values[i].world_normal * w;
             light_ndc += values[i].light_ndc * w;
+            corner_weights += values[i].weights * w;
             r += values[i].color.0[0] as f32 * w;
             g += values[i].color.0[1] as f32 * w;
             b += values[i].color.0[2] as f32 * w;
@@ -52,6 +62,8 @@ impl WeightedSum for SurfaceVertexOut {
             world_normal,
             light_ndc,
             color: Rgba([r as u8, g as u8, b as u8, a as u8]),
+            triangle: values[0].triangle,
+            weights: corner_weights,
         }
     }
 }
@@ -90,7 +102,14 @@ impl WeightedSum for WireframeVertexOut {
     }
 }
 
-pub struct ColoredMesh {
+/// The colors of a mesh that differ between its triangles or within them.
+pub struct TrianglePaint<'a> {
+    pub paint: &'a MeshPaint,
+    /// The area of every triangle on the screen, in pixels.
+    pub pixel_areas: Vec<f32>,
+}
+
+pub struct ColoredMesh<'a> {
     // Transforms
     pub model: glam::Mat4,           // Instance transforms
     pub view_proj: glam::Mat4,       // Projection * View
@@ -101,9 +120,11 @@ pub struct ColoredMesh {
     pub lighting: Lighting,
 
     pub mesh_color: Rgba,
+    /// Used instead of `mesh_color` where it has a color.
+    pub paint: Option<TrianglePaint<'a>>,
 }
 
-impl<'r> Pipeline<'r> for ColoredMesh {
+impl<'r> Pipeline<'r> for ColoredMesh<'_> {
     type Vertex = VertexIn;
 
     type VertexData = SurfaceVertexOut;
@@ -147,13 +168,25 @@ impl<'r> Pipeline<'r> for ColoredMesh {
                 world_normal,
                 light_ndc,
                 color: self.mesh_color,
+                triangle: vs_in.triangle,
+                weights: Vec3::AXES[vs_in.corner as usize],
             },
         )
     }
 
     fn fragment(&self, vs_out: Self::VertexData) -> Rgba {
-        self.lighting
-            .shade(vs_out.color, vs_out.world_pos, vs_out.world_normal)
+        let own_color = self.paint.as_ref().and_then(|colors| {
+            let triangle = vs_out.triangle as usize;
+            let area = colors.pixel_areas[triangle];
+            colors
+                .paint
+                .color(triangle, vs_out.weights.to_array(), area)
+        });
+        self.lighting.shade(
+            own_color.unwrap_or(vs_out.color),
+            vs_out.world_pos,
+            vs_out.world_normal,
+        )
     }
 
     fn blend(&self, _old: Self::Pixel, new: Self::Fragment) -> Self::Pixel {
@@ -161,7 +194,11 @@ impl<'r> Pipeline<'r> for ColoredMesh {
     }
 
     fn aa_mode(&self) -> euc::pipeline::AaMode {
-        AaMode::Msaa { level: 2 }
+        match self.paint {
+            // This mode takes the color only at every fourth pixel, which would blur the paint
+            Some(_) => AaMode::None,
+            None => AaMode::Msaa { level: 2 },
+        }
     }
 
     fn rasterizer_config(

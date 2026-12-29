@@ -8,7 +8,9 @@ use threemf2::model::domain::boolean::BooleanOperation;
 use crate::bbox::BoundingBox;
 use crate::implicit::ImplicitSurface;
 use crate::march::Marcher;
+use crate::materials::MeshPaint;
 use crate::ray::{Hit, LocalView, ScreenRect, View};
+use crate::rgba::Rgba;
 use crate::triangles::{Crossing, TriangleTree};
 
 /// Stretches that are shorter than this, in depth, are the rounding of faces that touch exactly.
@@ -30,6 +32,7 @@ pub struct BooleanSolid {
 pub enum Base {
     Mesh {
         triangles: Arc<TriangleTree>,
+        paint: Option<Arc<MeshPaint>>,
         lattice: Option<Arc<dyn ImplicitSurface>>,
     },
     Boolean(Arc<BooleanSolid>),
@@ -38,6 +41,7 @@ pub enum Base {
 #[derive(Clone)]
 pub struct Operand {
     pub triangles: Arc<TriangleTree>,
+    pub paint: Option<Arc<MeshPaint>>,
     /// Places the operand in the shape.
     pub transform: Mat4,
 }
@@ -55,7 +59,9 @@ impl BooleanSolid {
     pub fn bounding_box(&self, transform: &Mat4) -> BoundingBox {
         let base_transform = *transform * self.base_transform;
         let mut bounds = match &self.base {
-            Base::Mesh { triangles, lattice } => {
+            Base::Mesh {
+                triangles, lattice, ..
+            } => {
                 let mut bounds = mesh_bounds(triangles, &base_transform);
                 if let Some(lattice) = lattice {
                     bounds.expand_to_include_bounds(&lattice.bounds(), &base_transform);
@@ -95,25 +101,35 @@ fn mesh_bounds(triangles: &TriangleTree, transform: &Mat4) -> BoundingBox {
 }
 
 /// A stretch of a ray inside a solid.
-#[derive(Debug, Clone, Copy)]
-struct Span {
-    start: Boundary,
-    end: Boundary,
+#[derive(Clone, Copy)]
+struct Span<'t> {
+    start: Boundary<'t>,
+    end: Boundary<'t>,
 }
 
 /// An end of a [`Span`], with the normal of the surface there, in world space and pointing out of
 /// the solid.
-#[derive(Debug, Clone, Copy)]
-struct Boundary {
+#[derive(Clone, Copy)]
+struct Boundary<'t> {
     depth: f64,
     normal: Option<DVec3>,
+    /// The part that the surface belongs to.
+    part: Option<Part<'t>>,
 }
 
-impl Boundary {
+/// A part of a boolean shape, to find the color of its surface.
+#[derive(Clone, Copy)]
+enum Part<'t> {
+    Triangle(&'t MeshTracer<'t>, usize),
+    Lattice(&'t LatticeTracer<'t>),
+}
+
+impl Boundary<'_> {
     /// The end of a stretch that goes on behind what is already drawn.
     const OPEN: Self = Self {
         depth: f64::INFINITY,
         normal: None,
+        part: None,
     };
 }
 
@@ -135,6 +151,7 @@ enum BaseTracer<'s> {
 
 struct MeshTracer<'s> {
     triangles: &'s TriangleTree,
+    paint: Option<&'s MeshPaint>,
     local: LocalView,
     rect: ScreenRect,
 }
@@ -148,8 +165,12 @@ impl<'s> BooleanTracer<'s> {
     pub fn new(solid: &'s BooleanSolid, transform: &Mat4, view: &View, steps: u32) -> Self {
         let base_transform = *transform * solid.base_transform;
         let base = match &solid.base {
-            Base::Mesh { triangles, lattice } => BaseTracer::Mesh {
-                triangles: MeshTracer::new(triangles, &base_transform, view),
+            Base::Mesh {
+                triangles,
+                paint,
+                lattice,
+            } => BaseTracer::Mesh {
+                triangles: MeshTracer::new(triangles, paint.as_deref(), &base_transform, view),
                 lattice: lattice.as_ref().and_then(|lattice| {
                     Some(LatticeTracer {
                         marcher: Marcher::new(lattice, steps)?,
@@ -167,7 +188,12 @@ impl<'s> BooleanTracer<'s> {
             .iter()
             .map(|operand| {
                 let transform = *transform * operand.transform;
-                MeshTracer::new(&operand.triangles, &transform, view)
+                MeshTracer::new(
+                    &operand.triangles,
+                    operand.paint.as_deref(),
+                    &transform,
+                    view,
+                )
             })
             .collect();
 
@@ -184,11 +210,14 @@ impl<'s> BooleanTracer<'s> {
         Some(Hit {
             depth: start.depth,
             normal: start.normal,
+            color: start
+                .part
+                .and_then(|part| part.color(view, x, y, start.depth)),
         })
     }
 
     /// Returns the stretches of a ray inside the shape, from front to back.
-    fn spans(&self, view: &View, x: usize, y: usize, end: f64) -> Vec<Span> {
+    fn spans(&self, view: &View, x: usize, y: usize, end: f64) -> Vec<Span<'_>> {
         let mut spans = match &self.base {
             BaseTracer::Mesh { triangles, lattice } => {
                 let mut spans = Vec::new();
@@ -244,24 +273,49 @@ impl<'s> BooleanTracer<'s> {
     }
 }
 
+impl Part<'_> {
+    /// Returns the color of the surface where the ray through the pixel meets it.
+    fn color(&self, view: &View, x: usize, y: usize, depth: f64) -> Option<Rgba> {
+        match self {
+            Self::Triangle(tracer, triangle) => {
+                let paint = tracer.paint?;
+                let point = view.ray(&tracer.local, x, y).at(depth);
+                let normal = tracer.triangles.normal(*triangle);
+                let pixel_area = view.pixel_area(&tracer.local, normal);
+                tracer.triangles.color(paint, *triangle, point, pixel_area)
+            }
+            Self::Lattice(tracer) => {
+                let ray = view.ray(&tracer.local, x, y);
+                tracer.marcher.color(&ray, depth)
+            }
+        }
+    }
+}
+
 impl<'s> MeshTracer<'s> {
-    fn new(triangles: &'s TriangleTree, transform: &Mat4, view: &View) -> Option<Self> {
+    fn new(
+        triangles: &'s TriangleTree,
+        paint: Option<&'s MeshPaint>,
+        transform: &Mat4,
+        view: &View,
+    ) -> Option<Self> {
         Some(Self {
             triangles,
+            paint,
             local: view.local(transform)?,
             rect: view.screen_rect(transform, &triangles.bounds()),
         })
     }
 
     /// Adds the stretches of a ray inside the mesh.
-    fn add_spans(
-        &self,
+    fn add_spans<'t>(
+        &'t self,
         view: &View,
         x: usize,
         y: usize,
         end: f64,
         crossings: &mut Vec<Crossing>,
-        spans: &mut Vec<Span>,
+        spans: &mut Vec<Span<'t>>,
     ) {
         if !self.rect.contains(x, y) {
             return;
@@ -280,6 +334,7 @@ impl<'s> MeshTracer<'s> {
                 self.local
                     .normal_to_world(self.triangles.normal(crossing.triangle)),
             ),
+            part: Some(Part::Triangle(self, crossing.triangle)),
         };
         let mut winding = 0;
         let mut start = None;
@@ -308,7 +363,14 @@ impl<'s> MeshTracer<'s> {
 
 impl LatticeTracer<'_> {
     /// Adds the stretches of a ray inside the lattice.
-    fn add_spans(&self, view: &View, x: usize, y: usize, end: f64, spans: &mut Vec<Span>) {
+    fn add_spans<'t>(
+        &'t self,
+        view: &View,
+        x: usize,
+        y: usize,
+        end: f64,
+        spans: &mut Vec<Span<'t>>,
+    ) {
         let ray = view.ray(&self.local, x, y);
         self.marcher.for_each_span(&ray, end, |start, end| {
             let start = self.local.hit_to_world(start);
@@ -316,11 +378,13 @@ impl LatticeTracer<'_> {
                 start: Boundary {
                     depth: start.depth,
                     normal: start.normal,
+                    part: Some(Part::Lattice(self)),
                 },
                 // Only the base has a lattice, and the normals where the base ends are not used
                 end: end.map_or(Boundary::OPEN, |depth| Boundary {
                     depth,
                     normal: None,
+                    part: None,
                 }),
             });
         });
@@ -341,9 +405,9 @@ fn unite(spans: &mut Vec<Span>) {
 
 /// Returns what is left of the stretches without the removed ones. Both are sorted and do not
 /// overlap themselves.
-fn subtract(spans: &[Span], removed: &[Span]) -> Vec<Span> {
+fn subtract<'t>(spans: &[Span<'t>], removed: &[Span<'t>]) -> Vec<Span<'t>> {
     // The surface left by a removed solid is its own, seen from the inside
-    let flipped = |boundary: Boundary| Boundary {
+    let flipped = |boundary: Boundary<'t>| Boundary {
         normal: boundary.normal.map(|n| -n),
         ..boundary
     };
@@ -377,7 +441,7 @@ fn subtract(spans: &[Span], removed: &[Span]) -> Vec<Span> {
 }
 
 /// Returns the stretches that are in both lists. Both are sorted and do not overlap themselves.
-fn intersect(a: &[Span], b: &[Span]) -> Vec<Span> {
+fn intersect<'t>(a: &[Span<'t>], b: &[Span<'t>]) -> Vec<Span<'t>> {
     let mut result = Vec::new();
     let (mut i, mut j) = (0, 0);
     while let (Some(first), Some(second)) = (a.get(i), b.get(j)) {

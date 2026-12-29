@@ -1,6 +1,8 @@
 use crate::implicit::{Bounds, ImplicitSurface};
+use crate::rgba::Rgba;
 
-/// An [`ImplicitSurface`] cut by another one. The cut faces are solid.
+/// An [`ImplicitSurface`] cut by another one. The cut faces are solid, and have the color of the
+/// surface that cuts them.
 #[derive(Debug, Clone, Copy)]
 pub struct Clipped<S, C> {
     surface: S,
@@ -86,6 +88,14 @@ impl<S: ImplicitSurface, C: ImplicitSurface> ImplicitSurface for Clipped<S, C> {
 
     fn max_slope(&self) -> Option<f32> {
         Some(self.surface.max_slope()?.max(self.clip.max_slope()?))
+    }
+
+    fn color(&self, p: [f32; 3]) -> Option<Rgba> {
+        if self.clip_value(p) > self.surface.value(p) {
+            self.clip.color(p)
+        } else {
+            self.surface.color(p)
+        }
     }
 
     fn min_feature_size(&self) -> Option<f32> {

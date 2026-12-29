@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use crate::rgba::Rgba;
+
 /// An axis-aligned box in the coordinates of an [`ImplicitSurface`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bounds {
@@ -54,6 +56,13 @@ pub trait ImplicitSurface: Send + Sync {
     fn min_feature_size(&self) -> Option<f32> {
         None
     }
+
+    /// Color at a point on the surface, if it has its own there.
+    ///
+    /// The color given when the surface is added to a [`Scene`](crate::Scene) takes precedence.
+    fn color(&self, _p: [f32; 3]) -> Option<Rgba> {
+        None
+    }
 }
 
 macro_rules! forward_implicit_surface {
@@ -77,6 +86,10 @@ macro_rules! forward_implicit_surface {
 
             fn min_feature_size(&self) -> Option<f32> {
                 (**self).min_feature_size()
+            }
+
+            fn color(&self, p: [f32; 3]) -> Option<Rgba> {
+                (**self).color(p)
             }
         })*
     };

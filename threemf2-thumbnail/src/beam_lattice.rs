@@ -9,6 +9,8 @@ use threemf2::package::Error;
 
 use crate::bvh::{Aabb, Bvh};
 use crate::implicit::{Bounds, ImplicitSurface};
+use crate::materials::{LatticePaint, LatticePalette};
+use crate::rgba::Rgba;
 use crate::scene::vertex_position;
 
 /// The beams and balls of a beam lattice.
@@ -20,6 +22,9 @@ use crate::scene::vertex_position;
 pub struct BeamLatticeSurface {
     shapes: Vec<Shape>,
     tree: Bvh,
+    palette: Option<LatticePalette>,
+    /// The color of each shape. Empty without a palette.
+    paints: Vec<LatticePaint>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -71,12 +76,20 @@ impl BeamLatticeSurface {
     /// Fails if the mesh has no beam lattice, or if the lattice refers to missing vertices or has
     /// radii that are missing, negative or not finite.
     pub fn new(mesh: &Mesh) -> Result<Self, Error> {
+        Self::with_palette(mesh, None)
+    }
+
+    pub(crate) fn with_palette(
+        mesh: &Mesh,
+        palette: Option<LatticePalette>,
+    ) -> Result<Self, Error> {
         let lattice = mesh
             .beamlattice
             .as_ref()
             .ok_or_else(|| Error::ThumbnailError("The mesh has no beam lattice".to_string()))?;
 
         let mut shapes = Vec::with_capacity(lattice.beams.beam.len());
+        let mut paints = Vec::new();
         // Vertices at the ends of the beams, in the order of the beams
         let mut ends = Vec::new();
         let has_balls = !matches!(lattice.ballmode, None | Some(BallMode::None));
@@ -104,20 +117,37 @@ impl BeamLatticeSurface {
                 radii,
                 [cap(&beam.cap1), cap(&beam.cap2)],
             ));
+            paints.extend(palette.as_ref().map(|palette| palette.beam(beam)));
             if has_balls {
                 ends.extend([beam.v1, beam.v2]);
             }
         }
 
         if has_balls {
-            add_balls(mesh, lattice, ends, &mut shapes)?;
+            add_balls(
+                mesh,
+                lattice,
+                ends,
+                palette.as_ref(),
+                &mut shapes,
+                &mut paints,
+            )?;
         }
 
         let boxes: Vec<Aabb> = shapes.iter().map(Shape::bounds).collect();
         let (tree, order) = Bvh::build(&boxes);
         let shapes = order.iter().map(|&i| shapes[i as usize]).collect();
+        let paints = order
+            .iter()
+            .filter_map(|&i| paints.get(i as usize).copied())
+            .collect();
 
-        Ok(Self { shapes, tree })
+        Ok(Self {
+            shapes,
+            tree,
+            palette,
+            paints,
+        })
     }
 
     fn nearest(&self, p: Vec3) -> Option<(usize, f32)> {
@@ -145,6 +175,13 @@ impl ImplicitSurface for BeamLatticeSurface {
     fn max_slope(&self) -> Option<f32> {
         Some(1.0)
     }
+
+    fn color(&self, p: [f32; 3]) -> Option<Rgba> {
+        let palette = self.palette.as_ref()?;
+        let p = p.into();
+        let (nearest, _) = self.nearest(p)?;
+        palette.color(self.paints[nearest], self.shapes[nearest].position(p))
+    }
 }
 
 /// Adds the balls. Only the ends of beams have one, however many beams meet there.
@@ -152,7 +189,9 @@ fn add_balls(
     mesh: &Mesh,
     lattice: &BeamLattice,
     mut ends: Vec<u32>,
+    palette: Option<&LatticePalette>,
     shapes: &mut Vec<Shape>,
+    paints: &mut Vec<LatticePaint>,
 ) -> Result<(), Error> {
     ends.sort_unstable();
     ends.dedup();
@@ -160,23 +199,24 @@ fn add_balls(
     let default = lattice.ballradius.as_ref().map(|r| r.value());
     let missing = || Error::ThumbnailError("A ball of the beam lattice has no radius".to_string());
 
-    let mut own_radii = HashMap::new();
+    let mut listed = HashMap::new();
     for ball in lattice.balls.iter().flat_map(|balls| &balls.ball) {
         vertex_position(mesh, ball.vindex)?;
         let r = ball.r.as_ref().map(|r| r.value()).or(default);
-        own_radii.insert(ball.vindex, radius(r.ok_or_else(missing)?)?);
+        listed.insert(ball.vindex, (radius(r.ok_or_else(missing)?)?, ball));
     }
 
     for vertex in ends {
-        let radius = match (own_radii.get(&vertex), &lattice.ballmode) {
-            (Some(&own), _) => own,
-            (None, Some(BallMode::All)) => radius(default.ok_or_else(missing)?)?,
+        let (radius, ball) = match (listed.get(&vertex), &lattice.ballmode) {
+            (Some(&(radius, ball)), _) => (radius, Some(ball)),
+            (None, Some(BallMode::All)) => (radius(default.ok_or_else(missing)?)?, None),
             (None, _) => continue,
         };
         shapes.push(Shape::Ball {
             center: vertex_position(mesh, vertex)?,
             radius,
         });
+        paints.extend(palette.map(|palette| palette.ball(ball)));
     }
 
     Ok(())
@@ -277,6 +317,26 @@ impl Shape {
                 offset.distance(axis * offset.dot(axis).clamp(0.0, length)) - radius
             }
             Self::Beam(beam) => beam.nearest_part(p).1,
+        }
+    }
+
+    /// Returns where the nearest point on the axis of a beam is, from 0 at its start to 1 at its
+    /// end.
+    fn position(&self, p: Vec3) -> f32 {
+        match *self {
+            Self::Ball { .. } => 0.0,
+            Self::Capsule {
+                start,
+                axis,
+                length,
+                ..
+            }
+            | Self::Beam(Beam {
+                start,
+                axis,
+                length,
+                ..
+            }) => ((p - start).dot(axis) / length).clamp(0.0, 1.0),
         }
     }
 

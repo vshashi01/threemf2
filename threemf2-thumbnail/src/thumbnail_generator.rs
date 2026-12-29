@@ -11,8 +11,8 @@ use crate::euc::pipeline::Pipeline;
 use crate::implicit::Bounds;
 use crate::lighting::Lighting;
 use crate::march::{MAX_STEPS, Marcher};
-use crate::mesh_pipeline::{ColoredMesh, VertexIn, WireframeMesh};
-use crate::ray::View;
+use crate::mesh_pipeline::{ColoredMesh, TrianglePaint, VertexIn, WireframeMesh};
+use crate::ray::{Hit, View};
 use crate::rgba::Rgba;
 use crate::scene::{ImplicitEntry, Scene, vertex_position};
 
@@ -37,12 +37,16 @@ pub struct ThumbnailConfig {
     pub zoom_factor: f32,
     /// Background color as RGBA
     pub background_color: Rgba,
-    /// Mesh color as Rgba
+    /// Color of everything without a color of its own, except beam lattices
     pub mesh_color: Rgba,
     /// Wireframe color as Rgba
     pub wireframe_color: Rgba,
-    /// Beam Lattice color as Rgba
+    /// Color of beam lattices without a color of their own
     pub beam_lattice_color: Rgba,
+    /// Draws the objects of the model with their own colors: base and composite materials, color
+    /// groups, textures and multi-properties. Textures need the whole package, see
+    /// [`ThumbnailGenerator::generate_from_package`]
+    pub enable_model_colors: bool,
     /// Camera yaw angle in degrees (about the Z axis)
     pub yaw_angle: f32,
     /// Camera patch angle in degrees (about the XY plane)
@@ -72,6 +76,7 @@ impl Default for ThumbnailConfig {
             mesh_color: Rgba([100, 149, 237, 255]),   // Cornflower blue
             wireframe_color: Rgba([0, 0, 0, 255]),    //black
             beam_lattice_color: Rgba([255, 255, 0, 255]), //yellow
+            enable_model_colors: true,
             yaw_angle: 0.0,
             pitch_angle: 0.0,
             aspect_ratio: None,
@@ -127,6 +132,13 @@ impl ThumbnailConfig {
     /// Sets the beam lattice color
     pub fn with_beam_lattice_color(mut self, r: u8, g: u8, b: u8, a: u8) -> Self {
         self.beam_lattice_color = Rgba([r, g, b, a]);
+        self
+    }
+
+    /// Enable or disable the colors of the model. Without them, everything has the colors of this
+    /// configuration
+    pub fn with_model_colors(mut self, enable: bool) -> Self {
+        self.enable_model_colors = enable;
         self
     }
 
@@ -259,11 +271,20 @@ impl ThumbnailGenerator {
             camera_pos: camera.position(),
         };
         let view = View::new(&camera_matrix, lighting, [width, height]);
+        let model_colors = self.config.enable_model_colors;
 
         for entry in scene.meshes.iter().filter(|_| self.config.enable_surface) {
             let triangle_vertices = triangle_vertices(entry.mesh)?;
+            let paint = entry.paint.as_deref().filter(|_| model_colors);
+            let color = entry.color.or_else(|| paint?.default_color());
             ColoredMesh {
-                mesh_color: entry.color.unwrap_or(self.config.mesh_color),
+                mesh_color: color.unwrap_or(self.config.mesh_color),
+                paint: paint
+                    .filter(|paint| !paint.is_uniform())
+                    .map(|paint| TrianglePaint {
+                        paint,
+                        pixel_areas: pixel_areas(&view, &entry.transform, &triangle_vertices),
+                    }),
                 model: entry.transform,
                 view_proj: camera_matrix,
                 normal_matrix: glam::Mat3::from_mat4(entry.transform.inverse().transpose()),
@@ -287,12 +308,17 @@ impl ThumbnailGenerator {
                 self.config.mesh_color,
                 &mut color_buffer,
                 &mut depth_buffer,
-                |x, y, end| tracer.first_hit(&view, x, y, end),
+                |x, y, end| {
+                    let hit = tracer.first_hit(&view, x, y, end)?;
+                    let color = hit.color.filter(|_| model_colors);
+                    Some(Hit { color, ..hit })
+                },
             );
         }
 
         // The slowest kinds come last, as they can skip what is already hidden
-        let mut draw_implicit = |entry: &ImplicitEntry, default_color: Rgba| {
+        let mut draw_implicit = |entry: &ImplicitEntry, default_color: Rgba, own_colors: bool| {
+            let own_colors = own_colors && entry.color.is_none();
             let Some(marcher) = Marcher::new(&entry.surface, self.config.implicit_steps) else {
                 return;
             };
@@ -305,17 +331,21 @@ impl ThumbnailGenerator {
                 &mut color_buffer,
                 &mut depth_buffer,
                 |x, y, end| {
-                    let hit = marcher.first_hit(&view.ray(&local, x, y), end)?;
+                    let ray = view.ray(&local, x, y);
+                    let mut hit = marcher.first_hit(&ray, end)?;
+                    if own_colors {
+                        hit.color = marcher.color(&ray, hit.depth);
+                    }
                     Some(local.hit_to_world(hit))
                 },
             );
         };
         for entry in &scene.lattices {
-            draw_implicit(entry, self.config.beam_lattice_color);
+            draw_implicit(entry, self.config.beam_lattice_color, model_colors);
         }
         if self.config.enable_surface {
             for entry in &scene.implicits {
-                draw_implicit(entry, self.config.mesh_color);
+                draw_implicit(entry, self.config.mesh_color, true);
             }
         }
 
@@ -407,7 +437,7 @@ fn wireframe_depth_bias(view_projection: &glam::Mat4, width: u32) -> f32 {
 fn triangle_vertices(mesh: &Mesh) -> Result<Vec<VertexIn>, Error> {
     let mut vertices = Vec::with_capacity(mesh.triangles.triangle.len() * 3);
 
-    for triangle in &mesh.triangles.triangle {
+    for (index, triangle) in mesh.triangles.triangle.iter().enumerate() {
         let p0 = vertex_position(mesh, triangle.v1)?;
         let p1 = vertex_position(mesh, triangle.v2)?;
         let p2 = vertex_position(mesh, triangle.v3)?;
@@ -415,10 +445,28 @@ fn triangle_vertices(mesh: &Mesh) -> Result<Vec<VertexIn>, Error> {
         //all threemf Mesh is expected to have CCW winding order (Right hand rule)
         let normal = (p1 - p0).cross(p2 - p0).normalize();
 
-        vertices.extend([p0, p1, p2].map(|pos| VertexIn { pos, normal }));
+        vertices.extend([(p0, 0), (p1, 1), (p2, 2)].map(|(pos, corner)| VertexIn {
+            pos,
+            normal,
+            triangle: index as u32,
+            corner,
+        }));
     }
 
     Ok(vertices)
+}
+
+/// Returns the area of every triangle on the screen, in pixels.
+fn pixel_areas(view: &View, transform: &glam::Mat4, vertices: &[VertexIn]) -> Vec<f32> {
+    let local = view.local(transform);
+    let area = |triangle: &[VertexIn]| {
+        let [a, b, c] = [0, 1, 2].map(|i| triangle[i].pos.as_dvec3());
+        let normal = (b - a).cross(c - a);
+        local
+            .as_ref()
+            .map_or(f32::INFINITY, |local| view.pixel_area(local, normal))
+    };
+    vertices.chunks_exact(3).map(area).collect()
 }
 
 impl Default for ThumbnailGenerator {
@@ -502,6 +550,7 @@ mod tests {
 
         let package = ThreemfPackage::from_reader(reader, false).unwrap();
         let config = ThumbnailConfig::default()
+            .with_model_colors(false)
             .with_wireframe(false)
             .with_surface(true)
             .with_camera_angles(-135.0, 30.0);
@@ -544,6 +593,7 @@ mod tests {
 
         let package = ThreemfPackage::from_reader(reader, false).unwrap();
         let config = ThumbnailConfig::default()
+            .with_model_colors(false)
             .with_zoom(2.0)
             .with_wireframe(false)
             .with_surface(true)
@@ -588,6 +638,7 @@ mod tests {
 
         let package = ThreemfPackage::from_reader(reader, false).unwrap();
         let config = ThumbnailConfig::default()
+            .with_model_colors(false)
             .with_wireframe(false)
             .with_surface(true)
             .with_camera_angles(-135.0, 30.0);
@@ -673,6 +724,7 @@ mod tests {
 
         let package = ThreemfPackage::from_reader(reader, false).unwrap();
         let config = ThumbnailConfig::default()
+            .with_model_colors(false)
             .with_wireframe(false)
             .with_surface(true)
             .with_camera_angles(-135.0, 30.0);
@@ -733,7 +785,9 @@ mod tests {
         assert_eq!(scene.booleans.len(), 1);
 
         let config = ThumbnailConfig::default().with_camera_angles(-135.0, 30.0);
-        assert_matches(&scene, config, "boolean-shape.png");
+        assert_matches(&scene, config.with_model_colors(false), "boolean-shape.png");
+        let config = config.with_background_color(245, 245, 245, 255);
+        assert_matches(&scene, config, "boolean-shape-colors.png");
     }
 
     /// A mesh, a beam lattice, a boolean shape and a gyroid that pass through each other

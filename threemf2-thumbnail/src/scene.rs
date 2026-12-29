@@ -17,6 +17,7 @@ use crate::beam_lattice::BeamLatticeSurface;
 use crate::boolean::{Base, BooleanSolid, Operand};
 use crate::clipped::Clipped;
 use crate::implicit::ImplicitSurface;
+use crate::materials::{LatticePalette, MeshPaint, Palette};
 use crate::rgba::Rgba;
 use crate::triangles::{MeshDistance, TriangleTree};
 
@@ -29,6 +30,8 @@ const MAX_NESTING: usize = 256;
 pub(crate) struct MeshEntry<'a> {
     pub mesh: &'a Mesh,
     pub transform: glam::Mat4,
+    /// The colors of the model.
+    pub paint: Option<Arc<MeshPaint>>,
     /// `None` uses the mesh color of the configuration.
     pub color: Option<Rgba>,
 }
@@ -77,7 +80,8 @@ impl fmt::Debug for BooleanEntry {
 pub struct Scene<'a> {
     pub(crate) meshes: Vec<MeshEntry<'a>>,
     pub(crate) booleans: Vec<BooleanEntry>,
-    /// Drawn with the beam lattice color unless they have their own.
+    /// The beam lattices of the model. Drawn with the beam lattice color unless they have their
+    /// own.
     pub(crate) lattices: Vec<ImplicitEntry<'a>>,
     pub(crate) implicits: Vec<ImplicitEntry<'a>>,
 }
@@ -110,6 +114,8 @@ impl<'a> Scene<'a> {
             root,
             package,
             path: Vec::new(),
+            palettes: HashMap::new(),
+            paints: HashMap::new(),
             lattices: HashMap::new(),
             trees: HashMap::new(),
             booleans: HashMap::new(),
@@ -132,6 +138,7 @@ impl<'a> Scene<'a> {
         self.meshes.push(MeshEntry {
             mesh,
             transform: to_mat4(transform),
+            paint: None,
             color: None,
         });
         self
@@ -147,12 +154,14 @@ impl<'a> Scene<'a> {
         self.meshes.push(MeshEntry {
             mesh,
             transform: to_mat4(transform),
+            paint: None,
             color: Some(color),
         });
         self
     }
 
-    /// Adds an implicit surface, drawn with the mesh color of the configuration.
+    /// Adds an implicit surface, drawn with its own [color](ImplicitSurface::color) or else the
+    /// mesh color of the configuration.
     ///
     /// Takes the surface itself or a reference to it.
     pub fn with_implicit(
@@ -163,7 +172,7 @@ impl<'a> Scene<'a> {
         self.add_implicit(Arc::new(surface), transform, None)
     }
 
-    /// Adds an implicit surface with its own color.
+    /// Adds an implicit surface, drawn with the given color.
     pub fn with_colored_implicit(
         self,
         surface: impl ImplicitSurface + 'a,
@@ -223,6 +232,10 @@ struct Collector<'a> {
     package: Option<&'a ThreemfPackage>,
     /// The objects being collected, from the build item down, to find loops of references.
     path: Vec<ObjectKey<'a>>,
+    /// The property groups of the model parts, `None` for those without any.
+    palettes: HashMap<Part<'a>, Option<Arc<Palette>>>,
+    /// The colors of the meshes by their object, `None` for those without any.
+    paints: HashMap<ObjectKey<'a>, Option<Arc<MeshPaint>>>,
     /// The beam lattices by their object, built once however often they are placed.
     lattices: HashMap<ObjectKey<'a>, Arc<dyn ImplicitSurface>>,
     /// The triangles by their object.
@@ -295,11 +308,12 @@ impl<'a> Collector<'a> {
             scene.meshes.push(MeshEntry {
                 mesh,
                 transform,
+                paint: self.paint(key, object, mesh),
                 color: None,
             });
 
             if let Some(lattice) = &mesh.beamlattice {
-                let surface = self.lattice(key, mesh, lattice)?;
+                let surface = self.lattice(key, object, mesh, lattice)?;
                 scene.lattices.push(ImplicitEntry {
                     surface,
                     transform,
@@ -326,10 +340,51 @@ impl<'a> Collector<'a> {
         Ok(())
     }
 
+    /// Returns the property groups of a model part.
+    fn palette(&mut self, part: Part<'a>) -> Option<Arc<Palette>> {
+        if let Some(palette) = self.palettes.get(&part) {
+            return palette.clone();
+        }
+
+        let package = self.package;
+        let load = |path: &PathResource| {
+            let package = package?;
+            let part = package.unknown_parts.get(path);
+            // Files can use the same image as texture and as thumbnail
+            part.or_else(|| package.thumbnails.get(path).map(|image| &image.data))
+                .cloned()
+        };
+        let palette = self
+            .resources(part)
+            .and_then(|resources| Palette::new(resources, load))
+            .map(Arc::new);
+        self.palettes.insert(part, palette.clone());
+        palette
+    }
+
+    /// Returns the colors of a mesh object.
+    fn paint(
+        &mut self,
+        key: ObjectKey<'a>,
+        object: &Object,
+        mesh: &Mesh,
+    ) -> Option<Arc<MeshPaint>> {
+        if let Some(paint) = self.paints.get(&key) {
+            return paint.clone();
+        }
+        let paint = self
+            .palette(key.part)
+            .and_then(|palette| MeshPaint::new(&palette, object, mesh))
+            .map(Arc::new);
+        self.paints.insert(key, paint.clone());
+        paint
+    }
+
     /// Returns the beam lattice of a mesh object, cut to its clipping mesh.
     fn lattice(
         &mut self,
         key: ObjectKey<'a>,
+        object: &Object,
         mesh: &Mesh,
         lattice: &BeamLattice,
     ) -> Result<Arc<dyn ImplicitSurface>, Error> {
@@ -337,7 +392,10 @@ impl<'a> Collector<'a> {
             return Ok(surface.clone());
         }
 
-        let surface = BeamLatticeSurface::new(mesh)?;
+        let palette = self
+            .palette(key.part)
+            .map(|palette| LatticePalette::new(&palette, object, lattice));
+        let surface = BeamLatticeSurface::with_palette(mesh, palette)?;
         let surface: Arc<dyn ImplicitSurface> = match lattice.clippingmode {
             None | Some(ClippingMode::None) => Arc::new(surface),
             Some(ClippingMode::Inside) => {
@@ -369,7 +427,8 @@ impl<'a> Collector<'a> {
         if clip == key {
             return Err(error("uses its own object as clipping mesh".to_string()));
         }
-        let mesh = self.find_object(clip)?.get_mesh().ok_or_else(|| {
+        let object = self.find_object(clip)?;
+        let mesh = object.get_mesh().ok_or_else(|| {
             error(format!(
                 "uses object {clip_id} as clipping mesh, which is not a mesh"
             ))
@@ -380,7 +439,8 @@ impl<'a> Collector<'a> {
             )));
         }
 
-        Ok(MeshDistance::from_tree(self.tree(clip, mesh)?))
+        let paint = self.paint(clip, object, mesh);
+        Ok(MeshDistance::from_tree(self.tree(clip, mesh)?, paint))
     }
 
     /// Returns the boolean shape of an object. The object is already on the path of references.
@@ -397,11 +457,13 @@ impl<'a> Collector<'a> {
             |message: String| Error::ThumbnailError(format!("The boolean shape {key} {message}"));
 
         let base_key = self.resolve(key.part, shape.path.as_ref(), shape.objectid)?;
-        let base = match &self.find_object(base_key)?.kind {
+        let base_object = self.find_object(base_key)?;
+        let base = match &base_object.kind {
             Some(ObjectKind::Mesh(mesh)) => Base::Mesh {
                 triangles: self.tree(base_key, mesh)?,
+                paint: self.paint(base_key, base_object, mesh),
                 lattice: match &mesh.beamlattice {
-                    Some(lattice) => Some(self.lattice(base_key, mesh, lattice)?),
+                    Some(lattice) => Some(self.lattice(base_key, base_object, mesh, lattice)?),
                     None => None,
                 },
             },
@@ -421,8 +483,8 @@ impl<'a> Collector<'a> {
         let mut operands = Vec::with_capacity(shape.booleans.len());
         for boolean in &shape.booleans {
             let operand_key = self.resolve(key.part, boolean.path.as_ref(), boolean.objectid)?;
-            let mesh = self
-                .find_object(operand_key)?
+            let object = self.find_object(operand_key)?;
+            let mesh = object
                 .get_mesh()
                 .filter(|mesh| mesh.beamlattice.is_none())
                 .ok_or_else(|| {
@@ -432,6 +494,7 @@ impl<'a> Collector<'a> {
                 })?;
             operands.push(Operand {
                 triangles: self.tree(operand_key, mesh)?,
+                paint: self.paint(operand_key, object, mesh),
                 transform: to_mat4(boolean.transform.as_ref()),
             });
         }

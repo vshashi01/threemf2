@@ -4,6 +4,7 @@ use glam::DVec3;
 
 use crate::implicit::{Bounds, ImplicitSurface};
 use crate::ray::{Hit, Ray};
+use crate::rgba::Rgba;
 
 /// Most fixed steps across the longest side of the box, however small the details are.
 pub const MAX_STEPS: u32 = 8192;
@@ -74,7 +75,13 @@ impl<'s> Marcher<'s> {
         })
     }
 
-    /// Returns the first point before `end` where the ray is inside the surface.
+    /// Returns the color of the surface at a hit.
+    pub fn color(&self, ray: &Ray, depth: f64) -> Option<Rgba> {
+        self.surface.color(ray.at(depth).as_vec3().to_array())
+    }
+
+    /// Returns the first point before `end` where the ray is inside the surface. Its color is left
+    /// out, see [`Self::color`].
     pub fn first_hit(&self, ray: &Ray, end: f64) -> Option<Hit> {
         let entry = self.enter(ray, end)?;
         let value = self.value(ray, entry.start);
@@ -83,6 +90,7 @@ impl<'s> Marcher<'s> {
             return Some(Hit {
                 depth: entry.start,
                 normal: entry.normal,
+                color: None,
             });
         }
 
@@ -90,6 +98,7 @@ impl<'s> Marcher<'s> {
         Some(Hit {
             depth,
             normal: self.normal(ray.at(depth)),
+            color: None,
         })
     }
 
@@ -103,6 +112,7 @@ impl<'s> Marcher<'s> {
         let mut start = (value < 0.0).then_some(Hit {
             depth: entry.start,
             normal: entry.normal,
+            color: None,
         });
         let mut depth = entry.start;
 
@@ -115,6 +125,7 @@ impl<'s> Marcher<'s> {
                 None => Some(Hit {
                     depth: change,
                     normal: self.normal(ray.at(change)),
+                    color: None,
                 }),
             };
             depth = change;

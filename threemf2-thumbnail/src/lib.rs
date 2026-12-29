@@ -18,10 +18,12 @@ mod euc;
 mod implicit;
 mod lighting;
 mod march;
+mod materials;
 mod mesh_pipeline;
 mod ray;
 mod rgba;
 mod scene;
 #[cfg(test)]
 mod test_util;
+mod texture;
 mod triangles;
