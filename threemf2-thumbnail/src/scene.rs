@@ -60,6 +60,8 @@ pub(crate) struct MeshEntry<'a> {
 #[derive(Clone)]
 pub(crate) struct ImplicitEntry<'a> {
     pub surface: Arc<dyn ImplicitSurface + 'a>,
+    /// The beams that the surface was made from, if it is a beam lattice of the model.
+    pub beams: Option<Arc<BeamLatticeSurface>>,
     pub transform: glam::Mat4,
     /// `None` uses a color of the configuration.
     pub color: Option<Rgba>,
@@ -211,6 +213,7 @@ impl<'a> Scene<'a> {
     ) -> Self {
         self.implicits.push(ImplicitEntry {
             surface,
+            beams: None,
             transform: to_mat4(transform),
             color,
         });
@@ -265,6 +268,9 @@ impl fmt::Display for ObjectKey<'_> {
     }
 }
 
+/// A beam lattice, cut to its clipping mesh, and its beams before that.
+type Lattice = (Arc<dyn ImplicitSurface>, Arc<BeamLatticeSurface>);
+
 /// Collects the objects of a model or package into a [`Scene`].
 struct Collector<'a> {
     root: &'a Model,
@@ -277,7 +283,7 @@ struct Collector<'a> {
     /// The colors of the meshes by their object, `None` for those without any.
     paints: HashMap<ObjectKey<'a>, Option<Arc<MeshPaint>>>,
     /// The beam lattices by their object, built once however often they are placed.
-    lattices: HashMap<ObjectKey<'a>, Arc<dyn ImplicitSurface>>,
+    lattices: HashMap<ObjectKey<'a>, Lattice>,
     /// The triangles by their object.
     trees: HashMap<ObjectKey<'a>, Arc<TriangleTree>>,
     /// The boolean shapes by their object.
@@ -355,9 +361,10 @@ impl<'a> Collector<'a> {
             });
 
             if let Some(lattice) = &mesh.beamlattice {
-                let surface = self.lattice(key, object, &mesh, lattice)?;
+                let (surface, beams) = self.lattice(key, object, &mesh, lattice)?;
                 scene.lattices.push(ImplicitEntry {
                     surface,
+                    beams: Some(beams),
                     transform,
                     color: None,
                 });
@@ -444,26 +451,29 @@ impl<'a> Collector<'a> {
         object: &Object,
         mesh: &Mesh,
         lattice: &BeamLattice,
-    ) -> Result<Arc<dyn ImplicitSurface>, Error> {
-        if let Some(surface) = self.lattices.get(&key) {
-            return Ok(surface.clone());
+    ) -> Result<Lattice, Error> {
+        if let Some(lattice) = self.lattices.get(&key) {
+            return Ok(lattice.clone());
         }
 
         let palette = self
             .palette(key.part)
             .map(|palette| LatticePalette::new(&palette, object, lattice));
-        let surface = BeamLatticeSurface::with_palette(mesh, palette)?;
+        let beams = Arc::new(BeamLatticeSurface::with_palette(mesh, palette)?);
         let surface: Arc<dyn ImplicitSurface> = match lattice.clippingmode {
-            None | Some(ClippingMode::None) => Arc::new(surface),
+            None | Some(ClippingMode::None) => beams.clone(),
             Some(ClippingMode::Inside) => {
-                Arc::new(Clipped::inside(surface, self.clipping_mesh(key, lattice)?))
+                let clip = self.clipping_mesh(key, lattice)?;
+                Arc::new(Clipped::inside(beams.clone(), clip))
             }
             Some(ClippingMode::Outside) => {
-                Arc::new(Clipped::outside(surface, self.clipping_mesh(key, lattice)?))
+                let clip = self.clipping_mesh(key, lattice)?;
+                Arc::new(Clipped::outside(beams.clone(), clip))
             }
         };
-        self.lattices.insert(key, surface.clone());
-        Ok(surface)
+        let lattice = (surface, beams);
+        self.lattices.insert(key, lattice.clone());
+        Ok(lattice)
     }
 
     /// Returns the clipping mesh of the beam lattice of the given object.
@@ -525,7 +535,7 @@ impl<'a> Collector<'a> {
                 triangles: self.tree(base_key, &mesh)?,
                 paint: self.paint(base_key, base_object, &mesh),
                 lattice: match &mesh.beamlattice {
-                    Some(lattice) => Some(self.lattice(base_key, base_object, &mesh, lattice)?),
+                    Some(lattice) => Some(self.lattice(base_key, base_object, &mesh, lattice)?.0),
                     None => None,
                 },
             }

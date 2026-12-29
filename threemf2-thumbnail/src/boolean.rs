@@ -777,7 +777,7 @@ mod tests {
             &scene.booleans[1].solid
         ));
         let bounds = ThumbnailGenerator::default()
-            .calculate_bounding_box(&scene)
+            .calculate_bounding_box(&scene, &glam::Mat4::IDENTITY)
             .unwrap();
         assert_eq!(bounds.delta(), glam::Vec3::new(12.0, 2.0, 2.0));
     }

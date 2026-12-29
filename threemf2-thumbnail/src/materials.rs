@@ -827,7 +827,7 @@ mod tests {
     fn test_texture_is_upright() {
         let package = package(painted_cube());
         // Looks at the side at x = 0, whose corners start at its lower end
-        let config = ThumbnailConfig::default();
+        let config = ThumbnailConfig::default().with_camera_angles(0.0, 0.0);
         let scene = Scene::from_package(&package).unwrap();
         let (colors, _) = ThumbnailGenerator::new(config)
             .render_buffers(&scene)

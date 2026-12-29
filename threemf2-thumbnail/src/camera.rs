@@ -1,5 +1,7 @@
 use glam::{Mat4, Vec3};
 
+use crate::bbox::BoundingBox;
+
 /// Distance of the camera from the point it looks at.
 const CAMERA_DISTANCE: f32 = 10.0;
 
@@ -21,9 +23,9 @@ pub struct OrthographicCamera {
 }
 
 impl OrthographicCamera {
-    pub fn looking_at(target: Vec3) -> Self {
+    pub fn new() -> Self {
         Self {
-            target,
+            target: Vec3::ZERO,
             yaw: 0.0,
             pitch: 0.0,
             aspect_ratio: 1.0,
@@ -36,6 +38,7 @@ impl OrthographicCamera {
         }
     }
 
+    /// Turns the camera around the Z axis, and lifts it by the pitch to look down.
     pub fn with_angles(mut self, yaw_deg: f32, pitch_deg: f32) -> Self {
         self.yaw = yaw_deg.to_radians();
         self.pitch = pitch_deg.clamp(-89.99, 89.99).to_radians();
@@ -52,16 +55,30 @@ impl OrthographicCamera {
         self
     }
 
-    pub fn fit_to_bounds(&mut self, bounds_size: Vec3, padding: f32) {
-        let padding_factor = 1.0 + padding;
-        let diagonal = bounds_size.length() * (padding_factor / self.zoom_factor);
-        let max_dimension = bounds_size.x.max(bounds_size.y).max(bounds_size.z) * padding_factor;
+    /// Returns the matrix that turns the world so that x points to the right of the image, y to its
+    /// top and z to the camera.
+    pub fn rotation(&self) -> Mat4 {
+        glam::camera::rh::view::look_at_mat4(Vec3::ZERO, self.view_direction(), self.up)
+    }
 
-        // The bounds have to fit the shorter side of the image
-        let shorter_side = diagonal.max(max_dimension);
-        self.view_width = shorter_side * self.aspect_ratio.max(1.0);
-        self.view_height = shorter_side / self.aspect_ratio.min(1.0);
-        let depth = bounds_size.length() * padding_factor + 1.0;
+    /// Centers the image on a box and shows all of it, with the padding on every side as a fraction of
+    /// the size. The box is turned like [`Self::rotation`].
+    pub fn fit(&mut self, bounds: &BoundingBox, padding: f32) {
+        let size = bounds.delta();
+        self.target = self
+            .rotation()
+            .transpose()
+            .transform_point3(bounds.center());
+
+        let padded = size * ((1.0 + 2.0 * padding) / self.zoom_factor);
+        self.view_height = padded.y.max(padded.x / self.aspect_ratio);
+        if self.view_height <= 0.0 {
+            // A line seen from its end, or a point
+            self.view_height = size.z.max(1.0);
+        }
+        self.view_width = self.view_height * self.aspect_ratio;
+
+        let depth = size.length() + 1.0;
         // The planes are measured from the camera, the bounds from its target
         self.far = CAMERA_DISTANCE + depth;
         self.near = CAMERA_DISTANCE - depth;
@@ -82,20 +99,18 @@ impl OrthographicCamera {
         proj * view
     }
 
-    // Todo: Correct positions approach
-    pub fn position(&self) -> Vec3 {
-        let direction = Vec3::new(
-            self.yaw.cos() * self.pitch.cos(),
-            self.yaw.sin() * self.pitch.cos(),
-            self.pitch.sin(),
-        )
-        .normalize();
-        self.target - direction * CAMERA_DISTANCE
+    fn position(&self) -> Vec3 {
+        self.target - self.view_direction() * CAMERA_DISTANCE
     }
 
     /// Returns the direction in which the camera looks.
     pub fn view_direction(&self) -> Vec3 {
-        (self.target - self.position()).normalize()
+        Vec3::new(
+            self.yaw.cos() * self.pitch.cos(),
+            self.yaw.sin() * self.pitch.cos(),
+            -self.pitch.sin(),
+        )
+        .normalize()
     }
 
     /// Returns the direction of the light, which comes from behind the camera and slightly from
@@ -113,7 +128,7 @@ mod tests {
 
     #[test]
     fn test_camera_basic() {
-        let camera = OrthographicCamera::looking_at(Vec3::ZERO)
+        let camera = OrthographicCamera::new()
             .with_angles(45.0, 30.0)
             .with_aspect_ratio(1.0);
         let mvp = camera.view_projection_matrix();
