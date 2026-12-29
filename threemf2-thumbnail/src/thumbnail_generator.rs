@@ -4,7 +4,6 @@ use threemf2::package::Error;
 use threemf2::package::domain::thumbnail_handle::{ImageFormat, ThumbnailHandle};
 
 use crate::bbox::BoundingBox;
-use crate::beam_lattice_pipeline::{BeamVertexIn, ColoredBeamLattice};
 use crate::camera::OrthographicCamera;
 use crate::euc::buffer::Buffer2d;
 use crate::euc::pipeline::Pipeline;
@@ -13,7 +12,7 @@ use crate::march::{MAX_STEPS, Marcher};
 use crate::mesh_pipeline::{ColoredMesh, VertexIn, WireframeMesh};
 use crate::ray::View;
 use crate::rgba::Rgba;
-use crate::scene::{Scene, vertex_position};
+use crate::scene::{ImplicitEntry, Scene, vertex_position};
 
 use image::ImageEncoder;
 use image::codecs::png::PngEncoder;
@@ -230,58 +229,44 @@ impl ThumbnailGenerator {
         };
         let view = View::new(&camera_matrix, lighting, [width, height]);
 
-        for entry in &scene.meshes {
-            let mesh = entry.mesh;
-            let triangle_vertices = triangle_vertices(mesh)?;
-
-            if self.config.enable_surface {
-                ColoredMesh {
-                    mesh_color: entry.color.unwrap_or(self.config.mesh_color),
-                    model: entry.transform,
-                    view_proj: camera_matrix,
-                    normal_matrix: glam::Mat3::from_mat4(entry.transform.inverse().transpose()),
-                    light_view_proj: light_data.light_view_proj,
-                    lighting,
-                }
-                .render(&triangle_vertices, &mut color_buffer, &mut depth_buffer);
+        for entry in scene.meshes.iter().filter(|_| self.config.enable_surface) {
+            let triangle_vertices = triangle_vertices(entry.mesh)?;
+            ColoredMesh {
+                mesh_color: entry.color.unwrap_or(self.config.mesh_color),
+                model: entry.transform,
+                view_proj: camera_matrix,
+                normal_matrix: glam::Mat3::from_mat4(entry.transform.inverse().transpose()),
+                light_view_proj: light_data.light_view_proj,
+                lighting,
             }
-
-            if let Some(bl) = &mesh.beamlattice {
-                let mut bl_vertices = Vec::with_capacity(bl.beams.beam.len() * 2);
-                for beam in &bl.beams.beam {
-                    for index in [beam.v1, beam.v2] {
-                        let pos = vertex_position(mesh, index)?;
-                        bl_vertices.push(BeamVertexIn { pos });
-                    }
-                }
-
-                ColoredBeamLattice {
-                    transform: entry.transform,
-                    view_proj: camera_matrix,
-                    color: self.config.beam_lattice_color,
-                }
-                .render(&bl_vertices, &mut color_buffer, &mut depth_buffer);
-            }
+            .render(&triangle_vertices, &mut color_buffer, &mut depth_buffer);
         }
 
+        // The slowest kinds come last, as they can skip what is already hidden
+        let mut draw_implicit = |entry: &ImplicitEntry, default_color: Rgba| {
+            let Some(marcher) = Marcher::new(&entry.surface, self.config.implicit_steps) else {
+                return;
+            };
+            let Some(local) = view.local(&entry.transform) else {
+                return;
+            };
+            view.draw(
+                view.screen_rect(&entry.transform, &entry.surface.bounds()),
+                entry.color.unwrap_or(default_color),
+                &mut color_buffer,
+                &mut depth_buffer,
+                |x, y, end| {
+                    let hit = marcher.first_hit(&view.ray(&local, x, y), end)?;
+                    Some(local.hit_to_world(hit))
+                },
+            );
+        };
+        for entry in &scene.lattices {
+            draw_implicit(entry, self.config.beam_lattice_color);
+        }
         if self.config.enable_surface {
             for entry in &scene.implicits {
-                let Some(marcher) = Marcher::new(&entry.surface, self.config.implicit_steps) else {
-                    continue;
-                };
-                let Some(local) = view.local(&entry.transform) else {
-                    continue;
-                };
-                view.draw(
-                    view.screen_rect(&entry.transform, &entry.surface.bounds()),
-                    entry.color.unwrap_or(self.config.mesh_color),
-                    &mut color_buffer,
-                    &mut depth_buffer,
-                    |x, y, end| {
-                        let hit = marcher.first_hit(&view.ray(&local, x, y), end)?;
-                        Some(local.hit_to_world(hit))
-                    },
-                );
+                draw_implicit(entry, self.config.mesh_color);
             }
         }
 
@@ -310,18 +295,20 @@ impl ThumbnailGenerator {
         let mut total_bbox = BoundingBox::default();
 
         for entry in &scene.meshes {
-            for vertex in &entry.mesh.vertices.vertex {
-                let pos = glam::Vec3::new(
-                    vertex.x.value() as f32,
-                    vertex.y.value() as f32,
-                    vertex.z.value() as f32,
-                );
-                total_bbox.expand_to_include(&entry.transform.transform_point3(pos));
+            for triangle in &entry.mesh.triangles.triangle {
+                // Vertices without a triangle are not visible
+                for index in [triangle.v1, triangle.v2, triangle.v3] {
+                    let pos = vertex_position(entry.mesh, index)?;
+                    total_bbox.expand_to_include(&entry.transform.transform_point3(pos));
+                }
             }
         }
 
-        for entry in &scene.implicits {
+        for entry in scene.lattices.iter().chain(&scene.implicits) {
             let bounds = entry.surface.bounds();
+            if bounds.is_empty() {
+                continue;
+            }
             if !bounds.is_finite() {
                 return Err(Error::ThumbnailError(format!(
                     "The bounds of an implicit surface are not finite: {bounds:?}"
@@ -332,6 +319,7 @@ impl ThumbnailGenerator {
 
         Ok(total_bbox)
     }
+
     /// Encodes the pixel buffer as a PNG image
     fn encode_png(&self, pixels: &[Rgba]) -> Result<Vec<u8>, Error> {
         let mut output = Vec::new();
@@ -1068,5 +1056,121 @@ mod implicit_tests {
         let flat = Transform([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         let scene = Scene::new().with_implicit(&sphere, Some(&flat));
         assert_eq!(drawn(&generator().render_buffers(&scene).unwrap().1), 0);
+    }
+}
+
+#[cfg(test)]
+mod lattice_tests {
+    use pretty_assertions::assert_eq;
+    use threemf2::model::domain::beamlattice::{BallMode, CapMode};
+    use threemf2::model::domain::object::ObjectKind;
+    use threemf2::model::domain::types::Double;
+
+    use super::*;
+    use crate::BeamLatticeSurface;
+    use crate::implicit::ImplicitSurface;
+    use crate::test_util::{beam, distortion, grid, lattice, lattice_mesh, model, object};
+
+    fn generator() -> ThumbnailGenerator {
+        ThumbnailGenerator::new(ThumbnailConfig::default().with_camera_angles(-125.0, 25.0))
+    }
+
+    fn drawn(depth: &Buffer2d<f32>) -> usize {
+        depth.raw().iter().filter(|d| **d < 1.0).count()
+    }
+
+    /// Lattices need no triangles, and stretching stretches the beams with them.
+    #[test]
+    fn test_lattice_of_a_model_with_a_distorting_transform() {
+        let mesh = grid(3, 1.5);
+        let mut model = model(vec![object(1, ObjectKind::Mesh(mesh.clone()))], &[1]);
+        model.build.item[0].transform = Some(distortion());
+
+        let scene = Scene::from_model(&model).unwrap();
+        assert_eq!(scene.lattices.len(), 1);
+        let (_, depth) = generator().render_buffers(&scene).unwrap();
+        assert!(drawn(&depth) > 5000);
+
+        // Without the known slope, fixed steps have to find the same surface
+        struct Slow(BeamLatticeSurface);
+        impl ImplicitSurface for Slow {
+            fn value(&self, p: [f32; 3]) -> f32 {
+                self.0.value(p)
+            }
+            fn bounds(&self) -> crate::Bounds {
+                self.0.bounds()
+            }
+        }
+        let slow = Slow(BeamLatticeSurface::new(&mesh).unwrap());
+        let slow_scene = Scene::new().with_implicit(&slow, Some(&distortion()));
+        let (_, slow_depth) = generator().render_buffers(&slow_scene).unwrap();
+        let different = depth
+            .raw()
+            .iter()
+            .zip(slow_depth.raw())
+            .filter(|(a, b)| (*a - *b).abs() > 1e-4)
+            .count();
+        assert!(different < drawn(&depth) / 100, "{different} differ");
+    }
+
+    #[test]
+    fn test_lattice_is_shared_and_colored() {
+        let model = model(vec![object(1, ObjectKind::Mesh(grid(2, 1.0)))], &[1, 1]);
+        let scene = Scene::from_model(&model).unwrap();
+        let [a, b] = &scene.lattices[..] else {
+            panic!("two lattices expected");
+        };
+        assert!(std::sync::Arc::ptr_eq(&a.surface, &b.surface));
+
+        // The default color of lattices is yellow
+        let (color, depth) = generator().render_buffers(&scene).unwrap();
+        for (color, depth) in color.raw().iter().zip(depth.raw()) {
+            if *depth < 1.0 {
+                assert_eq!((color.0[0], color.0[2]), (color.0[1], 0));
+            }
+        }
+    }
+
+    /// The camera fits the thickness of the beams, not only their ends.
+    #[test]
+    fn test_thick_beam_is_not_cropped() {
+        let mut thick = lattice(8.0, vec![beam(0, 1)]);
+        thick.cap = Some(CapMode::Butt);
+        thick.ballmode = Some(BallMode::All);
+        thick.ballradius = Some(Double::new(9.0));
+        let mesh = lattice_mesh(&[[0.0; 3], [1.0, 0.0, 0.0]], thick);
+        let model = model(vec![object(1, ObjectKind::Mesh(mesh))], &[1]);
+        let scene = Scene::from_model(&model).unwrap();
+        let (_, depth) = generator().render_buffers(&scene).unwrap();
+        let depth = depth.raw();
+        for i in 0..256 {
+            for border in [i, 255 * 256 + i, 256 * i, 256 * i + 255] {
+                assert_eq!(depth[border], 1.0);
+            }
+        }
+        assert!(depth.iter().filter(|d| **d < 1.0).count() > 10_000);
+    }
+
+    #[test]
+    fn test_lattice_without_beams_draws_nothing() {
+        let mut short = lattice(1.0, vec![beam(0, 1)]);
+        short.minlength = Double::new(100.0);
+        let mesh = lattice_mesh(&[[0.0; 3], [1.0, 0.0, 0.0]], short);
+        let model = model(vec![object(1, ObjectKind::Mesh(mesh))], &[1]);
+        let scene = Scene::from_model(&model).unwrap();
+        assert_eq!(drawn(&generator().render_buffers(&scene).unwrap().1), 0);
+    }
+
+    #[test]
+    fn test_invalid_vertices_are_errors() {
+        let mesh = lattice_mesh(&[[0.0; 3]], lattice(1.0, vec![beam(0, 1)]));
+        let lattice_model = model(vec![object(1, ObjectKind::Mesh(mesh))], &[1]);
+        let result = generator().generate(&lattice_model);
+        assert!(matches!(result, Err(Error::ThumbnailError(_))));
+
+        let mesh = crate::test_util::mesh(&[[0.0; 3]], &[[0, 0, 1]]);
+        let mesh_model = model(vec![object(1, ObjectKind::Mesh(mesh))], &[1]);
+        let result = generator().generate(&mesh_model);
+        assert!(matches!(result, Err(Error::ThumbnailError(_))));
     }
 }

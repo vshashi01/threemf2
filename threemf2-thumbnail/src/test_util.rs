@@ -1,12 +1,16 @@
 //! Shapes and models for the tests.
 
+use glam::DVec3;
+use threemf2::model::domain::beamlattice::{Ball, Balls, Beam, BeamLattice, Beams};
 use threemf2::model::domain::build::{Build, Item};
 use threemf2::model::domain::mesh::{Mesh, Triangle, Triangles, Vertex, Vertices};
 use threemf2::model::domain::model::{Model, ThreemfExtensions};
 use threemf2::model::domain::object::{Object, ObjectKind};
 use threemf2::model::domain::resources::Resources;
 use threemf2::model::domain::transform::Transform;
-use threemf2::model::domain::types::{OptionalResourceId, OptionalResourceIndex};
+use threemf2::model::domain::types::{Double, OptionalResourceId, OptionalResourceIndex};
+
+use crate::implicit::Bounds;
 
 pub fn mesh(vertices: &[[f64; 3]], triangles: &[[u32; 3]]) -> Mesh {
     Mesh {
@@ -166,4 +170,115 @@ pub fn distortion() -> Transform {
     Transform([
         -2.0, 0.3, 0.0, 0.2, 0.7, 0.1, 0.0, -0.4, 1.3, 3.0, -2.0, 5.0,
     ])
+}
+
+pub fn beam(v1: u32, v2: u32) -> Beam {
+    Beam {
+        v1,
+        v2,
+        r1: None,
+        r2: None,
+        p1: OptionalResourceIndex::none(),
+        p2: OptionalResourceIndex::none(),
+        pid: OptionalResourceId::none(),
+        cap1: None,
+        cap2: None,
+    }
+}
+
+pub fn ball(vindex: u32, r: Option<f64>) -> Ball {
+    Ball {
+        vindex,
+        r: r.map(Double::new),
+        p: OptionalResourceIndex::none(),
+        pid: OptionalResourceId::none(),
+    }
+}
+
+pub fn lattice(radius: f64, beams: Vec<Beam>) -> BeamLattice {
+    BeamLattice {
+        minlength: Double::new(0.001),
+        radius: Double::new(radius),
+        ballmode: None,
+        ballradius: None,
+        clippingmode: None,
+        clippingmesh: OptionalResourceId::none(),
+        representationmesh: OptionalResourceId::none(),
+        pid: OptionalResourceId::none(),
+        pindex: OptionalResourceIndex::none(),
+        cap: None,
+        beams: Beams {
+            beam: beams,
+            any_extensions: Default::default(),
+            beam_any_extensions: Default::default(),
+        },
+        balls: None,
+        beamsets: None,
+        any_extensions: Default::default(),
+    }
+}
+
+pub fn balls(balls: Vec<Ball>) -> Option<Balls> {
+    Some(Balls {
+        ball: balls,
+        any_extensions: Default::default(),
+        ball_any_extensions: Default::default(),
+    })
+}
+
+/// A mesh without triangles, only with a beam lattice.
+pub fn lattice_mesh(vertices: &[[f64; 3]], lattice: BeamLattice) -> Mesh {
+    Mesh {
+        beamlattice: Some(lattice),
+        ..mesh(vertices, &[])
+    }
+}
+
+/// A cubic grid of beams between `n` nodes in each direction, 10 apart, from the origin.
+pub fn grid(n: u32, radius: f64) -> Mesh {
+    let index = |x, y, z| x + n * (y + n * z);
+    let mut vertices = Vec::new();
+    let mut beams = Vec::new();
+    for z in 0..n {
+        for y in 0..n {
+            for x in 0..n {
+                vertices.push([x, y, z].map(|e| e as f64 * 10.0));
+                let start = index(x, y, z);
+                if x + 1 < n {
+                    beams.push(beam(start, index(x + 1, y, z)));
+                }
+                if y + 1 < n {
+                    beams.push(beam(start, index(x, y + 1, z)));
+                }
+                if z + 1 < n {
+                    beams.push(beam(start, index(x, y, z + 1)));
+                }
+            }
+        }
+    }
+    lattice_mesh(&vertices, lattice(radius, beams))
+}
+
+/// Repeatable random numbers.
+pub struct Random(u64);
+
+impl Random {
+    pub fn new() -> Self {
+        Self(0x9E37_79B9_7F4A_7C15)
+    }
+
+    /// Returns a number from `min` to `max`.
+    pub fn next(&mut self, min: f64, max: f64) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        min + (max - min) * (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Returns a point in the box, made larger by `margin`.
+    pub fn point(&mut self, bounds: &Bounds, margin: f64) -> DVec3 {
+        DVec3::from_array(std::array::from_fn(|i| {
+            self.next(bounds.min[i] as f64 - margin, bounds.max[i] as f64 + margin)
+        }))
+    }
 }

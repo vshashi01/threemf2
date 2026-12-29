@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::ResourceId;
 use threemf2::package::Error;
 
+use crate::beam_lattice::BeamLatticeSurface;
 use crate::implicit::ImplicitSurface;
 use crate::rgba::Rgba;
 
@@ -26,7 +28,7 @@ pub(crate) struct MeshEntry<'a> {
 pub(crate) struct ImplicitEntry<'a> {
     pub surface: Arc<dyn ImplicitSurface + 'a>,
     pub transform: glam::Mat4,
-    /// `None` uses the mesh color of the configuration.
+    /// `None` uses a color of the configuration.
     pub color: Option<Rgba>,
 }
 
@@ -47,6 +49,8 @@ impl fmt::Debug for ImplicitEntry<'_> {
 #[derive(Debug, Default)]
 pub struct Scene<'a> {
     pub(crate) meshes: Vec<MeshEntry<'a>>,
+    /// Drawn with the beam lattice color unless they have their own.
+    pub(crate) lattices: Vec<ImplicitEntry<'a>>,
     pub(crate) implicits: Vec<ImplicitEntry<'a>>,
 }
 
@@ -62,6 +66,7 @@ impl<'a> Scene<'a> {
         let mut collector = Collector {
             resources: &model.resources,
             path: Vec::new(),
+            lattices: HashMap::new(),
         };
 
         for item in &model.build.item {
@@ -73,6 +78,9 @@ impl<'a> Scene<'a> {
     }
 
     /// Adds a mesh, drawn with the mesh color of the configuration.
+    ///
+    /// Only the triangles are added. To add its beam lattice as well, pass a
+    /// [`BeamLatticeSurface`] to [`Self::with_colored_implicit`].
     pub fn with_mesh(mut self, mesh: &'a Mesh, transform: Option<&Transform>) -> Self {
         self.meshes.push(MeshEntry {
             mesh,
@@ -82,7 +90,7 @@ impl<'a> Scene<'a> {
         self
     }
 
-    /// Adds a mesh with its own color.
+    /// Adds a mesh with its own color, see [`Self::with_mesh`].
     pub fn with_colored_mesh(
         mut self,
         mesh: &'a Mesh,
@@ -134,7 +142,7 @@ impl<'a> Scene<'a> {
 
     /// Returns true if there is nothing in the scene.
     pub fn is_empty(&self) -> bool {
-        self.meshes.is_empty() && self.implicits.is_empty()
+        self.meshes.is_empty() && self.lattices.is_empty() && self.implicits.is_empty()
     }
 }
 
@@ -143,6 +151,8 @@ struct Collector<'a> {
     resources: &'a Resources,
     /// The objects being collected, from the build item down, to find loops of references.
     path: Vec<ResourceId>,
+    /// The beam lattices by the id of their object, built once however often they are placed.
+    lattices: HashMap<ResourceId, Arc<dyn ImplicitSurface>>,
 }
 
 impl<'a> Collector<'a> {
@@ -166,6 +176,15 @@ impl<'a> Collector<'a> {
                 transform,
                 color: None,
             });
+
+            if mesh.beamlattice.is_some() {
+                let surface = self.lattice(id, mesh)?;
+                scene.lattices.push(ImplicitEntry {
+                    surface,
+                    transform,
+                    color: None,
+                });
+            }
         }
 
         if let Some(components) = object.get_components_object() {
@@ -177,6 +196,16 @@ impl<'a> Collector<'a> {
 
         self.path.pop();
         Ok(())
+    }
+
+    /// Returns the beam lattice of a mesh object.
+    fn lattice(&mut self, id: ResourceId, mesh: &Mesh) -> Result<Arc<dyn ImplicitSurface>, Error> {
+        if let Some(lattice) = self.lattices.get(&id) {
+            return Ok(lattice.clone());
+        }
+        let lattice: Arc<dyn ImplicitSurface> = Arc::new(BeamLatticeSurface::new(mesh)?);
+        self.lattices.insert(id, lattice.clone());
+        Ok(lattice)
     }
 
     /// Adds an object to the current path of references, unless it is already on it.
