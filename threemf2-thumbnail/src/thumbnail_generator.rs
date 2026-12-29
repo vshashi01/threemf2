@@ -1,7 +1,7 @@
 use threemf2::model::domain::mesh::Mesh;
 use threemf2::model::domain::model::Model;
-use threemf2::package::Error;
 use threemf2::package::domain::thumbnail_handle::{ImageFormat, ThumbnailHandle};
+use threemf2::package::{Error, ThreemfPackage};
 
 use crate::bbox::BoundingBox;
 use crate::boolean::BooleanTracer;
@@ -173,9 +173,25 @@ impl ThumbnailGenerator {
         Self { config }
     }
 
+    /// Generates a thumbnail from a 3MF package, with the objects of all its model parts
+    ///
+    /// The package has to be read with its sub models. This is a shortcut for
+    /// [`Scene::from_package`] followed by [`Self::render`].
+    ///
+    /// # Returns
+    /// A `ThumbnailHandle` containing the PNG-encoded thumbnail image
+    pub fn generate_from_package(
+        &self,
+        package: &ThreemfPackage,
+    ) -> Result<ThumbnailHandle, Error> {
+        self.render(&Scene::from_package(package)?)
+    }
+
     /// Generates a thumbnail from a 3MF model
     ///
-    /// This is a shortcut for [`Scene::from_model`] followed by [`Self::render`].
+    /// Fails if the model refers to objects in other model parts, see
+    /// [`Self::generate_from_package`]. This is a shortcut for [`Scene::from_model`] followed by
+    /// [`Self::render`].
     ///
     /// # Arguments
     /// * `model` - The 3MF model to render
@@ -412,7 +428,6 @@ mod tests {
     use threemf2::model::domain::build::Build;
     use threemf2::model::domain::resources::Resources;
     use threemf2::model::domain::types::UuidResource;
-    use threemf2::package::ThreemfPackage;
 
     use crate::implicit::from_fn;
     use crate::test_util::{boolean_shape, box_mesh, grid, model, object, sphere_mesh};

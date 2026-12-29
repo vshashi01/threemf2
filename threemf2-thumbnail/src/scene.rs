@@ -10,7 +10,8 @@ use threemf2::model::domain::object::{Object, ObjectKind};
 use threemf2::model::domain::resources::Resources;
 use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::{PathResource, ResourceId};
-use threemf2::package::Error;
+use threemf2::package::domain::relationship::RelationshipType;
+use threemf2::package::{Error, ThreemfPackage};
 
 use crate::beam_lattice::BeamLatticeSurface;
 use crate::boolean::{Base, BooleanSolid, Operand};
@@ -70,8 +71,8 @@ impl fmt::Debug for BooleanEntry {
 
 /// The objects to draw in a thumbnail, each with its own transform and an optional color.
 ///
-/// Build it from a model with [`Scene::from_model`], or start from an empty scene with
-/// [`Scene::new`]. A transform of `None` leaves the object where it is.
+/// Build it from a package with [`Scene::from_package`] or from a single model with
+/// [`Scene::from_model`], or start from an empty scene with [`Scene::new`]. A transform of `None` leaves the object where it is.
 #[derive(Debug, Default)]
 pub struct Scene<'a> {
     pub(crate) meshes: Vec<MeshEntry<'a>>,
@@ -88,19 +89,36 @@ impl<'a> Scene<'a> {
     }
 
     /// Creates a scene with everything the build items of the model refer to.
+    ///
+    /// Fails if they refer to an object in another model part (Production extension). Use
+    /// [`Self::from_package`] for those.
     pub fn from_model(model: &'a Model) -> Result<Self, Error> {
+        Self::collect(model, None)
+    }
+
+    /// Creates a scene with everything the build items of the package refer to, in all of its
+    /// model parts.
+    ///
+    /// The package has to be read with its sub models.
+    pub fn from_package(package: &'a ThreemfPackage) -> Result<Self, Error> {
+        Self::collect(&package.root, Some(package))
+    }
+
+    fn collect(root: &'a Model, package: Option<&'a ThreemfPackage>) -> Result<Self, Error> {
         let mut scene = Self::new();
         let mut collector = Collector {
-            resources: &model.resources,
+            root,
+            package,
             path: Vec::new(),
             lattices: HashMap::new(),
             trees: HashMap::new(),
             booleans: HashMap::new(),
         };
 
-        for item in &model.build.item {
+        for item in &root.build.item {
             let transform = to_mat4(item.transform.as_ref());
-            collector.collect_object(&mut scene, item.objectid, transform)?;
+            let key = collector.resolve(None, item.path.as_ref(), item.objectid)?;
+            collector.collect_object(&mut scene, key, transform)?;
         }
 
         Ok(scene)
@@ -178,33 +196,100 @@ impl<'a> Scene<'a> {
     }
 }
 
-/// Collects the objects of a model into a [`Scene`].
+/// The path of a model part, or `None` for the root model.
+type Part<'a> = Option<&'a PathResource>;
+
+/// Identifies an object. Ids are only unique within a model part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ObjectKey<'a> {
+    part: Part<'a>,
+    id: ResourceId,
+}
+
+impl fmt::Display for ObjectKey<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.id)?;
+        match self.part {
+            Some(part) => write!(f, " of {part}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Collects the objects of a model or package into a [`Scene`].
 struct Collector<'a> {
-    resources: &'a Resources,
+    root: &'a Model,
+    /// Where the other model parts are, if known.
+    package: Option<&'a ThreemfPackage>,
     /// The objects being collected, from the build item down, to find loops of references.
-    path: Vec<ResourceId>,
-    /// The beam lattices by the id of their object, built once however often they are placed.
-    lattices: HashMap<ResourceId, Arc<dyn ImplicitSurface>>,
-    /// The triangles by the id of their object.
-    trees: HashMap<ResourceId, Arc<TriangleTree>>,
-    /// The boolean shapes by the id of their object.
-    booleans: HashMap<ResourceId, Arc<BooleanSolid>>,
+    path: Vec<ObjectKey<'a>>,
+    /// The beam lattices by their object, built once however often they are placed.
+    lattices: HashMap<ObjectKey<'a>, Arc<dyn ImplicitSurface>>,
+    /// The triangles by their object.
+    trees: HashMap<ObjectKey<'a>, Arc<TriangleTree>>,
+    /// The boolean shapes by their object.
+    booleans: HashMap<ObjectKey<'a>, Arc<BooleanSolid>>,
 }
 
 impl<'a> Collector<'a> {
-    fn find_object(&self, id: ResourceId) -> Result<&'a Object, Error> {
-        find_object(self.resources, id)
+    /// Returns the object that a reference in the model part `from` stands for.
+    fn resolve(
+        &self,
+        from: Part<'a>,
+        path: Option<&'a PathResource>,
+        id: ResourceId,
+    ) -> Result<ObjectKey<'a>, Error> {
+        let Some(path) = path else {
+            return Ok(ObjectKey { part: from, id });
+        };
+
+        // The Production extension requires an error here
+        if let Some(from) = from {
+            return Err(Error::ThumbnailError(format!(
+                "Model part {from} refers to an object of {path}, which only the root model may do"
+            )));
+        }
+        let package = self.package.ok_or_else(|| {
+            Error::ThumbnailError(format!(
+                "Object with ID {id} is in another model part, which needs the whole package: \
+                 {path}"
+            ))
+        })?;
+        if package.sub_models.contains_key(path) {
+            let part = Some(path);
+            return Ok(ObjectKey { part, id });
+        }
+        if is_root_part(package, path) {
+            return Ok(ObjectKey { part: None, id });
+        }
+        Err(Error::ResourceNotFound(format!(
+            "Model part {path} is not in the package, or the package was read without sub models"
+        )))
     }
 
+    /// Returns the resources of a model part.
+    fn resources(&self, part: Part<'a>) -> Option<&'a Resources> {
+        let model = match part {
+            Some(path) => self.package?.sub_models.get(path)?,
+            None => self.root,
+        };
+        Some(&model.resources)
+    }
+
+    fn find_object(&self, key: ObjectKey<'a>) -> Result<&'a Object, Error> {
+        self.resources(key.part)
+            .and_then(|resources| resources.object.iter().find(|object| object.id == key.id))
+            .ok_or_else(|| Error::ResourceNotFound(format!("Object with ID {key} not found")))
+    }
     /// Collects an object and, recursively, its components.
     fn collect_object(
         &mut self,
         scene: &mut Scene<'a>,
-        id: ResourceId,
+        key: ObjectKey<'a>,
         transform: glam::Mat4,
     ) -> Result<(), Error> {
-        let object = self.find_object(id)?;
-        self.enter(id)?;
+        let object = self.find_object(key)?;
+        self.enter(key)?;
 
         if let Some(mesh) = object.get_mesh() {
             scene.meshes.push(MeshEntry {
@@ -214,7 +299,7 @@ impl<'a> Collector<'a> {
             });
 
             if let Some(lattice) = &mesh.beamlattice {
-                let surface = self.lattice(id, mesh, lattice)?;
+                let surface = self.lattice(key, mesh, lattice)?;
                 scene.lattices.push(ImplicitEntry {
                     surface,
                     transform,
@@ -224,14 +309,16 @@ impl<'a> Collector<'a> {
         }
 
         if let Some(shape) = object.get_boolean_shape_object() {
-            let solid = self.boolean(id, shape)?;
+            let solid = self.boolean(key, shape)?;
             scene.booleans.push(BooleanEntry { solid, transform });
         }
 
         if let Some(components) = object.get_components_object() {
             for component in &components.component {
                 let component_transform = to_mat4(component.transform.as_ref());
-                self.collect_object(scene, component.objectid, transform * component_transform)?;
+                let component_key =
+                    self.resolve(key.part, component.path.as_ref(), component.objectid)?;
+                self.collect_object(scene, component_key, transform * component_transform)?;
             }
         }
 
@@ -242,11 +329,11 @@ impl<'a> Collector<'a> {
     /// Returns the beam lattice of a mesh object, cut to its clipping mesh.
     fn lattice(
         &mut self,
-        id: ResourceId,
+        key: ObjectKey<'a>,
         mesh: &Mesh,
         lattice: &BeamLattice,
     ) -> Result<Arc<dyn ImplicitSurface>, Error> {
-        if let Some(surface) = self.lattices.get(&id) {
+        if let Some(surface) = self.lattices.get(&key) {
             return Ok(surface.clone());
         }
 
@@ -254,34 +341,35 @@ impl<'a> Collector<'a> {
         let surface: Arc<dyn ImplicitSurface> = match lattice.clippingmode {
             None | Some(ClippingMode::None) => Arc::new(surface),
             Some(ClippingMode::Inside) => {
-                Arc::new(Clipped::inside(surface, self.clipping_mesh(id, lattice)?))
+                Arc::new(Clipped::inside(surface, self.clipping_mesh(key, lattice)?))
             }
             Some(ClippingMode::Outside) => {
-                Arc::new(Clipped::outside(surface, self.clipping_mesh(id, lattice)?))
+                Arc::new(Clipped::outside(surface, self.clipping_mesh(key, lattice)?))
             }
         };
-        self.lattices.insert(id, surface.clone());
+        self.lattices.insert(key, surface.clone());
         Ok(surface)
     }
 
-    /// Returns the clipping mesh of the beam lattice of the object with the given id.
+    /// Returns the clipping mesh of the beam lattice of the given object.
     fn clipping_mesh(
         &mut self,
-        id: ResourceId,
+        key: ObjectKey<'a>,
         lattice: &BeamLattice,
     ) -> Result<MeshDistance, Error> {
         let error = |message: String| {
-            Error::ThumbnailError(format!("The beam lattice of object {id} {message}"))
+            Error::ThumbnailError(format!("The beam lattice of object {key} {message}"))
         };
 
         let clip_id = lattice
             .clippingmesh
             .get()
             .ok_or_else(|| error("is clipped but has no clipping mesh".to_string()))?;
-        if clip_id == id {
+        let clip = ObjectKey { id: clip_id, ..key };
+        if clip == key {
             return Err(error("uses its own object as clipping mesh".to_string()));
         }
-        let mesh = self.find_object(clip_id)?.get_mesh().ok_or_else(|| {
+        let mesh = self.find_object(clip)?.get_mesh().ok_or_else(|| {
             error(format!(
                 "uses object {clip_id} as clipping mesh, which is not a mesh"
             ))
@@ -292,67 +380,58 @@ impl<'a> Collector<'a> {
             )));
         }
 
-        Ok(MeshDistance::from_tree(self.tree(clip_id, mesh)?))
+        Ok(MeshDistance::from_tree(self.tree(clip, mesh)?))
     }
 
     /// Returns the boolean shape of an object. The object is already on the path of references.
     fn boolean(
         &mut self,
-        id: ResourceId,
-        shape: &BooleanShape,
+        key: ObjectKey<'a>,
+        shape: &'a BooleanShape,
     ) -> Result<Arc<BooleanSolid>, Error> {
-        if let Some(solid) = self.booleans.get(&id) {
+        if let Some(solid) = self.booleans.get(&key) {
             return Ok(solid.clone());
         }
 
         let error =
-            |message: String| Error::ThumbnailError(format!("The boolean shape {id} {message}"));
-        let in_this_file = |path: &Option<PathResource>| match path {
-            Some(path) => Err(error(format!(
-                "uses an object of another model file, which is not supported: {}",
-                path.as_str()
-            ))),
-            None => Ok(()),
-        };
+            |message: String| Error::ThumbnailError(format!("The boolean shape {key} {message}"));
 
-        in_this_file(&shape.path)?;
-        let base_id = shape.objectid;
-        let base = match &self.find_object(base_id)?.kind {
+        let base_key = self.resolve(key.part, shape.path.as_ref(), shape.objectid)?;
+        let base = match &self.find_object(base_key)?.kind {
             Some(ObjectKind::Mesh(mesh)) => Base::Mesh {
-                triangles: self.tree(base_id, mesh)?,
+                triangles: self.tree(base_key, mesh)?,
                 lattice: match &mesh.beamlattice {
-                    Some(lattice) => Some(self.lattice(base_id, mesh, lattice)?),
+                    Some(lattice) => Some(self.lattice(base_key, mesh, lattice)?),
                     None => None,
                 },
             },
             Some(ObjectKind::BooleanShape(shape)) => {
-                self.enter(base_id)?;
-                let solid = self.boolean(base_id, shape)?;
+                self.enter(base_key)?;
+                let solid = self.boolean(base_key, shape)?;
                 self.path.pop();
                 Base::Boolean(solid)
             }
             _ => {
                 return Err(error(format!(
-                    "uses object {base_id} as its base, which is not a mesh or a boolean shape"
+                    "uses object {base_key} as its base, which is not a mesh or a boolean shape"
                 )));
             }
         };
 
         let mut operands = Vec::with_capacity(shape.booleans.len());
         for boolean in &shape.booleans {
-            in_this_file(&boolean.path)?;
-            let operand_id = boolean.objectid;
+            let operand_key = self.resolve(key.part, boolean.path.as_ref(), boolean.objectid)?;
             let mesh = self
-                .find_object(operand_id)?
+                .find_object(operand_key)?
                 .get_mesh()
                 .filter(|mesh| mesh.beamlattice.is_none())
                 .ok_or_else(|| {
                     error(format!(
-                        "uses object {operand_id} as an operand, which is not a plain mesh"
+                        "uses object {operand_key} as an operand, which is not a plain mesh"
                     ))
                 })?;
             operands.push(Operand {
-                triangles: self.tree(operand_id, mesh)?,
+                triangles: self.tree(operand_key, mesh)?,
                 transform: to_mat4(boolean.transform.as_ref()),
             });
         }
@@ -365,47 +444,52 @@ impl<'a> Collector<'a> {
         });
         // The base may have been collected before, from another place
         if solid.depth() > MAX_NESTING {
-            return Err(nested_too_deeply(id));
+            return Err(nested_too_deeply(key));
         }
-        self.booleans.insert(id, solid.clone());
+        self.booleans.insert(key, solid.clone());
         Ok(solid)
     }
 
     /// Returns the triangles of a mesh object.
-    fn tree(&mut self, id: ResourceId, mesh: &Mesh) -> Result<Arc<TriangleTree>, Error> {
-        if let Some(tree) = self.trees.get(&id) {
+    fn tree(&mut self, key: ObjectKey<'a>, mesh: &Mesh) -> Result<Arc<TriangleTree>, Error> {
+        if let Some(tree) = self.trees.get(&key) {
             return Ok(tree.clone());
         }
         let tree = Arc::new(TriangleTree::new(mesh)?);
-        self.trees.insert(id, tree.clone());
+        self.trees.insert(key, tree.clone());
         Ok(tree)
     }
 
     /// Adds an object to the current path of references, unless it is already on it.
-    fn enter(&mut self, id: ResourceId) -> Result<(), Error> {
-        if self.path.contains(&id) {
+    fn enter(&mut self, key: ObjectKey<'a>) -> Result<(), Error> {
+        if self.path.contains(&key) {
             return Err(Error::ThumbnailError(format!(
-                "Object with ID {id} refers back to itself"
+                "Object with ID {key} refers back to itself"
             )));
         }
         if self.path.len() >= MAX_NESTING {
-            return Err(nested_too_deeply(id));
+            return Err(nested_too_deeply(key));
         }
-        self.path.push(id);
+        self.path.push(key);
         Ok(())
     }
 }
 
-fn nested_too_deeply(id: ResourceId) -> Error {
-    Error::ThumbnailError(format!("Object with ID {id} is nested too deeply"))
+/// Returns true if the path is the one of the root model.
+fn is_root_part(package: &ThreemfPackage, path: &PathResource) -> bool {
+    package
+        .relationships
+        .iter()
+        .filter(|(file, _)| file.as_str() == "/_rels/.rels")
+        .flat_map(|(_, relationships)| &relationships.relationships)
+        .any(|relationship| {
+            relationship.relationship_type == RelationshipType::Model
+                && relationship.target == *path
+        })
 }
 
-fn find_object(resources: &Resources, id: ResourceId) -> Result<&Object, Error> {
-    resources
-        .object
-        .iter()
-        .find(|o| o.id == id)
-        .ok_or_else(|| Error::ResourceNotFound(format!("Object with ID {id} not found")))
+fn nested_too_deeply(key: ObjectKey<'_>) -> Error {
+    Error::ThumbnailError(format!("Object with ID {key} is nested too deeply"))
 }
 
 /// Converts a 3MF transform to a matrix; no transform is the identity.
@@ -435,4 +519,151 @@ pub(crate) fn vertex_position(mesh: &Mesh, index: u32) -> Result<glam::Vec3, Err
         vertex.y.value() as f32,
         vertex.z.value() as f32,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::fs::File;
+
+    use pretty_assertions::assert_eq;
+    use threemf2::model::domain::boolean::BooleanOperation;
+    use threemf2::model::domain::component::{Component, Components};
+    use threemf2::package::domain::content_types::ContentTypes;
+    use threemf2::package::domain::relationship::{Relationship, Relationships};
+
+    use super::*;
+    use crate::test_util::{boolean_shape, box_mesh, model, object, translation};
+    use crate::{ThumbnailConfig, ThumbnailGenerator};
+
+    const OTHER: &str = "/3D/other.model";
+    const ROOT: &str = "/3D/3dmodel.model";
+
+    fn path(path: &str) -> Option<PathResource> {
+        Some(PathResource::new(path, true).unwrap())
+    }
+
+    fn package(root: Model, other: Model) -> ThreemfPackage {
+        let relationships = Relationships {
+            relationships: vec![Relationship {
+                id: "rel0".into(),
+                target: path(ROOT).unwrap(),
+                relationship_type: RelationshipType::Model,
+            }],
+        };
+        ThreemfPackage::new(
+            root,
+            HashMap::from([(path(OTHER).unwrap(), other)]),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::from([(
+                PathResource::new("/_rels/.rels", false).unwrap(),
+                relationships,
+            )]),
+            ContentTypes { defaults: vec![] },
+        )
+    }
+
+    fn cube(id: ResourceId, size: f64) -> Object {
+        object(id, ObjectKind::Mesh(box_mesh([0.0; 3], [size; 3])))
+    }
+
+    fn components(id: ResourceId, parts: &[(ResourceId, Option<PathResource>)]) -> Object {
+        let component = parts
+            .iter()
+            .map(|(objectid, path)| Component {
+                objectid: *objectid,
+                transform: Some(translation(1.0, 2.0, 3.0)),
+                path: path.clone(),
+                uuid: None,
+                any_extensions: Default::default(),
+            })
+            .collect();
+        let components = Components {
+            component,
+            any_extensions: Default::default(),
+        };
+        object(id, ObjectKind::Components(components))
+    }
+
+    /// The length of the first edge along x tells the cubes apart.
+    fn sizes(scene: &Scene) -> Vec<f64> {
+        let size = |entry: &MeshEntry| entry.mesh.vertices.vertex[1].x.value();
+        scene.meshes.iter().map(size).collect()
+    }
+
+    fn error(result: Result<Scene, Error>) -> String {
+        result.unwrap_err().to_string()
+    }
+
+    #[test]
+    fn test_same_ids_in_different_model_parts() {
+        let mut root = model(
+            vec![
+                cube(1, 10.0),
+                components(2, &[(1, None), (1, path(OTHER)), (1, path(ROOT))]),
+            ],
+            &[1, 1, 2],
+        );
+        root.build.item[1].path = path(OTHER);
+        // The components of the other part refer to objects of the same part
+        root.build.item.push(root.build.item[1].clone());
+        root.build.item[3].objectid = 2;
+        let other = model(vec![cube(1, 20.0), components(2, &[(1, None)])], &[]);
+
+        let package = package(root, other);
+        let scene = Scene::from_package(&package).unwrap();
+        assert_eq!(sizes(&scene), [10.0, 20.0, 10.0, 20.0, 10.0, 20.0]);
+    }
+
+    #[test]
+    fn test_boolean_shape_of_other_model_parts() {
+        let mut shape = boolean_shape(1, BooleanOperation::Union, &[(1, None)]);
+        shape.booleans[0].path = path(OTHER);
+        let shape = object(2, ObjectKind::BooleanShape(shape));
+        let root = model(vec![cube(1, 10.0), shape], &[2]);
+
+        let package = package(root, model(vec![cube(1, 20.0)], &[]));
+        let scene = Scene::from_package(&package).unwrap();
+        let bounds = scene.booleans[0].solid.bounding_box(&glam::Mat4::IDENTITY);
+        assert_eq!(bounds.delta(), glam::Vec3::splat(20.0));
+    }
+
+    #[test]
+    fn test_invalid_references_to_model_parts_are_errors() {
+        let root = |id, target| {
+            let mut root = model(vec![cube(1, 1.0)], &[id]);
+            root.build.item[0].path = path(target);
+            root
+        };
+        let other = || model(vec![components(2, &[(1, path(ROOT))])], &[]);
+        let build = |root| error(Scene::from_package(&package(root, other())));
+
+        assert!(error(Scene::from_model(&root(1, OTHER))).contains("another model part"));
+        assert!(build(root(1, "/3D/missing.model")).contains("not in the package"));
+        assert!(build(root(1, OTHER)).contains("ID 1 of /3D/other.model not found"));
+        assert!(build(root(2, OTHER)).contains("only the root model"));
+    }
+
+    /// The same objects, once in one file and once split up, look the same
+    #[test]
+    fn test_split_files_match_whole_files() {
+        let render = |name: &str| {
+            let file = File::open(format!("../threemf2/tests/data/{name}.3mf")).unwrap();
+            let package = ThreemfPackage::from_reader(file, true).unwrap();
+            let config = ThumbnailConfig::default().with_camera_angles(-135.0, 30.0);
+            let scene = Scene::from_package(&package).unwrap();
+            let (colors, _) = ThumbnailGenerator::new(config)
+                .render_buffers(&scene)
+                .unwrap();
+            colors.raw().to_vec()
+        };
+
+        for name in ["mesh-composedpart", "mesh-composedpart-beamlattice"] {
+            let whole = render(name);
+            let split = render(&format!("{name}-separate-model-files"));
+            let different = whole.iter().zip(&split).filter(|(a, b)| a != b).count();
+            assert!(different < whole.len() / 100, "{name}: {different}");
+        }
+    }
 }

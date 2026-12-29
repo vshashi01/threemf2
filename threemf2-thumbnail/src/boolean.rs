@@ -713,10 +713,10 @@ mod tests {
         let path = Some(PathResource::new("/3D/other.model", true).unwrap());
         let mut other_base = boolean_shape(1, Union, &[(1, None)]);
         other_base.path = path.clone();
-        assert!(build(other_base).contains("another model file"));
+        assert!(build(other_base).contains("another model part"));
         let mut other_operand = boolean_shape(1, Union, &[(1, None)]);
         other_operand.booleans[0].path = path;
-        assert!(build(other_operand).contains("another model file"));
+        assert!(build(other_operand).contains("another model part"));
 
         // Two shapes that use each other
         let objects = vec![
