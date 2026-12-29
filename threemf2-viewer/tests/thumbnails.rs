@@ -1,0 +1,713 @@
+//! Compares the viewer with the thumbnails, whose shapes and colors have tests of their own.
+//!
+//! The tests need a GPU. Without one they do nothing.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::f32::consts::TAU;
+use std::io::Cursor;
+use std::sync::{Mutex, OnceLock};
+
+use pretty_assertions::assert_eq;
+use threemf2::model::builder::{BeamLatticeBuilder, ModelBuilder, ObjectId};
+use threemf2::model::domain::beamlattice::{BallMode, CapMode, ClippingMode};
+use threemf2::model::domain::boolean::BooleanOperation::{self, Difference, Intersection, Union};
+use threemf2::model::domain::material::TextureContentType;
+use threemf2::model::domain::model::Unit;
+use threemf2::model::domain::transform::Transform;
+use threemf2::model::domain::types::{Color, OptionalResourceId, OptionalResourceIndex};
+use threemf2::package::ThreemfPackage;
+use threemf2::package::builder::ThreemfPackageBuilder;
+use threemf2_thumbnail::{Bounds, Scene, ThumbnailConfig, ThumbnailGenerator, from_fn};
+use threemf2_viewer::{
+    Camera, Error, Renderer, SceneData, Settings, ShaderSurface, request_device,
+};
+
+const SIZE: u32 = 256;
+
+type Vertices = Vec<[f64; 3]>;
+type Triangles = Vec<[usize; 3]>;
+
+/// Mirrors, stretches and skews.
+const DISTORTION: [f64; 12] = [
+    -2.0, 0.3, 0.0, 0.2, 0.7, 0.1, 0.0, -0.4, 1.3, 3.0, -2.0, 5.0,
+];
+
+/// Runs a test with the renderer that all tests share, one at a time. Returns `None` without a GPU.
+fn with_renderer<R>(test: impl FnOnce(&mut Renderer) -> R) -> Option<R> {
+    static RENDERER: OnceLock<Option<Mutex<Renderer>>> = OnceLock::new();
+    let renderer = RENDERER.get_or_init(|| {
+        pollster::block_on(async {
+            let instance =
+                wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+            let adapter = instance.request_adapter(&Default::default()).await.ok()?;
+            let (device, queue) = request_device(&adapter).await.ok()?;
+            let format = wgpu::TextureFormat::Rgba8Unorm;
+            Some(Mutex::new(Renderer::new(device, queue, format)))
+        })
+    });
+    let Some(renderer) = renderer else {
+        eprintln!("skipped: there is no GPU");
+        return None;
+    };
+    // A failed test does not break the renderer
+    let mut renderer = renderer.lock().unwrap_or_else(|error| error.into_inner());
+    Some(test(&mut renderer))
+}
+
+/// Draws a scene with the viewer.
+fn draw(
+    renderer: &mut Renderer,
+    data: &SceneData,
+    [yaw, pitch]: [f32; 2],
+    settings: &Settings,
+) -> Vec<u8> {
+    let mut camera = Camera::new(data);
+    camera.set_angles(yaw, pitch);
+    camera.fit(1.0);
+    // Thumbnails sample the corner of each pixel, the viewer its center
+    let offset = 0.5 / (SIZE * settings.smoothing) as f32;
+    camera.pan(offset, -offset);
+    pollster::block_on(renderer.set_scene(data)).unwrap();
+    renderer
+        .render_to_pixels([SIZE; 2], &camera, settings)
+        .unwrap()
+}
+
+/// Compares an image with the thumbnail of a scene. A few pixels on edges may differ.
+fn compare(name: &str, scene: &Scene, config: ThumbnailConfig, pixels: &[u8]) {
+    let config = config.with_dimensions(SIZE, SIZE);
+    let thumbnail = ThumbnailGenerator::new(config).render(scene).unwrap();
+    let thumbnail = image::load_from_memory(&thumbnail.data).unwrap().to_rgba8();
+
+    let count = |test: &dyn Fn(&[u8], &[u8]) -> bool| {
+        let pairs = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(thumbnail.as_raw().as_chunks::<4>().0);
+        pairs.filter(|(a, b)| test(*a, *b)).count()
+    };
+    let background = config.background_color.0;
+    let covered = count(&|_, b| *b != background);
+    let different = count(&|a, b| a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 24));
+    println!("{name}: {different} of {covered} pixels differ");
+    if let Ok(folder) = std::env::var("VIEWER_TEST_IMAGES") {
+        let mut both = image::RgbaImage::new(2 * SIZE, SIZE);
+        let viewer = image::RgbaImage::from_raw(SIZE, SIZE, pixels.to_vec()).unwrap();
+        image::imageops::replace(&mut both, &viewer, 0, 0);
+        image::imageops::replace(&mut both, &thumbnail, i64::from(SIZE), 0);
+        both.save(format!("{folder}/{name}.png")).unwrap();
+    }
+    assert!(covered > 1000, "{name}: only {covered} pixels");
+    assert!(
+        different * 200 < covered,
+        "{name}: {different} of {covered}"
+    );
+}
+
+/// Compares the viewer with the thumbnail of a package, seen from one of the exact views.
+fn check(name: &str, package: &ThreemfPackage) {
+    let scene = Scene::from_package(package).unwrap();
+    let angles = [Camera::DEFAULT_YAW, Camera::DEFAULT_PITCH];
+    let data = SceneData::new(&scene, &[]).unwrap();
+    let settings = Settings::default();
+    if let Some(pixels) = with_renderer(|renderer| draw(renderer, &data, angles, &settings)) {
+        compare(name, &scene, ThumbnailConfig::new(), &pixels);
+    }
+}
+
+/// Builds a package with one object, placed with a transform.
+fn package(
+    transform: Option<&[f64; 12]>,
+    add: impl FnOnce(&mut ModelBuilder) -> ObjectId,
+) -> ThreemfPackage {
+    let mut model = ModelBuilder::new(Unit::Millimeter, true);
+    let object = add(&mut model);
+    model.add_build(None).unwrap();
+    model
+        .add_build_item_advanced(object, |item| {
+            if let Some(transform) = transform {
+                item.transform(&Transform(*transform).to_column_major_matrix());
+            }
+            Ok(())
+        })
+        .unwrap();
+    let mut package = ThreemfPackageBuilder::new();
+    package.set_root_model(model.build().unwrap());
+    package
+        .add_unknown_opc_part(TEXTURE, "image/png", texture())
+        .unwrap();
+    package.build().unwrap()
+}
+
+const TEXTURE: &str = "/3D/Textures/a.png";
+
+/// Red and green above blue and white.
+fn texture() -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(64, 64, |x, y| {
+        image::Rgba(match (x < 32, y < 32) {
+            (true, true) => [255, 0, 0, 255],
+            (false, true) => [0, 255, 0, 255],
+            (true, false) => [0, 0, 255, 255],
+            (false, false) => [255; 4],
+        })
+    });
+    let mut bytes = Cursor::new(Vec::new());
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}
+
+fn cuboid(min: [f64; 3], max: [f64; 3]) -> (Vertices, Triangles) {
+    let vertices = (0..8)
+        .map(|corner| std::array::from_fn(|i| if corner >> i & 1 == 0 { min[i] } else { max[i] }));
+    let triangles = [
+        [0, 2, 3],
+        [0, 3, 1],
+        [4, 5, 7],
+        [4, 7, 6],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 6, 7],
+        [2, 7, 3],
+        [0, 4, 6],
+        [0, 6, 2],
+        [1, 3, 7],
+        [1, 7, 5],
+    ];
+    (vertices.collect(), triangles.to_vec())
+}
+
+/// A closed ball of triangles.
+fn ball(radius: f64) -> (Vertices, Triangles) {
+    const RINGS: usize = 24;
+    const SEGMENTS: usize = 48;
+    let mut vertices = vec![[0.0, 0.0, radius], [0.0, 0.0, -radius]];
+    for ring in 1..RINGS {
+        let (across, z) = (ring as f64 / RINGS as f64 * std::f64::consts::PI).sin_cos();
+        for segment in 0..SEGMENTS {
+            let (y, x) = (segment as f64 / SEGMENTS as f64 * std::f64::consts::TAU).sin_cos();
+            vertices.push([radius * across * x, radius * across * y, radius * z]);
+        }
+    }
+    let index = |ring: usize, segment: usize| 2 + (ring - 1) * SEGMENTS + segment % SEGMENTS;
+    let mut triangles = Vec::new();
+    for s in 0..SEGMENTS {
+        triangles.push([0, index(1, s), index(1, s + 1)]);
+        triangles.push([1, index(RINGS - 1, s + 1), index(RINGS - 1, s)]);
+        for r in 1..RINGS - 1 {
+            triangles.push([index(r, s), index(r + 1, s), index(r + 1, s + 1)]);
+            triangles.push([index(r, s), index(r + 1, s + 1), index(r, s + 1)]);
+        }
+    }
+    (vertices, triangles)
+}
+
+fn add_mesh(model: &mut ModelBuilder, (vertices, triangles): (Vertices, Triangles)) -> ObjectId {
+    model
+        .add_mesh_object(|mesh| {
+            mesh.add_vertices(&vertices).add_triangles(&triangles);
+            Ok(())
+        })
+        .unwrap()
+}
+
+fn translation(x: f64, y: f64, z: f64) -> [f64; 16] {
+    Transform([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, x, y, z]).to_column_major_matrix()
+}
+
+fn add_boolean(
+    model: &mut ModelBuilder,
+    base: ObjectId,
+    operation: BooleanOperation,
+    operands: &[(ObjectId, [f64; 16])],
+) -> ObjectId {
+    model
+        .add_booleanshape_object(|shape| {
+            shape.base_object(base, operation);
+            for (operand, transform) in operands {
+                shape.add_boolean_advanced(*operand, |operand| {
+                    operand.transform(transform);
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })
+        .unwrap()
+}
+
+/// Adds a cubic grid of beams, 10 apart, around the origin.
+fn add_lattice(
+    model: &mut ModelBuilder,
+    nodes: u32,
+    configure: impl FnOnce(&mut BeamLatticeBuilder),
+) -> ObjectId {
+    let index = |x, y, z| x + nodes * (y + nodes * z);
+    let middle = f64::from(nodes - 1) * 0.5;
+    let mut vertices = Vec::new();
+    let mut beams = Vec::new();
+    for (z, y, x) in
+        (0..nodes).flat_map(|z| (0..nodes).flat_map(move |y| (0..nodes).map(move |x| (z, y, x))))
+    {
+        vertices.push([x, y, z].map(|e| (f64::from(e) - middle) * 10.0));
+        for end in [[x + 1, y, z], [x, y + 1, z], [x, y, z + 1]] {
+            if end.iter().all(|e| *e < nodes) {
+                beams.push((index(x, y, z), index(end[0], end[1], end[2])));
+            }
+        }
+    }
+    model
+        .add_mesh_object(|mesh| {
+            mesh.add_vertices(&vertices).add_beam_lattice(|lattice| {
+                lattice.radius(1.5).add_beams(&beams);
+                configure(lattice);
+            });
+            Ok(())
+        })
+        .unwrap()
+}
+
+#[test]
+fn test_beams_of_all_kinds() {
+    let caps = [CapMode::Butt, CapMode::Sphere, CapMode::Hemisphere];
+    for transform in [None, Some(&DISTORTION)] {
+        let package = package(transform, |model| {
+            let mut vertices = Vec::new();
+            for i in 0..9 {
+                let y = f64::from(i) * 10.0;
+                vertices.extend([[0.0, y, 0.0], [20.0, y, f64::from(i) * 2.0]]);
+            }
+            model
+                .add_mesh_object(|mesh| {
+                    mesh.add_vertices(&vertices).add_beam_lattice(|lattice| {
+                        lattice.radius(1.0);
+                        for (i, cap_1) in (0..).zip(&caps) {
+                            for (j, cap_2) in (0..).zip(&caps) {
+                                let beam = 3 * i + j;
+                                lattice.add_beam_advanced(2 * beam, 2 * beam + 1, |b| {
+                                    b.radius_1(1.0 + f64::from(j) * 1.5)
+                                        .radius_2(4.0 - f64::from(i) * 1.5)
+                                        .cap_1(cap_1.clone())
+                                        .cap_2(cap_2.clone())
+                                });
+                            }
+                        }
+                    });
+                    Ok(())
+                })
+                .unwrap()
+        });
+        let name = if transform.is_some() {
+            "beams-distorted"
+        } else {
+            "beams"
+        };
+        check(name, &package);
+    }
+}
+
+#[test]
+fn test_clipped_lattices() {
+    for (name, mode) in [
+        ("clipped-inside", ClippingMode::Inside),
+        ("clipped-outside", ClippingMode::Outside),
+    ] {
+        for transform in [None, Some(&DISTORTION)] {
+            let package = package(transform, |model| {
+                let clip = add_mesh(model, ball(17.0));
+                add_lattice(model, 4, |lattice| {
+                    lattice
+                        .clippingmode(mode.clone())
+                        .clippingmesh(clip)
+                        .ballradius(3.0)
+                        .ballmode(BallMode::All);
+                })
+            });
+            check(&format!("{name}-{}", transform.is_some()), &package);
+        }
+    }
+}
+
+#[test]
+fn test_boolean_operations() {
+    for (name, operation) in [
+        ("union", Union),
+        ("difference", Difference),
+        ("intersection", Intersection),
+    ] {
+        for transform in [None, Some(&DISTORTION)] {
+            let package = package(transform, |model| {
+                let base = add_mesh(model, cuboid([-5.0; 3], [5.0; 3]));
+                let ball = add_mesh(model, ball(5.5));
+                let operands = [
+                    (ball, translation(-3.0, -3.0, 2.0)),
+                    (ball, translation(0.0, -4.0, 3.0)),
+                ];
+                add_boolean(model, base, operation, &operands)
+            });
+            check(&format!("{name}-{}", transform.is_some()), &package);
+        }
+    }
+}
+
+/// A box without a ball, cut by many holes, with a clipped lattice inside
+#[test]
+fn test_nested_boolean_with_a_clipped_lattice() {
+    let package = package(None, |model| {
+        let ball = add_mesh(model, ball(16.0));
+        let lattice = add_lattice(model, 4, |lattice| {
+            lattice
+                .clippingmode(ClippingMode::Inside)
+                .clippingmesh(ball);
+        });
+        let slab = add_mesh(model, cuboid([-12.0, -30.0, -30.0], [12.0, 30.0, 30.0]));
+        let hole = add_mesh(model, cuboid([-20.0, -1.0, -1.0], [20.0, 1.0, 1.0]));
+        let slice = add_boolean(
+            model,
+            lattice,
+            Intersection,
+            &[(slab, translation(0.0, 0.0, 0.0))],
+        );
+        let holes: Vec<_> = (0..49)
+            .map(|i| translation(0.0, f64::from(i % 7 - 3) * 5.0, f64::from(i / 7 - 3) * 5.0))
+            .map(|transform| (hole, transform))
+            .collect();
+        let cut = add_boolean(model, slice, Difference, &holes);
+        add_boolean(model, cut, Union, &[(hole, translation(0.0, 0.0, 20.0))])
+    });
+    check("nested", &package);
+}
+
+/// More parts that start and end at the same depth than the shader looks at together
+#[test]
+fn test_parts_at_the_same_place() {
+    for (name, operation) in [("same-union", Union), ("same-intersection", Intersection)] {
+        let package = package(None, |model| {
+            let base = add_mesh(model, cuboid([-5.0; 3], [5.0; 3]));
+            let ball = add_mesh(model, ball(6.0));
+            let operands = [(ball, translation(0.0, 0.0, 0.0)); 40];
+            add_boolean(model, base, operation, &operands)
+        });
+        check(name, &package);
+    }
+}
+
+/// More crossings with one mesh than the shader looks at together
+#[test]
+fn test_many_crossings() {
+    let package = package(None, |model| {
+        let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
+        for i in 0..60 {
+            let x = f64::from(i);
+            let (more, faces) = cuboid([x, 0.0, 0.0], [x + 0.5, 30.0, 30.0]);
+            let first = vertices.len();
+            vertices.extend(more);
+            triangles.extend(faces.iter().map(|face| face.map(|corner| corner + first)));
+        }
+        let slabs = add_mesh(model, (vertices, triangles));
+        let cut = add_mesh(model, cuboid([-1.0, 10.0, 10.0], [55.0, 40.0, 40.0]));
+        let rest = add_boolean(
+            model,
+            slabs,
+            Difference,
+            &[(cut, translation(0.0, 0.0, 0.0))],
+        );
+        // The rays cross all slabs before they reach the ones that are left
+        let front = add_mesh(model, cuboid([-5.0, 0.0, 0.0], [70.0, 31.0, 31.0]));
+        let hollow = add_boolean(
+            model,
+            front,
+            Difference,
+            &[(slabs, translation(0.0, 0.0, 0.0))],
+        );
+        add_boolean(model, rest, Union, &[(slabs, translation(0.0, 0.0, 40.0))]);
+        hollow
+    });
+    check("crossings", &package);
+}
+
+#[test]
+fn test_colors_and_textures() {
+    let some = OptionalResourceIndex::new;
+    for boolean in [false, true] {
+        let package = package(None, |model| {
+            let materials = model.add_base_materials(|group| {
+                group.add_base("red", "#FF0000").add_base("blue", "#0000FF");
+            });
+            let colors = model.add_color_group(|group| {
+                for color in ["#FF0000", "#00FF00", "#0000FF", "#FFFF0080"] {
+                    group.add_color(Color::from_hex(color).unwrap());
+                }
+            });
+            let texture = model
+                .add_texture2d(|texture| {
+                    texture.path(TEXTURE)?.content_type(TextureContentType::Png);
+                    Ok(())
+                })
+                .unwrap();
+            let coordinates = model
+                .add_texture2d_group(|group| {
+                    // Repeats the image
+                    let corners = [(-0.5, 0.0), (2.0, 0.0), (2.0, 1.5), (-0.5, 1.5)];
+                    group.texid(texture).add_tex_coords(&corners);
+                })
+                .unwrap();
+            let layers = model
+                .add_multi_properties(|group| {
+                    group.pids(&[materials, coordinates, colors]);
+                    group.blendmethods_raw("mix multiply");
+                    for corner in 0..4 {
+                        group.add_multi(&[1, corner, corner]);
+                    }
+                })
+                .unwrap();
+
+            let (vertices, triangles) = cuboid([0.0; 3], [10.0; 3]);
+            let cube = model
+                .add_mesh_object(|mesh| {
+                    mesh.add_vertices(&vertices);
+                    for (i, triangle) in triangles.iter().enumerate() {
+                        let group = [materials, colors, coordinates, layers, colors, layers][i / 2];
+                        let corners = if i % 2 == 0 { [0, 1, 2] } else { [0, 2, 3] };
+                        let [a, b, c] = corners.map(|c| if i < 2 { some(0) } else { some(c) });
+                        let group = OptionalResourceId::new(group);
+                        mesh.add_triangle_with_properties(triangle, a, b, c, group);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            if !boolean {
+                return cube;
+            }
+            // Cuts off a corner
+            let cut = add_mesh(model, ball(3.0));
+            add_boolean(
+                model,
+                cube,
+                Difference,
+                &[(cut, translation(0.0, 0.0, 10.0))],
+            )
+        });
+        let scene = Scene::from_package(&package).unwrap();
+        let data = SceneData::new(&scene, &[]).unwrap();
+        for [yaw, pitch] in [
+            [120.0, 30.0],
+            [90.0, 0.0],
+            [0.0, 0.0],
+            [180.0, 0.0],
+            [90.0, 90.0],
+        ] {
+            let settings = Settings::default();
+            let config = ThumbnailConfig::new().with_camera_angles(yaw, pitch);
+            let draw = |renderer: &mut Renderer| draw(renderer, &data, [yaw, pitch], &settings);
+            if let Some(pixels) = with_renderer(draw) {
+                compare(
+                    &format!("colors-{boolean}-{yaw}-{pitch}"),
+                    &scene,
+                    config,
+                    &pixels,
+                );
+            }
+        }
+    }
+}
+
+/// An open and mirrored box, whose inside has the color of back faces
+#[test]
+fn test_back_faces() {
+    let package = package(Some(&DISTORTION), |model| {
+        let (vertices, triangles) = cuboid([0.0; 3], [10.0; 3]);
+        add_mesh(model, (vertices, triangles[4..].to_vec()))
+    });
+    check("back-faces", &package);
+}
+
+/// The same functions in Rust, for the thumbnail, and in WGSL
+#[test]
+fn test_implicit_surfaces() {
+    let scale = TAU / 12.5;
+    let gyroid = from_fn(Bounds::new([0.0; 3], [50.0; 3]), move |p| {
+        let [x, y, z] = p.map(|e| e * scale);
+        (x.sin() * y.cos() + y.sin() * z.cos() + z.sin() * x.cos()).abs() - 0.3
+    });
+    let ball = from_fn(Bounds::new([-20.0; 3], [20.0; 3]), |[x, y, z]| {
+        (x * x + y * y + z * z).sqrt() - 20.0
+    })
+    .with_max_slope(1.0);
+    let place = Transform([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 50.0, 0.0, 50.0]);
+    let orange = threemf2_thumbnail::Rgba([255, 165, 0, 255]);
+    let scene = Scene::new()
+        .with_implicit(gyroid, None)
+        .with_colored_implicit(ball, Some(&place), orange);
+    assert!(matches!(
+        SceneData::new(&scene, &[]),
+        Err(Error::RustSurface)
+    ));
+
+    let surfaces = [
+        ShaderSurface::new(
+            "fn surface_value(p: vec3f) -> f32 {
+                let q = p * (6.283185307 / 12.5);
+                return abs(dot(sin(q), cos(q.yzx))) - 0.3;
+            }",
+            [0.0; 3],
+            [50.0; 3],
+        ),
+        ShaderSurface::new(
+            "fn surface_value(p: vec3f) -> f32 { return length(p) - 20.0; }
+            fn surface_gradient(p: vec3f) -> vec3f { return p; }",
+            [-20.0; 3],
+            [20.0; 3],
+        )
+        .with_max_slope(1.0)
+        .with_gradient()
+        .with_color(255, 165, 0)
+        .with_transform(glam::Mat4::from_translation(glam::Vec3::new(
+            50.0, 0.0, 50.0,
+        ))),
+    ];
+    let data = SceneData::new(&Scene::new(), &surfaces).unwrap();
+    let angles = [Camera::DEFAULT_YAW, Camera::DEFAULT_PITCH];
+    let settings = Settings::default();
+    if let Some(pixels) = with_renderer(|renderer| draw(renderer, &data, angles, &settings)) {
+        compare("implicit", &scene, ThumbnailConfig::new(), &pixels);
+    }
+}
+
+#[test]
+fn test_invalid_surface_code_is_an_error() {
+    let surface = ShaderSurface::new(
+        "fn surface_value(p: vec3f) -> f32 { return x; }",
+        [0.0; 3],
+        [1.0; 3],
+    );
+    let data = SceneData::new(&Scene::new(), &[surface]).unwrap();
+    let result = with_renderer(|renderer| pollster::block_on(renderer.set_scene(&data)));
+    if let Some(result) = result {
+        assert!(
+            matches!(result, Err(Error::InvalidSurface(_))),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_wrong_scenes_are_errors() {
+    assert!(matches!(
+        SceneData::new(&Scene::new(), &[]),
+        Err(Error::Empty)
+    ));
+    let nothing = ShaderSurface::new("", [1.0; 3], [0.0; 3]);
+    let result = SceneData::new(&Scene::new(), &[nothing]);
+    assert!(matches!(result, Err(Error::InvalidBounds)));
+}
+
+/// The camera can be anywhere, also inside of the objects. Perspective shows the same middle.
+#[test]
+fn test_camera_movements() {
+    let package = package(None, |model| add_mesh(model, cuboid([0.0; 3], [10.0; 3])));
+    let scene = Scene::from_package(&package).unwrap();
+    let data = SceneData::new(&scene, &[]).unwrap();
+    let mut camera = Camera::new(&data);
+    camera.fit(1.0);
+    let start = camera;
+    camera.zoom(3.0, glam::Vec2::new(0.25, -0.1));
+    camera.zoom(1.0 / 3.0, glam::Vec2::new(0.25, -0.1));
+    let image = |camera: Camera| {
+        with_renderer(|renderer| {
+            pollster::block_on(renderer.set_scene(&data)).unwrap();
+            let settings = Settings::default();
+            renderer
+                .render_to_pixels([64; 2], &camera, &settings)
+                .unwrap()
+        })
+    };
+    let Some(before) = image(start) else {
+        return;
+    };
+    let different = |after: Vec<u8>| {
+        before
+            .iter()
+            .zip(after)
+            .filter(|(a, b)| a.abs_diff(*b) > 24)
+            .count()
+    };
+    assert!(different(image(camera).unwrap()) < 20);
+
+    camera.set_perspective(true);
+    camera.fit(1.0);
+    let perspective = image(camera).unwrap();
+    let middle = 4 * (32 * 64 + 32);
+    assert_eq!(perspective[middle..middle + 2], before[middle..middle + 2]);
+    assert!(different(perspective) > 100);
+
+    camera.zoom(1000.0, glam::Vec2::ZERO);
+    // Only one side of the cube is left
+    let inside = image(camera).unwrap();
+    assert!(
+        inside
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel != [245, 245, 245, 255])
+    );
+}
+
+/// Smoothing and the wireframe look like in thumbnails
+#[test]
+fn test_smoothing_and_wireframe() {
+    let package = package(None, |model| {
+        let base = add_mesh(model, ball(5.5));
+        let bar = add_mesh(model, cuboid([-1.0, -1.0, -9.0], [1.0, 1.0, 9.0]));
+        model
+            .add_components_object(|components| {
+                components.add_component(base).add_component(bar);
+                Ok(())
+            })
+            .unwrap()
+    });
+    let scene = Scene::from_package(&package).unwrap();
+    let data = SceneData::new(&scene, &[]).unwrap();
+    let angles = [Camera::DEFAULT_YAW, Camera::DEFAULT_PITCH];
+
+    let smooth = Settings {
+        smoothing: 3,
+        ..Default::default()
+    };
+    if let Some(pixels) = with_renderer(|renderer| draw(renderer, &data, angles, &smooth)) {
+        let config = ThumbnailConfig::new().with_smoothing(3);
+        compare("smooth", &scene, config, &pixels);
+    }
+
+    // Lines are placed differently by a fraction of a pixel, so only their number is compared
+    let lines = Settings {
+        wireframe: true,
+        surface: false,
+        ..Default::default()
+    };
+    let Some(pixels) = with_renderer(|renderer| draw(renderer, &data, angles, &lines)) else {
+        return;
+    };
+    let config = ThumbnailConfig::new()
+        .with_dimensions(SIZE, SIZE)
+        .with_wireframe(true)
+        .with_surface(false);
+    let thumbnail = ThumbnailGenerator::new(config).render(&scene).unwrap();
+    let thumbnail = image::load_from_memory(&thumbnail.data).unwrap().to_rgba8();
+    let count = |pixels: &[u8]| {
+        let background = &config.background_color.0;
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| *pixel != background)
+            .count()
+    };
+    let (viewer, thumbnail) = (count(&pixels), count(thumbnail.as_raw()));
+    println!("wireframe: {viewer} and {thumbnail} pixels");
+    assert!(thumbnail > 1000);
+    assert!(
+        viewer.abs_diff(thumbnail) * 4 < thumbnail,
+        "{viewer} and {thumbnail}"
+    );
+}

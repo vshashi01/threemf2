@@ -3,3 +3,5 @@
 *prof.json
 *.etl
 nul
+# The viewer built for the browser
+/threemf2-viewer/web/pkg

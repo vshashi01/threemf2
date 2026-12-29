@@ -57,7 +57,7 @@
 
 ## Project Structure
 
-The workspace has the `threemf2` crate plus `threemf2-tests` (integration tests with large Git LFS data), `threemf2-benches`, `threemf2-thumbnail` and `threemf2-xsd-validation`. `threemf2-fuzz` (fuzz targets, nightly only) is kept out of the workspace.
+The workspace has the `threemf2` crate plus `threemf2-tests` (integration tests with large Git LFS data), `threemf2-benches`, `threemf2-thumbnail`, `threemf2-viewer` (WebGPU viewer for the browser, see its [README](threemf2-viewer/README.md); it reads the scenes of `threemf2-thumbnail` through its `scene-parts` feature) and `threemf2-xsd-validation`. `threemf2-fuzz` (fuzz targets, nightly only) is kept out of the workspace.
 
 - `threemf2/src/model/domain/`: Core 3MF data structures (model, object, mesh, resources, build, beamlattice, slice, material, etc.) and, in submodules, foreign content (`foreign/`, public as `any`, `any_extensions` and `skipped`) and the XML macros (`xml/`)
 - `threemf2/src/model/builder.rs`, `threemf2/src/model/query.rs`: Model builder and query views

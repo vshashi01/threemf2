@@ -1,0 +1,179 @@
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec2, Vec3, Vec4};
+
+use crate::scene_data::{SceneBounds, SceneData};
+
+/// How far to the right the light is, as in the thumbnails.
+const LIGHT_OFFSET: f32 = 0.025;
+
+/// Half of the vertical angle of view with perspective, as a tangent.
+const TAN_HALF_FOV: f32 = 0.3;
+
+/// Space on each side of the model as a fraction of its size, as in the thumbnails.
+const PADDING: f32 = 0.05;
+
+/// A camera that turns around a point.
+///
+/// The angles mean the same as in a [`ThumbnailConfig`](threemf2_thumbnail::ThumbnailConfig).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Camera {
+    /// Point in the middle of the image, relative to the center of the scene.
+    target: Vec3,
+    yaw: f32,
+    pitch: f32,
+    /// Height of what is visible at the target.
+    height: f32,
+    perspective: bool,
+    bounds: SceneBounds,
+}
+
+/// The camera as the shaders see it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct CameraUniform {
+    clip_from_world: Mat4,
+    /// Where the rays start, and 1 in `w` with perspective.
+    eye: Vec4,
+    /// Direction of the ray in the middle. A step of 1 along any ray is a step of 1 in depth. The
+    /// near plane is in `w`.
+    forward: Vec4,
+    /// How the start (or, with perspective, the direction) of the rays changes to the right edge of
+    /// the image. The far plane is in `w`.
+    right: Vec4,
+    /// The same to the top edge. The size of a pixel (with perspective, at a depth of 1) is in `w`.
+    up: Vec4,
+    light: Vec4,
+}
+
+impl Camera {
+    pub const DEFAULT_YAW: f32 = 120.0;
+    pub const DEFAULT_PITCH: f32 = 30.0;
+
+    /// Creates a camera for a scene, with the view that thumbnails have by default. Call
+    /// [`Self::fit`] to show all of the scene.
+    pub fn new(scene: &SceneData) -> Self {
+        Self {
+            target: Vec3::ZERO,
+            yaw: Self::DEFAULT_YAW,
+            pitch: Self::DEFAULT_PITCH,
+            height: 1.0,
+            perspective: false,
+            bounds: *scene.bounds(),
+        }
+    }
+
+    /// Sets the angles in degrees: the yaw around the Z axis, where 90 is the front view, and the
+    /// pitch, which looks down if positive.
+    pub fn set_angles(&mut self, yaw: f32, pitch: f32) {
+        self.yaw = yaw.rem_euclid(360.0);
+        self.pitch = pitch.clamp(-90.0, 90.0);
+    }
+
+    pub fn angles(&self) -> [f32; 2] {
+        [self.yaw, self.pitch]
+    }
+
+    /// Turns the camera around its target, by angles in degrees.
+    pub fn orbit(&mut self, yaw: f32, pitch: f32) {
+        self.set_angles(self.yaw + yaw, self.pitch + pitch);
+    }
+
+    /// Switches between perspective and parallel projection. What is at the target keeps its size.
+    pub fn set_perspective(&mut self, perspective: bool) {
+        self.perspective = perspective;
+    }
+
+    /// Moves the scene in the image, by fractions of the height of the image.
+    pub fn pan(&mut self, right: f32, up: f32) {
+        let [x, y, _] = axes(self.yaw, self.pitch);
+        let limit = Vec3::splat(4.0 * self.bounds.radius());
+        self.target = (self.target - (x * right + y * up) * self.height).clamp(-limit, limit);
+    }
+
+    /// Makes everything larger by a factor. The given point of the image stays where it is: (0, 0) is
+    /// the middle, and 1 is the height of the image.
+    pub fn zoom(&mut self, factor: f32, around: Vec2) {
+        let radius = self.bounds.radius();
+        let height = (self.height / factor).clamp(radius * 1e-4, radius * 40.0);
+        let moved = around * (1.0 - self.height / height);
+        self.height = height;
+        self.pan(moved.x, moved.y);
+    }
+
+    /// Shows the whole scene from the current angles, with some space around it.
+    pub fn fit(&mut self, aspect_ratio: f32) {
+        let axes = axes(self.yaw, self.pitch);
+        let (min, max) = self.bounds.along(self.yaw, self.pitch, axes);
+        let center = 0.5 * (min + max);
+        self.target = axes[0] * center.x + axes[1] * center.y + axes[2] * center.z;
+
+        let size = (max - min) * (1.0 + 2.0 * PADDING);
+        self.height = size.y.max(size.x / aspect_ratio);
+        if self.perspective {
+            // The front of the scene is nearer than the target, which makes it larger
+            self.height += (max.z - min.z) * TAN_HALF_FOV;
+        }
+        if self.height <= 0.0 {
+            self.height = size.z.max(1.0);
+        }
+    }
+
+    pub(crate) fn uniform(&self, width: u32, height: u32) -> CameraUniform {
+        let [right, up, back] = axes(self.yaw, self.pitch);
+        let forward = -back;
+        let half = Vec2::new(width as f32 / height as f32, 1.0) * 0.5 * self.height;
+        let reach = (self.bounds.radius() + self.target.length()) * 1.01;
+
+        let distance = if self.perspective {
+            0.5 * self.height / TAN_HALF_FOV
+        } else {
+            reach
+        };
+        let eye = self.target - forward * distance;
+        let (near, far) = if self.perspective {
+            ((distance - reach).max(distance * 0.05), distance + reach)
+        } else {
+            (0.0, 2.0 * reach)
+        };
+
+        let view = Mat4::from_cols(
+            right.extend(0.0),
+            up.extend(0.0),
+            forward.extend(0.0),
+            Vec4::W,
+        )
+        .transpose()
+            * Mat4::from_translation(-eye);
+        // Without perspective, the rays differ in their start instead of their direction
+        let half = if self.perspective {
+            half / distance
+        } else {
+            half
+        };
+        let mut projection =
+            Mat4::from_diagonal(Vec4::new(half.x.recip(), half.y.recip(), far.recip(), 1.0));
+        if self.perspective {
+            projection.z_axis = Vec4::new(0.0, 0.0, far / (far - near), 1.0);
+            projection.w_axis = Vec4::new(0.0, 0.0, -far * near / (far - near), 0.0);
+        }
+
+        let light = (forward - right * LIGHT_OFFSET).normalize();
+        CameraUniform {
+            clip_from_world: projection * view,
+            eye: eye.extend(self.perspective as u32 as f32),
+            forward: forward.extend(near),
+            right: (right * half.x).extend(far),
+            up: (up * half.y).extend(2.0 * half.y / height as f32),
+            light: light.extend(0.0),
+        }
+    }
+}
+
+/// Returns the directions to the right of the image, to its top and to the camera.
+pub(crate) fn axes(yaw: f32, pitch: f32) -> [Vec3; 3] {
+    let (yaw_sin, yaw_cos) = yaw.to_radians().sin_cos();
+    let (pitch_sin, pitch_cos) = pitch.to_radians().sin_cos();
+    let right = Vec3::new(yaw_sin, -yaw_cos, 0.0);
+    let back = Vec3::new(-yaw_cos * pitch_cos, -yaw_sin * pitch_cos, pitch_sin);
+    [right, back.cross(right), back]
+}

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3MF viewer</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="main.js"></script>
+</head>
+<body>
+<header>
+  <label class="button">Open file<input id="file" type="file" accept=".3mf"></label>
+  <button id="example">Implicit surface</button>
+  <select id="view" aria-label="View">
+    <option value="" selected disabled hidden>View</option>
+    <option value="120,30">Default</option>
+    <option value="90,0">Front</option>
+    <option value="270,0">Back</option>
+    <option value="0,0">Left</option>
+    <option value="180,0">Right</option>
+    <option value="90,90">Top</option>
+    <option value="90,-90">Bottom</option>
+  </select>
+  <button id="fit">Fit</button>
+  <label><input id="perspective" type="checkbox"> Perspective</label>
+  <label><input id="colors" type="checkbox" checked> Model colors</label>
+  <label><input id="surface" type="checkbox" checked> Surface</label>
+  <label><input id="wireframe" type="checkbox"> Wireframe</label>
+</header>
+<main>
+  <canvas id="canvas" tabindex="0" aria-label="3D view. Drag to turn, drag with the right button or Shift to move, scroll to zoom."></canvas>
+  <p id="message" role="status">Open a 3MF file, or drop one here.</p>
+</main>
+</body>
+</html>

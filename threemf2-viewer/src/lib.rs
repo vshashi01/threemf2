@@ -1,0 +1,19 @@
+//! A 3D viewer for 3MF files that runs in the browser with WebGPU.
+//!
+//! It draws the same [`Scene`](threemf2_thumbnail::Scene) as the thumbnails of `threemf2-thumbnail`, with
+//! the same colors and lighting. Meshes are drawn as triangles. Beam lattices, boolean shapes and implicit
+//! surfaces are found by a ray for every pixel, and are never turned into meshes.
+
+mod camera;
+mod error;
+mod renderer;
+mod scene_data;
+mod surface;
+#[cfg(target_arch = "wasm32")]
+mod web;
+
+pub use camera::Camera;
+pub use error::Error;
+pub use renderer::{Renderer, Settings, request_device};
+pub use scene_data::{SceneBounds, SceneData};
+pub use surface::ShaderSurface;

@@ -1,0 +1,71 @@
+# threemf2-viewer
+
+An interactive 3D viewer for 3MF files that runs in the browser, on the GPU.
+
+It shows the same as [`threemf2-thumbnail`](../threemf2-thumbnail) and finds shapes the same way. Only plain
+meshes are drawn as triangles. For everything else, the GPU finds the surface along the ray of every pixel, so
+nothing is turned into a mesh first and curves stay round at every zoom:
+
+- **Beam lattices**: the exact shape of every beam, cap and ball, also when clipped by a mesh
+- **Boolean shapes**: all operations, nested up to 16 levels, also with beam lattices
+- **Implicit surfaces**: a function in WGSL, evaluated by stepping along the ray
+
+Colors, textures, split model files and displacement meshes (with their image as a texture) work as in thumbnails.
+
+## Run it
+
+This needs the WebAssembly target and `wasm-bindgen`, in the version that `Cargo.lock` has:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.131
+cargo run --release -p threemf2-viewer --example serve
+```
+
+Then open <http://localhost:8080>. With a folder as an argument (`-- path/to/models`), its files can be opened with
+a link such as `http://localhost:8080/?file=files/model.3mf`.
+
+The browser needs WebGPU, and only offers it to pages from `localhost` or over HTTPS.
+
+| Control | Mouse | Touch | Keyboard |
+|---|---|---|---|
+| Turn | Drag | One finger | Arrow keys |
+| Move | Drag with the right or middle button, or with Shift | Two fingers | |
+| Zoom | Wheel | Two fingers | `+` and `-` |
+| Fit | Double click | | `f` |
+
+## Use it in a page
+
+`examples/serve.rs` builds the module into `web/pkg`. [`web/main.js`](web/main.js) is a complete example.
+
+```js
+import init, { Viewer } from "./pkg/threemf2_viewer.js";
+
+await init();
+const viewer = await Viewer.create(canvas);
+await viewer.load(new Uint8Array(await file.arrayBuffer()));
+viewer.orbit(20, 0);
+viewer.render();
+```
+
+Wait for `load` before calling anything else: the viewer cannot be used while it loads.
+
+## Implicit surfaces
+
+A surface is WGSL code with a function that is negative inside the solid, and a box to search:
+
+```js
+const ball = "fn surface_value(p: vec3f) -> f32 { return length(p) - 20.0; }";
+await viewer.loadSurface(ball, [-20, -20, -20], [20, 20, 20], 1);
+```
+
+The last argument is the most that the value changes per unit of distance. With it, the steps are as long as the
+value allows and no detail is missed. Without it they have a fixed length, and thin parts can be skipped.
+
+In Rust, `ShaderSurface` also takes a transform, colors and gradients. The surfaces of `threemf2-thumbnail` that are
+Rust functions cannot run on the GPU, and `SceneData::new` returns an error for them.
+
+## Tests
+
+`cargo test -p threemf2-viewer` compares images with those of `threemf2-thumbnail`. Without a GPU, these tests are
+skipped. To look at the images, set `VIEWER_TEST_IMAGES` to a folder. `examples/compare.rs` does the same for files.

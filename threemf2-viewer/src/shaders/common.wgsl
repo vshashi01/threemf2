@@ -1,0 +1,275 @@
+// What all shaders share: the camera, the scene, colors and light.
+//
+// The scene is one buffer of words, packed by `scene_data.rs`. Position 0 stands for data that is
+// left out.
+
+struct Camera {
+    clip_from_world: mat4x4f,
+    // Where the rays start; `w` is 1 with perspective
+    eye: vec4f,
+    // `w` is the near plane
+    forward: vec4f,
+    // `w` is the far plane
+    right: vec4f,
+    // `w` is the size of a pixel, at a depth of 1 with perspective
+    up: vec4f,
+    light: vec4f,
+}
+
+struct Settings {
+    size: vec2f,
+    // Width of the lines of the wireframe in pixels
+    line_width: f32,
+    // 1 to use the colors of the model
+    model_colors: u32,
+    mesh_color: vec4f,
+    back_face_color: vec4f,
+    lattice_color: vec4f,
+    wireframe_color: vec4f,
+}
+
+struct Globals {
+    camera: Camera,
+    settings: Settings,
+}
+
+@group(0) @binding(0) var<uniform> globals: Globals;
+@group(0) @binding(1) var<storage, read> words: array<u32>;
+
+const OBJECT_SIZE: u32 = 49u;
+const NONE: u32 = 0xffffffffu;
+const FAR_AWAY: f32 = 1e30;
+
+const HAS_COLOR: u32 = 1u;
+const MIRRORED: u32 = 2u;
+const KEEP_INSIDE: u32 = 4u;
+const LATTICE_COLOR: u32 = 8u;
+
+fn read_f32(i: u32) -> f32 {
+    return bitcast<f32>(words[i]);
+}
+
+fn read_vec3(i: u32) -> vec3f {
+    return vec3f(read_f32(i), read_f32(i + 1u), read_f32(i + 2u));
+}
+
+fn read_vec4(i: u32) -> vec4f {
+    return vec4f(read_vec3(i), read_f32(i + 3u));
+}
+
+// ---- Objects. An object is given by the position of its record
+
+fn object_position(index: u32) -> u32 {
+    return index * OBJECT_SIZE;
+}
+
+fn object_min(o: u32) -> vec3f { return read_vec3(o + 24u); }
+fn object_max(o: u32) -> vec3f { return read_vec3(o + 27u); }
+fn object_flags(o: u32) -> u32 { return words[o + 31u]; }
+fn object_data(o: u32) -> u32 { return words[o + 32u]; }
+fn object_nodes(o: u32) -> u32 { return words[o + 33u]; }
+fn object_paint(o: u32) -> u32 { return words[o + 34u]; }
+fn clip_triangles(o: u32) -> u32 { return words[o + 35u]; }
+fn clip_nodes(o: u32) -> u32 { return words[o + 36u]; }
+fn clip_paint(o: u32) -> u32 { return words[o + 37u]; }
+
+// The first matrix goes from the coordinates of the object to those around it, the second one back
+const OUTWARD: u32 = 0u;
+const INWARD: u32 = 12u;
+
+fn transform_point(matrix: u32, p: vec3f) -> vec3f {
+    let q = vec4f(p, 1.0);
+    return vec3f(
+        dot(read_vec4(matrix), q),
+        dot(read_vec4(matrix + 4u), q),
+        dot(read_vec4(matrix + 8u), q),
+    );
+}
+
+fn transform_vector(matrix: u32, v: vec3f) -> vec3f {
+    return vec3f(
+        dot(read_vec3(matrix), v),
+        dot(read_vec3(matrix + 4u), v),
+        dot(read_vec3(matrix + 8u), v),
+    );
+}
+
+// Converts a normal of the object to the coordinates around it. The result is not normalized.
+fn transform_normal(o: u32, n: vec3f) -> vec3f {
+    let m = o + INWARD;
+    return read_vec3(m) * n.x + read_vec3(m + 4u) * n.y + read_vec3(m + 8u) * n.z;
+}
+
+// ---- Rays. The parameter is the depth in front of the camera, in the coordinates of any object
+
+struct Ray {
+    origin: vec3f,
+    direction: vec3f,
+}
+
+fn pixel_ray(position: vec4f) -> Ray {
+    let camera = globals.camera;
+    let x = 2.0 * position.x / globals.settings.size.x - 1.0;
+    let y = 1.0 - 2.0 * position.y / globals.settings.size.y;
+    let offset = camera.right.xyz * x + camera.up.xyz * y;
+    if camera.eye.w == 0.0 {
+        return Ray(camera.eye.xyz + offset, camera.forward.xyz);
+    }
+    return Ray(camera.eye.xyz, camera.forward.xyz + offset);
+}
+
+fn near_plane() -> f32 { return globals.camera.forward.w; }
+fn far_plane() -> f32 { return globals.camera.right.w; }
+
+// A ray in the coordinates of an object, whose origin is moved by `shift` to be near the object.
+struct LocalRay {
+    origin: vec3f,
+    direction: vec3f,
+    shift: f32,
+}
+
+fn to_local(ray: LocalRay, o: u32) -> LocalRay {
+    let origin = transform_point(o + INWARD, ray.origin);
+    let direction = transform_vector(o + INWARD, ray.direction);
+    let shift = -dot(origin, direction) / dot(direction, direction);
+    return LocalRay(origin + direction * shift, direction, ray.shift + shift);
+}
+
+fn world_ray(position: vec4f) -> LocalRay {
+    let ray = pixel_ray(position);
+    return LocalRay(ray.origin, ray.direction, 0.0);
+}
+
+// Returns the value for the depth buffer.
+fn depth_value(t: f32) -> f32 {
+    let far = far_plane();
+    if globals.camera.eye.w == 0.0 {
+        return clamp(t / far, 0.0, 1.0);
+    }
+    let near = near_plane();
+    return clamp(far * (t - near) / ((far - near) * t), 0.0, 1.0);
+}
+
+// Returns the direction from the camera to a point.
+fn view_direction(world: vec3f) -> vec3f {
+    let camera = globals.camera;
+    if camera.eye.w == 0.0 {
+        return camera.forward.xyz;
+    }
+    return normalize(world - camera.eye.xyz);
+}
+
+fn pixel_size(world: vec3f) -> f32 {
+    let camera = globals.camera;
+    if camera.eye.w == 0.0 {
+        return camera.up.w;
+    }
+    return camera.up.w * max(dot(world - camera.eye.xyz, camera.forward.xyz), near_plane());
+}
+
+// A stretch of a ray. It is empty if the start is not before the end.
+struct Span {
+    start: f32,
+    end: f32,
+}
+
+const EMPTY: Span = Span(FAR_AWAY, -FAR_AWAY);
+
+// Returns the stretch of a ray inside a box.
+fn box_span(ray: LocalRay, low: vec3f, high: vec3f) -> Span {
+    let direction = select(ray.direction, vec3f(1e-20), abs(ray.direction) < vec3f(1e-20));
+    let a = (low - ray.origin) / direction;
+    let b = (high - ray.origin) / direction;
+    let near = min(a, b);
+    let far = max(a, b);
+    return Span(max(near.x, max(near.y, near.z)), min(far.x, min(far.y, far.z)));
+}
+
+// ---- Light, the same as in `lighting.rs` of the thumbnails
+
+const HIGHLIGHT: f32 = 0.3;
+
+fn shade(color: vec3f, normal: vec3f, view: vec3f) -> vec4f {
+    let n = normalize(normal);
+    let light = globals.camera.light.xyz;
+    let diffuse = max(dot(n, -light), 0.0);
+    var specular = 0.0;
+    if diffuse > 0.0 {
+        specular = HIGHLIGHT * pow(max(dot(reflect(light, n), -view), 0.0), 32.0);
+    }
+    return vec4f(min(color * (0.15 + diffuse + specular), vec3f(1.0)), 1.0);
+}
+
+// Returns a normal that can be used, facing the camera if there is none.
+fn usable_normal(normal: vec3f, view: vec3f) -> vec3f {
+    let length_squared = dot(normal, normal);
+    if length_squared > 0.0 && length_squared < 1e38 {
+        return normal;
+    }
+    return -view;
+}
+
+struct RayOut {
+    @location(0) color: vec4f,
+    @builtin(frag_depth) depth: f32,
+}
+
+// ---- Boxes around the objects that are found by rays
+
+// Returns a corner of a side of a box, for the 36 vertices of its triangles. Sides that face the
+// camera are left out, so that every pixel is only drawn once, also with the camera inside.
+//
+// `center` and the half axes are in world space.
+fn box_vertex(vertex: u32, center: vec3f, axes: mat3x3f) -> vec4f {
+    let axis = vertex / 12u;
+    let side = select(-1.0, 1.0, (vertex / 6u) % 2u == 1u);
+    let corner = array<vec2f, 6>(
+        vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
+        vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0),
+    )[vertex % 6u];
+
+    let out = axes[axis];
+    let u = axes[(axis + 1u) % 3u];
+    let v = axes[(axis + 2u) % 3u];
+    let middle = center + out * side;
+    // The box can be skewed, so its sides are not across the axes
+    var normal = cross(u, v);
+    normal = normal * (select(-1.0, 1.0, dot(normal, out) > 0.0) * side);
+    let camera = globals.camera;
+    var view = camera.forward.xyz;
+    if camera.eye.w != 0.0 {
+        view = middle - camera.eye.xyz;
+    }
+    if dot(normal, view) <= 0.0 {
+        return vec4f(0.0, 0.0, -1.0, 1.0);
+    }
+
+    var position = camera.clip_from_world * vec4f(middle + u * corner.x + v * corner.y, 1.0);
+    // Only the depth found by the ray counts
+    position.z = min(position.z, position.w);
+    return position;
+}
+
+struct BoxOut {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(flat) object: u32,
+    @location(1) @interpolate(flat) item: u32,
+}
+
+@vertex
+fn vertex_object_box(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) instance: u32,
+) -> BoxOut {
+    let o = object_position(instance);
+    let low = object_min(o);
+    let high = object_max(o);
+    let half_size = 0.5 * (high - low);
+    let center = transform_point(o + OUTWARD, 0.5 * (low + high));
+    let axes = mat3x3f(
+        transform_vector(o + OUTWARD, vec3f(half_size.x, 0.0, 0.0)),
+        transform_vector(o + OUTWARD, vec3f(0.0, half_size.y, 0.0)),
+        transform_vector(o + OUTWARD, vec3f(0.0, 0.0, half_size.z)),
+    );
+    return BoxOut(box_vertex(vertex, center, axes), o, 0u);
+}

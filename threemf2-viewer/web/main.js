@@ -1,0 +1,248 @@
+import init, { Viewer } from "./pkg/threemf2_viewer.js";
+
+const element = (id) => document.getElementById(id);
+const canvas = element("canvas");
+
+// How much larger the image is drawn to smooth it, once nothing moves anymore
+const SMOOTHING = 3;
+// While something moves, the image gets coarser until it can be drawn in this time
+const FRAME_TIME = 25;
+const SETTLE_TIME = 150;
+
+let viewer;
+// The viewer cannot be used while it loads or draws. Changes are kept until it is ready
+let busy = true;
+let changes = [];
+let scale = 1;
+let lastChange = 0;
+let isSmooth = true;
+// The first image of a scene takes longer, as the browser prepares the shaders for it
+let isFirst = true;
+
+function showMessage(text, isError = false) {
+  element("message").textContent = text;
+  element("message").classList.toggle("error", isError);
+}
+
+/// Changes something in the view, and draws it again.
+function change(apply) {
+  changes.push(apply);
+  lastChange = performance.now();
+  isSmooth = false;
+}
+
+function resize(scale) {
+  const pixels = window.devicePixelRatio * scale;
+  const width = Math.max(1, Math.round(canvas.clientWidth * pixels));
+  const height = Math.max(1, Math.round(canvas.clientHeight * pixels));
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+}
+
+async function draw() {
+  const settled = performance.now() - lastChange > SETTLE_TIME;
+  if (!busy && (changes.length > 0 || (settled && !isSmooth))) {
+    busy = true;
+    try {
+      const start = performance.now();
+      const smooth = settled && changes.length === 0;
+      changes.splice(0).forEach((apply) => apply(viewer));
+      resize(smooth ? 1 : scale);
+      viewer.setSmoothing(smooth ? SMOOTHING : 1);
+      viewer.render();
+      await viewer.finished();
+      if (smooth) {
+        isSmooth = true;
+      } else if (isFirst) {
+        isFirst = false;
+      } else {
+        const time = performance.now() - start;
+        // The time grows with the number of pixels
+        const factor = Math.sqrt(FRAME_TIME / Math.max(time, 1));
+        scale = Math.min(1, Math.max(0.2, scale * Math.min(1.1, factor)));
+      }
+    } catch (error) {
+      showMessage(`Drawing failed: ${error.message ?? error}`, true);
+    }
+    busy = false;
+  }
+  requestAnimationFrame(draw);
+}
+
+/// Shows something new. `load` gets the viewer and returns a promise.
+async function show(name, load) {
+  if (busy && !viewer) return;
+  while (busy) await new Promise(requestAnimationFrame);
+  busy = true;
+  showMessage(`Loading ${name}…`);
+  // Lets the browser show the message first
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  try {
+    resize(1);
+    await load(viewer);
+    scale = 1;
+    isFirst = true;
+    showMessage("");
+    document.title = `${name} – 3MF viewer`;
+  } catch (error) {
+    showMessage(`${name}: ${error.message ?? error}`, true);
+  }
+  busy = false;
+  change(() => {});
+}
+
+const openFile = (file) =>
+  show(file.name, async (viewer) =>
+    viewer.load(new Uint8Array(await file.arrayBuffer())),
+  );
+
+// ---- The bar at the top
+
+element("file").addEventListener("change", ({ target }) => {
+  if (target.files[0]) openFile(target.files[0]);
+  // The same file can be opened again
+  target.value = "";
+});
+
+// A ball of a gyroid whose walls get thicker to the top. The GPU evaluates it for every pixel.
+// The value never changes by more than 1 per unit, which lets it find even the thinnest edges
+const GYROID = `
+fn surface_value(p: vec3f) -> f32 {
+    let q = p * (6.283185307 / 12.5);
+    let wall = 0.15 + 0.6 * p.z / 50.0;
+    return max(abs(dot(sin(q), cos(q.yzx))) - wall, length(p - 25.0) - 25.0);
+}`;
+element("example").addEventListener("click", () =>
+  show("Gyroid", (viewer) => viewer.loadSurface(GYROID, [0, 0, 0], [50, 50, 50], 1)),
+);
+
+element("view").addEventListener("change", ({ target }) => {
+  const [yaw, pitch] = target.value.split(",").map(Number);
+  change((viewer) => viewer.setView(yaw, pitch));
+  target.value = "";
+});
+element("fit").addEventListener("click", () => change((viewer) => viewer.fit()));
+
+for (const [id, set] of [
+  ["perspective", "setPerspective"],
+  ["colors", "setModelColors"],
+  ["surface", "setSurface"],
+  ["wireframe", "setWireframe"],
+]) {
+  element(id).addEventListener("change", ({ target }) =>
+    change((viewer) => viewer[set](target.checked)),
+  );
+}
+
+// ---- The canvas
+
+const pointers = new Map();
+
+/// Returns the middle of all fingers and how far they are apart.
+function grip() {
+  const points = [...pointers.values()];
+  const x = points.reduce((sum, p) => sum + p.x, 0) / points.length;
+  const y = points.reduce((sum, p) => sum + p.y, 0) / points.length;
+  const spread = points.length > 1
+    ? Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y)
+    : 0;
+  return { x, y, spread };
+}
+
+/// Returns a point as fractions of the height of the canvas, from its middle.
+function fromMiddle(x, y) {
+  const box = canvas.getBoundingClientRect();
+  return [
+    (x - box.left - box.width / 2) / box.height,
+    (box.top + box.height / 2 - y) / box.height,
+  ];
+}
+
+canvas.addEventListener("pointerdown", (event) => {
+  canvas.setPointerCapture(event.pointerId);
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+});
+for (const type of ["pointerup", "pointercancel"]) {
+  canvas.addEventListener(type, (event) => pointers.delete(event.pointerId));
+}
+canvas.addEventListener("pointermove", (event) => {
+  if (!pointers.has(event.pointerId)) return;
+  const before = grip();
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  const after = grip();
+  const [dx, dy] = [after.x - before.x, after.y - before.y];
+
+  const moves = pointers.size > 1 || event.shiftKey || (event.buttons & 6) !== 0;
+  if (!moves) {
+    change((viewer) => viewer.orbit(-dx * 0.4, dy * 0.4));
+    return;
+  }
+  const height = canvas.clientHeight;
+  change((viewer) => viewer.pan(dx / height, -dy / height));
+  if (before.spread > 0 && after.spread > 0) {
+    const factor = after.spread / before.spread;
+    change((viewer) => viewer.zoom(factor, ...fromMiddle(after.x, after.y)));
+  }
+});
+canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+canvas.addEventListener("wheel", (event) => {
+  event.preventDefault();
+  const lines = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 30;
+  const factor = Math.exp(-event.deltaY * lines * 0.0015);
+  const point = fromMiddle(event.clientX, event.clientY);
+  change((viewer) => viewer.zoom(factor, ...point));
+}, { passive: false });
+canvas.addEventListener("dblclick", () => change((viewer) => viewer.fit()));
+
+canvas.addEventListener("keydown", (event) => {
+  const step = 10;
+  const actions = {
+    ArrowLeft: (viewer) => viewer.orbit(step, 0),
+    ArrowRight: (viewer) => viewer.orbit(-step, 0),
+    ArrowUp: (viewer) => viewer.orbit(0, -step),
+    ArrowDown: (viewer) => viewer.orbit(0, step),
+    "+": (viewer) => viewer.zoom(1.25, 0, 0),
+    "-": (viewer) => viewer.zoom(0.8, 0, 0),
+    f: (viewer) => viewer.fit(),
+  };
+  const action = event.ctrlKey || event.metaKey ? undefined : actions[event.key];
+  if (action) {
+    event.preventDefault();
+    change(action);
+  }
+});
+
+document.addEventListener("dragover", (event) => event.preventDefault());
+document.addEventListener("drop", (event) => {
+  event.preventDefault();
+  if (event.dataTransfer.files[0]) openFile(event.dataTransfer.files[0]);
+});
+new ResizeObserver(() => change(() => {})).observe(canvas);
+
+// ---- Start
+
+try {
+  await init();
+  if (!navigator.gpu) {
+    throw new Error("this browser has no WebGPU, or the page was not opened over HTTPS or localhost");
+  }
+  resize(1);
+  viewer = await Viewer.create(canvas);
+  busy = false;
+  requestAnimationFrame(draw);
+
+  // For links to a file on the same server: ?file=path/to/model.3mf
+  const link = new URLSearchParams(location.search).get("file");
+  if (link) {
+    const url = new URL(link, location.href);
+    if (url.origin !== location.origin) throw new Error("only files of this server can be linked");
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`${link} cannot be loaded (${response.status})`);
+    const name = url.pathname.split("/").pop();
+    await openFile(new File([await response.blob()], name));
+  }
+} catch (error) {
+  showMessage(`The viewer cannot start: ${error.message ?? error}`, true);
+}
