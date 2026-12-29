@@ -376,6 +376,11 @@ impl Viewer {
     pub fn set_background(&mut self, r: u8, g: u8, b: u8) {
         self.settings.background_color = [r, g, b];
     }
+
+    #[wasm_bindgen(js_name = setWireframeColor)]
+    pub fn set_wireframe_color(&mut self, r: u8, g: u8, b: u8) {
+        self.settings.wireframe_color = [r, g, b];
+    }
 }
 
 impl Viewer {

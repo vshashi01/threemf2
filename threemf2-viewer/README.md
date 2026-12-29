@@ -35,6 +35,8 @@ The browser needs WebGPU, and only offers it to pages from `localhost` or over H
 | Select | Click, or Ctrl and click for several | Tap | `Esc` for nothing |
 | Look at the selection, or everything | Double click | Double tap | `f` |
 
+The page is light or dark like the system, unless another theme is chosen in the bar.
+
 ## Modes
 
 - **Build** shows the final result: every item of the build at its place, with beam lattices clipped and boolean

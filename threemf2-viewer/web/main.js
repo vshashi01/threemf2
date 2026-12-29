@@ -326,6 +326,39 @@ for (const [id, set] of [
   );
 }
 
+// ---- Light and dark
+
+const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+
+/// Gives the 3D view the colors of the page.
+function applyTheme() {
+  const theme = element("theme").value;
+  document.documentElement.dataset.theme = theme;
+  const isDark = theme === "dark" || (theme === "auto" && systemTheme.matches);
+  const background = getComputedStyle(document.body).backgroundColor.match(/\d+/g).map(Number);
+  // On surfaces, black lines are easy to see in both
+  const lines = isDark && !element("surface").checked ? [210, 210, 215] : [0, 0, 0];
+  change((viewer) => {
+    viewer.setBackground(...background.slice(0, 3));
+    viewer.setWireframeColor(...lines);
+  });
+}
+
+element("theme").value = document.documentElement.dataset.theme ?? "auto";
+// Something else may have been stored
+if (element("theme").selectedIndex < 0) element("theme").value = "auto";
+element("theme").addEventListener("change", ({ target }) => {
+  applyTheme();
+  try {
+    localStorage.setItem("theme", target.value);
+  } catch {
+    // It is only used until the page is closed then
+  }
+});
+systemTheme.addEventListener("change", applyTheme);
+element("surface").addEventListener("change", applyTheme);
+applyTheme();
+
 // ---- The canvas
 
 const pointers = new Map();

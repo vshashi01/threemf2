@@ -4,6 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>3MF viewer</title>
+<script>
+  // Before anything is drawn, so that the page does not start in the wrong colors
+  try {
+    document.documentElement.dataset.theme = localStorage.getItem("theme") ?? "auto";
+  } catch {
+    // The browser does not let the page store anything
+  }
+</script>
 <link rel="stylesheet" href="style.css">
 <script type="module" src="main.js"></script>
 </head>
@@ -40,6 +48,13 @@
   <label><input id="colors" type="checkbox" checked> Model colors</label>
   <label><input id="surface" type="checkbox" checked> Surface</label>
   <label><input id="wireframe" type="checkbox"> Wireframe</label>
+  <label>Theme
+    <select id="theme">
+      <option value="auto" selected>System</option>
+      <option value="light">Light</option>
+      <option value="dark">Dark</option>
+    </select>
+  </label>
 </header>
 <main>
   <nav id="tree" aria-label="Objects"></nav>
