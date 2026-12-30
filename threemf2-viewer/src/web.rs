@@ -28,6 +28,12 @@ const OPEN_EDGE_COLOR: [u8; 3] = [255, 225, 0];
 /// Red, as it is common in software for 3D printing. Thumbnails use gray.
 const BACK_FACE_COLOR: [u8; 3] = [220, 30, 30];
 
+/// Returns the version of this crate.
+#[wasm_bindgen]
+pub fn version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
 /// How long the axes at the origin are on the page.
 const AXES_LENGTH: f32 = 70.0;
 

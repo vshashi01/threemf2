@@ -40,7 +40,8 @@ missing.
 
 The toolbar has what changes the view: where to look from, what to display, the selection, see-through, the section and
 the ruler. The gear opens the settings: the theme, axes, grid, scale, highlights and build platform. The browser
-remembers whether they are open.
+remembers whether they are open. The icon next to it shows the version of the viewer and which 3MF specifications it
+supports.
 
 The cube in the corner shows from where the camera looks. Click a side, edge or corner of it to look from there, or
 drag it to turn the view. The zoom stays the same if you changed it. Otherwise, everything is fitted into the view.

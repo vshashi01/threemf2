@@ -29,6 +29,7 @@
   <symbol id="icon-indicate" viewBox="0 0 24 24"><path d="M3 15l8-4 10 5-8 5z"/><path d="M12 15.5V3M8.5 6.5L12 3l3.5 3.5"/></symbol>
   <symbol id="icon-save" viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/></symbol>
   <symbol id="icon-graph" viewBox="0 0 24 24"><path d="M3 4h6v5H3zM3 15h6v5H3zM15 9.5h6v5h-6zM9 6.5c4 0 2 5.5 6 5.5M9 17.5c4 0 2-5.5 6-5.5"/></symbol>
+  <symbol id="icon-about" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.1"/></symbol>
   <symbol id="icon-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M10.3 3h3.4l.5 2.6 1.9 1.1 2.5-.9 1.7 2.9-2 1.7v2.2l2 1.7-1.7 2.9-2.5-.9-1.9 1.1-.5 2.6h-3.4l-.5-2.6-1.9-1.1-2.5.9-1.7-2.9 2-1.7v-2.2l-2-1.7 1.7-2.9 2.5.9 1.9-1.1z"/></symbol>
 </svg>
 <header>
@@ -56,6 +57,7 @@
   <button id="save" class="tool menu-button" popovertarget="save-menu" title="Save as image" aria-label="Save as image" disabled><svg class="icon"><use href="#icon-save"/></svg></button>
   <button id="graph-toggle" class="tool" aria-controls="graph" aria-expanded="false" title="Nodes: what the file is made of, and what uses what" aria-label="Nodes"><svg class="icon"><use href="#icon-graph"/></svg></button>
   <button id="settings-toggle" class="tool" aria-controls="settings" aria-expanded="false" aria-label="Settings" title="Settings"><svg class="icon"><use href="#icon-settings"/></svg></button>
+  <button id="about-button" class="tool" aria-haspopup="dialog" aria-label="About" title="About"><svg class="icon"><use href="#icon-about"/></svg></button>
 </header>
 <form id="view-menu" class="menu" popover aria-label="Look from">
   <button type="button" value="120,30">Default</button>
@@ -242,5 +244,34 @@
     </section>
   </aside>
 </main>
+<dialog id="about" aria-labelledby="about-name">
+  <form method="dialog"><button class="tool" aria-label="Close" title="Close">✕</button></form>
+  <h1 id="about-name">Threemf2-Viewer</h1>
+  <p id="about-version" hidden></p>
+  <p>An interactive 3D viewer for 3MF files that runs in the browser. Files are read on your computer and are not uploaded.</p>
+  <h2>Supported 3MF specifications</h2>
+  <div class="table">
+    <table>
+      <thead><tr><th scope="col">Specification</th><th scope="col">Up to version</th><th scope="col">In the viewer</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Core</th><td>1.3.0</td><td>Shown</td></tr>
+        <tr><th scope="row">Triangle Set</th><td>Core 1.3.0</td><td>Read, but not shown</td></tr>
+        <tr><th scope="row">Production</th><td>1.1.2</td><td>Shown, also models that are split into several files</td></tr>
+        <tr><th scope="row">Beam Lattice</th><td>1.2.0</td><td>Shown with balls and clipping, without representation meshes</td></tr>
+        <tr><th scope="row">Boolean Operations</th><td>1.1.1</td><td>Shown</td></tr>
+        <tr><th scope="row">Slice</th><td>1.0.2</td><td>Shown in the Slices mode</td></tr>
+        <tr><th scope="row">Materials and Properties</th><td>1.2.1</td><td>Colors and textures are shown, display properties such as metallic are not</td></tr>
+        <tr><th scope="row">Displacement</th><td>1.0.0</td><td>The image is shown on the surface, which is not displaced</td></tr>
+        <tr><th scope="row">Toolpath</th><td>1.0.0</td><td>Shown in the Toolpaths mode</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Content of other extensions is ignored, and listed as a problem of the file.</p>
+  <p>
+    <a href="https://github.com/vshashi01/threemf2" target="_blank" rel="noopener">Source code</a> ·
+    <a href="https://3mf.io/spec/" target="_blank" rel="noopener">3MF specifications</a> ·
+    License: MIT or Apache-2.0
+  </p>
+</dialog>
 </body>
 </html>

@@ -1,4 +1,4 @@
-import init, { Viewer } from "./pkg/threemf2_viewer.js";
+import init, { Viewer, version } from "./pkg/threemf2_viewer.js";
 import { createGraphView } from "./graph-view.js";
 import { createIndicator } from "./indicator.js";
 import { FileLoader } from "./loader.js";
@@ -1508,6 +1508,18 @@ document.addEventListener("drop", (event) => {
 });
 new ResizeObserver(() => change(() => {})).observe(canvas);
 
+// ---- About
+
+const about = element("about");
+element("about-button").addEventListener("click", () => about.showModal());
+about.addEventListener("click", (event) => {
+  // The backdrop belongs to the dialog, but is outside of its box
+  const box = about.getBoundingClientRect();
+  const isInside =
+    event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+  if (event.target === about && !isInside) about.close();
+});
+
 // ---- Start
 
 /// Tells why nothing can be drawn in this browser, or nothing if it can.
@@ -1526,7 +1538,7 @@ async function findGpuProblem() {
 
 /// Turns off everything that needs the viewer. Only the message can still be used.
 function disablePage() {
-  for (const part of document.querySelectorAll("header, #tree-panel, #settings, #graph, #canvas")) part.inert = true;
+  for (const part of document.querySelectorAll("header > :not(#about-button), #tree-panel, #settings, #graph, #canvas")) part.inert = true;
 }
 
 // First, as the rest does not have to be downloaded without it
@@ -1535,6 +1547,8 @@ try {
   if (gpuProblem) throw new Error(gpuProblem);
   wasmModule = await WebAssembly.compileStreaming(fetch(new URL("pkg/threemf2_viewer_bg.wasm", import.meta.url)));
   await init({ module_or_path: wasmModule });
+  element("about-version").textContent = `Version ${version()}`;
+  element("about-version").hidden = false;
   resize(1);
   viewer = await Viewer.create(canvas);
   busy = false;

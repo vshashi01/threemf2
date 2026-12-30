@@ -151,6 +151,27 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 #graph-info div { display: flex; gap: 6px; }
 #graph-info dt { color: var(--muted); }
 #graph-info dd { margin: 0; overflow-wrap: anywhere; }
+#about {
+  width: min(640px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 20px 24px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
+}
+#about::backdrop { background: rgb(0 0 0 / 0.45); }
+#about form { float: right; }
+#about h1 { margin: 0; font-size: 22px; }
+#about h2 { margin: 18px 0 6px; font-size: 15px; }
+#about p { margin: 8px 0; }
+#about-version { color: var(--muted); }
+#about a { color: var(--focus); }
+#about .table { overflow-x: auto; }
+#about table { width: 100%; border-collapse: collapse; }
+#about :is(th, td) { padding: 5px 12px 5px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+#about thead th { color: var(--muted); font-weight: 600; }
 /* The controls of tools, which stay open next to the view, unlike menus */
 #floating {
   position: absolute;
