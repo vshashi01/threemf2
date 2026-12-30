@@ -10,6 +10,8 @@ const SIDES = [
   ["Bottom", [0, 0, -1], [1, 0, 0], [0, 1, 0]],
 ];
 
+const AXES = ["x", "y", "z"];
+
 const radians = (degrees) => (degrees * Math.PI) / 180;
 const degrees = (radians) => (radians * 180) / Math.PI;
 
@@ -56,6 +58,25 @@ export function createViewCube(element, { turnTo, orbit }) {
     side.append(label);
     cube.append(side);
   }
+  // The axes start at the corner with the smallest coordinates, slightly outside of the cube
+  const start = "calc(var(--cube) / -2 - 1px)";
+  const labels = AXES.map((name, axis) => {
+    const directions = [0, 1, 2].map((i) => [0, 1, 2].map((j) => Number((axis + i) % 3 === j)));
+    const [along, u, v] = directions;
+    // Two strips across each other, as one is not visible from its side
+    for (const sides of [[u, v], [v, u]]) {
+      const line = document.createElement("div");
+      line.className = `axis axis-${name}`;
+      line.style.transform = `translate3d(${start}, ${start}, ${start}) ${matrix(along, ...sides)} translateY(-50%)`;
+      cube.append(line);
+    }
+    const label = document.createElement("b");
+    label.className = `axis-${name}`;
+    label.textContent = name.toUpperCase();
+    cube.append(label);
+    const place = along.map((value) => (value ? "calc(var(--cube) * 0.86)" : start));
+    return [label, `translate3d(${place})`];
+  });
   element.replaceChildren(cube);
 
   const highlight = (direction) => {
@@ -110,5 +131,10 @@ export function createViewCube(element, { turnTo, orbit }) {
     // `toFixed` avoids exponents
     const column = (axis) => [right, down, back].map((row) => row[axis].toFixed(5));
     cube.style.transform = matrix(column(0), column(1), column(2));
+    // The labels always face the viewer
+    const upright = matrix(...[right, down, back].map((row) => row.map((value) => value.toFixed(5))));
+    for (const [label, place] of labels) {
+      label.style.transform = `${place} ${upright} translate(-50%, -50%)`;
+    }
   };
 }

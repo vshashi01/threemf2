@@ -32,6 +32,9 @@ struct Settings {
     // The plane of the section view: its normal, which points to the side that is cut off, and its distance
     // from the origin. The normal is 0 without one
     section: vec4f,
+    // Where the origin of the file is. `w` is the length of the axes there in pixels
+    origin: vec4f,
+    grid_color: vec4f,
     // What to draw, one of the constants below
     output: u32,
     // Which surfaces to draw, one of the constants below

@@ -437,6 +437,8 @@ element("fit").addEventListener("click", () => change((viewer) => viewer.fit()))
 
 for (const [id, set] of [
   ["perspective", "setPerspective"],
+  ["axes", "setAxes"],
+  ["grid", "setGrid"],
   ["colors", "setModelColors"],
   ["supports", "setMarkSupports"],
   ["open-edges", "setOpenEdges"],

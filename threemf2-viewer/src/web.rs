@@ -22,6 +22,12 @@ const OPEN_EDGE_COLOR: [u8; 3] = [255, 225, 0];
 /// Red, as it is common in software for 3D printing. Thumbnails use gray.
 const BACK_FACE_COLOR: [u8; 3] = [220, 30, 30];
 
+/// How long the axes at the origin are on the page.
+const AXES_LENGTH: f32 = 70.0;
+
+/// Easy to see on light and dark backgrounds.
+const GRID_COLOR: [u8; 3] = [128, 128, 128];
+
 /// Shows 3MF files in a canvas. Nothing is drawn until `render` is called.
 #[wasm_bindgen]
 pub struct Viewer {
@@ -118,6 +124,7 @@ impl Viewer {
                 back_face_color: BACK_FACE_COLOR,
                 support_color: Some(SUPPORT_COLOR),
                 open_edge_color: Some(OPEN_EDGE_COLOR),
+                origin_axes: Some(AXES_LENGTH),
                 ..Default::default()
             },
         })
@@ -429,6 +436,7 @@ impl Viewer {
         let scale = size[0] as f32 / self.canvas.client_width().max(1) as f32;
         let settings = Settings {
             outline_width: (self.settings.outline_width * scale).max(1.0),
+            origin_axes: self.settings.origin_axes.map(|length| length * scale),
             ..self.settings
         };
         self.renderer.render(&view, size, camera, &settings);
@@ -540,6 +548,18 @@ impl Viewer {
     #[wasm_bindgen(js_name = setOpenEdges)]
     pub fn set_open_edges(&mut self, enable: bool) {
         self.settings.open_edge_color = enable.then_some(OPEN_EDGE_COLOR);
+    }
+
+    /// Draws arrows along the axes at the origin of the file.
+    #[wasm_bindgen(js_name = setAxes)]
+    pub fn set_axes(&mut self, enable: bool) {
+        self.settings.origin_axes = enable.then_some(AXES_LENGTH);
+    }
+
+    /// Draws an endless grid on the XY plane through the origin.
+    #[wasm_bindgen(js_name = setGrid)]
+    pub fn set_grid(&mut self, enable: bool) {
+        self.settings.grid_color = enable.then_some(GRID_COLOR);
     }
 
     /// Returns whether something that is shown is a support.

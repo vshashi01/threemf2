@@ -38,6 +38,11 @@ The browser needs WebGPU, and only offers it to pages from `localhost` or over H
 The cube in the corner shows from where the camera looks. Click a side, edge or corner of it to look from there, or
 drag it to turn the view. The zoom stays the same if you changed it. Otherwise, everything is fitted into the view.
 
+**Axes** shows arrows at the origin of the file: X in red, Y in green and Z in blue, as on the cube. They have the same
+size at every zoom, and are faint behind other things. **Grid** adds an endless grid on the XY plane through the origin.
+Its cells are 1, 10, 100 and so on units wide, depending on the zoom. In JavaScript, use `setAxes(enable)` and
+`setGrid(enable)`. In Rust, use `Settings::origin_axes` and `Settings::grid_color`, which are off by default.
+
 The page is light or dark like the system, unless another theme is chosen in the bar.
 
 ## Modes

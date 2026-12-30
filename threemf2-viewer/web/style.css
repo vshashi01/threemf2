@@ -53,7 +53,7 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 #section-settings { display: inline-flex; align-items: center; gap: 8px; }
 main { display: flex; flex: 1; min-height: 0; }
 #content { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
-#view-area { position: relative; flex: 1; min-height: 0; }
+#view-area { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .shows-layers .scene-only { display: none; }
 #layers {
   display: grid;
@@ -101,8 +101,8 @@ canvas { position: absolute; width: 100%; height: 100%; touch-action: none; curs
   position: absolute;
   top: 8px;
   right: 8px;
-  /* Room for the corners when it is turned */
-  padding: calc(var(--cube) * 0.375);
+  /* Room for the corners and axes when it is turned */
+  padding: calc(var(--cube) * 0.55);
   touch-action: none;
   user-select: none;
   cursor: pointer;
@@ -127,6 +127,12 @@ canvas { position: absolute; width: 100%; height: 100%; touch-action: none; curs
   font-size: 12px;
   pointer-events: none;
 }
+.axis, .cube b { position: absolute; left: 50%; top: 50%; transform-origin: 0 0; pointer-events: none; }
+.axis { width: calc(var(--cube) * 1.25); height: 2px; background: currentColor; }
+.cube b { font-size: 12px; line-height: 1; }
+.axis-x { color: #e8453c; }
+.axis-y { color: #35a53a; }
+.axis-z { color: #3d7dfa; }
 canvas.outdated { visibility: hidden; }
 canvas:active { cursor: grabbing; }
 canvas:focus-visible { outline-offset: -2px; }

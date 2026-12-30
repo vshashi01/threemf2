@@ -299,7 +299,7 @@ impl LayerData {
             copies,
             stacks,
             heights,
-            bounds: SceneBounds::around_box((0.5 * (max - min)).as_vec3()),
+            bounds: SceneBounds::around_box(center.as_vec3(), (0.5 * (max - min)).as_vec3()),
             legends,
             notes,
         })

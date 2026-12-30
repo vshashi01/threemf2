@@ -27,6 +27,7 @@ const SCENE: &[&str] = &[
 const IMPLICIT: &str = include_str!("shaders/implicit.wgsl");
 const IMPLICIT_ENTRIES: [&str; 2] = ["vertex_object_box", "fragment_implicit"];
 const LAYERS: &str = include_str!("shaders/layers.wgsl");
+const GUIDES: &str = include_str!("shaders/guides.wgsl");
 const SEE_THROUGH: &str = include_str!("shaders/see_through.wgsl");
 const RESOLVE: &str = include_str!("shaders/resolve.wgsl");
 
@@ -47,6 +48,8 @@ const MAX_OUTLINE_WIDTH: f32 = 16.0;
 const MAX_PIXELS: u64 = 1 << 25;
 
 const BOX_VERTICES: u32 = 36;
+/// The vertices of an arrow, see `shaders/guides.wgsl`.
+const AXIS_VERTICES: u32 = 16 * 12;
 
 /// How to draw a scene. The defaults are those of the thumbnails.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -68,6 +71,12 @@ pub struct Settings {
     /// Color of the edges of meshes that do not join exactly two triangles, which a manifold mesh does not have.
     /// They are dashed where something is in front of them. `None` does not draw them, as in thumbnails.
     pub open_edge_color: Option<[u8; 3]>,
+    /// Draws arrows along the axes at the origin of the file, with this length in pixels: X in red, Y in green
+    /// and Z in blue. They are faint where something is in front of them.
+    pub origin_axes: Option<f32>,
+    /// Draws an endless grid on the XY plane through the origin in this color. Its cells are 1, 10, 100 and so on
+    /// units wide, depending on the zoom.
+    pub grid_color: Option<[u8; 3]>,
     /// Draws the objects with the colors of the model.
     pub model_colors: bool,
     /// Draws the edges of meshes. Other kinds of objects have none.
@@ -99,6 +108,8 @@ impl Default for Settings {
             outline_width: 3.0,
             support_color: None,
             open_edge_color: None,
+            origin_axes: None,
+            grid_color: None,
             model_colors: true,
             wireframe: false,
             surface: true,
@@ -189,6 +200,9 @@ struct Globals {
     open_edge_color: Vec4,
     /// The plane of the section view.
     section: Vec4,
+    /// Where the origin is, with the length of the axes in pixels in `w`.
+    origin: Vec4,
+    grid_color: Vec4,
     output: u32,
     layer: u32,
     opacity: f32,
@@ -214,6 +228,10 @@ impl Globals {
             section: settings
                 .section
                 .map_or(Vec4::ZERO, |section| section.uniform(camera)),
+            origin: camera
+                .origin()
+                .extend(settings.origin_axes.unwrap_or(0.0) * smoothing as f32),
+            grid_color: settings.grid_color.map_or(Vec4::ZERO, color),
             output: 0,
             layer: 0,
             opacity: settings.opacity.clamp(0.05, 0.95),
@@ -262,8 +280,27 @@ struct Pipelines {
     wireframe: OnceCell<wgpu::RenderPipeline>,
     /// For the visible and the hidden ones.
     open_edges: [OnceCell<wgpu::RenderPipeline>; 2],
+    guides: OnceCell<GuidePipelines>,
     /// For every [`SurfaceKind`], for solid and see-through surfaces.
     surfaces: [[OnceCell<wgpu::RenderPipeline>; 2]; 5],
+}
+
+/// The pipelines for the axes and the grid.
+struct GuidePipelines {
+    axes: wgpu::RenderPipeline,
+    covered_axes: wgpu::RenderPipeline,
+    grid: wgpu::RenderPipeline,
+}
+
+/// How a pipeline changes the image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Blending {
+    /// Covers what is behind it.
+    Solid,
+    /// Mixes its color with the image, and leaves the depth as it is.
+    Mixed,
+    /// Is added up, see `shaders/see_through.wgsl`.
+    SeeThrough,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -704,6 +741,7 @@ impl Renderer {
                 .get_or_init(|| LayerPipelines::new(&self.device, &self.pipelines.layout));
             layers.draw(&mut pass, pipelines, &settings.layers);
         }
+        self.draw_guides(&mut pass, settings);
         drop(pass);
 
         if let (true, Some(scene), Some((layers, bind_group))) =
@@ -768,6 +806,31 @@ impl Renderer {
         pass.draw(0..3, 0..1);
         drop(pass);
         self.queue.submit([encoder.finish()]);
+    }
+
+    /// Draws the axes and the grid.
+    fn draw_guides(&self, pass: &mut wgpu::RenderPass, settings: &Settings) {
+        let scene = self.scene.as_ref().map(|scene| &scene.bind_groups[MAIN]);
+        let layers = self.layers.as_ref().map(|layers| &layers.bind_group);
+        let Some(bind_group) = scene.or(layers) else {
+            return;
+        };
+        if settings.origin_axes.is_none() && settings.grid_color.is_none() {
+            return;
+        }
+        let pipelines = self.pipelines.guides();
+        pass.set_bind_group(0, bind_group, &[]);
+        if settings.origin_axes.is_some() {
+            // The visible parts are drawn over the faint ones
+            for pipeline in [&pipelines.covered_axes, &pipelines.axes] {
+                pass.set_pipeline(pipeline);
+                pass.draw(0..AXIS_VERTICES, 0..3);
+            }
+        }
+        if settings.grid_color.is_some() {
+            pass.set_pipeline(&pipelines.grid);
+            pass.draw(0..3, 0..1);
+        }
     }
 
     /// Draws the scene and returns its pixels, 4 bytes (RGBA) each. The renderer must have been created
@@ -1063,7 +1126,7 @@ impl LayerPipelines {
                 layout,
                 &module,
                 [vertex, fragment],
-                false,
+                Blending::Solid,
                 wgpu::CompareFunction::Less,
             )
         };
@@ -1087,6 +1150,7 @@ impl Pipelines {
         Self {
             wireframe: OnceCell::new(),
             open_edges: Default::default(),
+            guides: OnceCell::new(),
             surfaces: Default::default(),
             device: device.clone(),
             layout,
@@ -1105,7 +1169,11 @@ impl Pipelines {
             &self.layout,
             module,
             entries,
-            is_see_through,
+            if is_see_through {
+                Blending::SeeThrough
+            } else {
+                Blending::Solid
+            },
             wgpu::CompareFunction::Less,
         )
     }
@@ -1129,9 +1197,35 @@ impl Pipelines {
                 &self.layout,
                 &self.module,
                 entries,
-                false,
+                Blending::Solid,
                 depth,
             )
+        })
+    }
+
+    fn guides(&self) -> &GuidePipelines {
+        self.guides.get_or_init(|| {
+            use wgpu::CompareFunction::{Always, Less};
+            let module = shader(&self.device, "guides", &[COMMON[0], GUIDES]);
+            let pipeline = |entries, blending, depth| {
+                scene_pipeline(
+                    &self.device,
+                    &self.layout,
+                    &module,
+                    entries,
+                    blending,
+                    depth,
+                )
+            };
+            GuidePipelines {
+                axes: pipeline(["vertex_axis", "fragment_axis"], Blending::Solid, Less),
+                covered_axes: pipeline(
+                    ["vertex_axis", "fragment_covered_axis"],
+                    Blending::Mixed,
+                    Always,
+                ),
+                grid: pipeline(["vertex_grid", "fragment_grid"], Blending::Mixed, Less),
+            }
         })
     }
 
@@ -1275,7 +1369,7 @@ fn scene_pipeline(
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
     [vertex, fragment]: [&str; 2],
-    is_see_through: bool,
+    blending: Blending,
     depth_compare: wgpu::CompareFunction,
 ) -> wgpu::RenderPipeline {
     // See `shaders/see_through.wgsl`
@@ -1295,13 +1389,17 @@ fn scene_pipeline(
         })
     };
     use wgpu::BlendFactor::{One, OneMinusSrc, Zero};
-    let targets: &[_] = if is_see_through {
-        &[
+    let targets: &[_] = match blending {
+        Blending::Solid => &[Some(COLOR_FORMAT.into())],
+        Blending::Mixed => &[Some(wgpu::ColorTargetState {
+            format: COLOR_FORMAT,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })],
+        Blending::SeeThrough => &[
             blended(LAYER_FORMATS[0], [One, One]),
             blended(LAYER_FORMATS[1], [Zero, OneMinusSrc]),
-        ]
-    } else {
-        &[Some(COLOR_FORMAT.into())]
+        ],
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(fragment),
@@ -1316,7 +1414,7 @@ fn scene_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(
-                !is_see_through && depth_compare != wgpu::CompareFunction::Always,
+                blending == Blending::Solid && depth_compare != wgpu::CompareFunction::Always,
             ),
             depth_compare: Some(depth_compare),
             stencil: Default::default(),

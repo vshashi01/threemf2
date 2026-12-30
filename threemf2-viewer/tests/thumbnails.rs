@@ -1358,3 +1358,97 @@ fn test_open_edges() {
         assert_eq!(count(&draw_without(&[2], &settings)), 0);
     });
 }
+
+/// The axes and the grid are at the origin of the file, wherever the model is
+#[test]
+fn test_axes_and_grid() {
+    let package = package(None, |model| {
+        add_mesh(model, cuboid([10.0, 0.0, 10.0], [20.0, 10.0, 20.0]))
+    });
+    let data = SceneData::new(&Scene::from_package(&package).unwrap(), &[]).unwrap();
+    assert_eq!(data.bounds().center().to_array(), [15.0, 5.0, 15.0]);
+    let camera = |yaw, pitch, zoom, perspective| {
+        let mut camera = Camera::new(&data);
+        camera.set_perspective(perspective);
+        camera.set_angles(yaw, pitch);
+        camera.fit(1.0);
+        camera.zoom(zoom, Default::default());
+        camera
+    };
+    // The image is 44 units large
+    let at =
+        |image: &[u8], right: f32, up: f32| color_at(image, 0.5 + right / 44.0, 0.5 - up / 44.0);
+    let background = [245; 3];
+    let plain = Settings::default();
+    let axes = Settings {
+        origin_axes: Some(60.0),
+        ..plain
+    };
+    let grid = Settings {
+        grid_color: Some([128; 3]),
+        ..plain
+    };
+
+    with_renderer(|renderer| {
+        pollster::block_on(renderer.set_scene(&data)).unwrap();
+        let mut draw = |name: &str, camera: &Camera, settings: &Settings| {
+            let image = renderer
+                .render_to_pixels([SIZE; 2], camera, settings)
+                .unwrap();
+            save(&format!("guides-{name}"), &image);
+            image
+        };
+
+        let front = draw("front", &camera(90.0, 0.0, 0.25, false), &axes);
+        let [x, z] = [at(&front, -11.0, -15.0), at(&front, -15.0, -11.0)];
+        assert!(x[0] > 150 && x[1] < 100 && x[2] < 100, "{x:?}");
+        assert!(z[2] > 150 && z[0] < 100, "{z:?}");
+        assert_eq!(at(&front, -19.0, -15.0), background);
+
+        let top = draw("top", &camera(90.0, 90.0, 0.25, false), &grid);
+        let [x, y] = [at(&top, 10.0, -5.0), at(&top, -15.0, -18.0)];
+        assert!(x[0] > x[1] + 50 && x[0] > x[2] + 50, "{x:?}");
+        assert!(y[1] > y[0] + 50 && y[1] > y[2] + 50, "{y:?}");
+        let line = at(&top, 15.0, -2.0);
+        assert!(line[0] < 235 && line[0] == line[2], "{line:?}");
+        assert_eq!(at(&top, 18.0, -2.0), background);
+
+        // The model is above the plane, also where the plane is far outside of the scene
+        for perspective in [false, true] {
+            for (pitch, zoom) in [(30.0, 0.25), (30.0, 1.0), (3.0, 0.5), (-30.0, 0.5)] {
+                let camera = camera(130.0, pitch, zoom, perspective);
+                let without = draw("plain", &camera, &plain);
+                let with = draw(&format!("{pitch}-{zoom}-{perspective}"), &camera, &grid);
+                let pairs = without.as_chunks::<4>().0.iter();
+                let (mut on_model, mut around) = (0, 0);
+                for (a, b) in pairs.zip(with.as_chunks::<4>().0) {
+                    let changed = (a != b) as u32;
+                    if a[..3] == background {
+                        around += changed;
+                    } else {
+                        on_model += changed;
+                    }
+                }
+                println!(
+                    "{pitch}, {zoom}, {perspective}: {on_model} on the model, {around} around"
+                );
+                assert!(around > 500);
+                assert_eq!(on_model > 0, pitch < 0.0);
+            }
+        }
+
+        // Inside of a model, the axes are faint
+        let centered = self::package(None, |model| add_mesh(model, cuboid([-20.0; 3], [20.0; 3])));
+        let data = SceneData::new(&Scene::from_package(&centered).unwrap(), &[]).unwrap();
+        let front = |renderer: &mut Renderer, settings| {
+            let image = self::draw(renderer, &data, [90.0, 0.0], settings);
+            color_at(&image, 0.6, 0.5)
+        };
+        let [without, with] = [&plain, &axes].map(|settings| front(renderer, settings));
+        assert!(
+            with[0] > without[0] && with[2] < without[2],
+            "{without:?} {with:?}"
+        );
+        assert!(with[2] > 100, "{with:?}");
+    });
+}

@@ -108,19 +108,29 @@ pub(crate) struct Draw {
 /// The size of a scene, relative to its center.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SceneBounds {
+    center: Vec3,
     half_size: Vec3,
     /// The box along the axes of the camera for each of the [`EXACT_VIEWS`].
     views: [(Vec3, Vec3); EXACT_VIEWS.len()],
 }
 
 impl SceneBounds {
-    /// Returns the bounds of a box, given by half of its size.
-    pub(crate) fn around_box(half_size: Vec3) -> Self {
+    /// Returns the bounds of a box, given by its center and half of its size.
+    pub(crate) fn around_box(center: Vec3, half_size: Vec3) -> Self {
         let views = EXACT_VIEWS.map(|[yaw, pitch]| {
             let reach = Vec3::from_array(axes(yaw, pitch).map(|axis| axis.abs().dot(half_size)));
             (-reach, reach)
         });
-        Self { half_size, views }
+        Self {
+            center,
+            half_size,
+            views,
+        }
+    }
+
+    /// Returns where the center of the scene is in the coordinates of the file.
+    pub fn center(&self) -> Vec3 {
+        self.center
     }
 
     /// Returns half of the size of the scene along the axes.
@@ -366,7 +376,12 @@ fn measure(scene: &Scene, surfaces: &[ShaderSurface]) -> Result<(Vec3, SceneBoun
         *view = (bounds.min, bounds.max);
     }
     let half_size = 0.5 * (bounds.max - bounds.min);
-    Ok((center, SceneBounds { half_size, views }))
+    let bounds = SceneBounds {
+        center,
+        half_size,
+        views,
+    };
+    Ok((center, bounds))
 }
 
 /// A lattice with everything that places it in the scene.

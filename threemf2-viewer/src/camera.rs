@@ -142,6 +142,11 @@ impl Camera {
         self.height = self.height.max(self.bounds.radius() * 1e-3);
     }
 
+    /// Returns where the origin of the file is, relative to the center of the scene.
+    pub(crate) fn origin(&self) -> Vec3 {
+        -self.bounds.center()
+    }
+
     /// Returns how far apart things in the scene have to be to be told apart.
     pub(crate) fn precision(&self) -> f32 {
         self.bounds.radius() * 1e-5
