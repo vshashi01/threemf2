@@ -14,7 +14,7 @@ export class FileLoader {
   #last = Promise.resolve();
   /// What to call with the answers, in the order of the requests.
   #waiting = [];
-  /// What was changed as `{ part, id, key, value, old }`, and what was undone since. A new worker reads the file as it
+  /// What was changed as `{ part, id, key, value, old, note }`, and what was undone since. A new worker reads the file as it
   /// was, and gets the changes again.
   #edits = [];
   #undone = [];
@@ -59,32 +59,34 @@ export class FileLoader {
     return this.#request({ method, values });
   }
 
-  /// Changes a value, see `Loader.set`.
-  edit({ part, id, key, value }) {
+  /// Changes a value, see `Loader.set`. `note` is only kept for the history.
+  edit({ part, id, key, value, note }) {
     return this.#inOrder(async () => {
       const old = await this.call("set", part, id, key, value);
-      this.#edits.push({ part, id, key, value, old });
+      this.#edits.push({ part, id, key, value, old, note });
       this.#undone = [];
     });
   }
 
-  /// Takes the last change back, if there is one.
-  undo() {
+  /// Takes the last changes back, or all if there are fewer.
+  undo(count = 1) {
     return this.#inOrder(async () => {
-      const edit = this.#edits.at(-1);
-      if (!edit) return;
-      await this.call("restore", edit.part, edit.id, edit.key, edit.old);
-      this.#undone.push(this.#edits.pop());
+      for (let i = 0; i < count && this.#edits.length > 0; i++) {
+        const edit = this.#edits.at(-1);
+        await this.call("restore", edit.part, edit.id, edit.key, edit.old);
+        this.#undone.push(this.#edits.pop());
+      }
     });
   }
 
-  /// Makes the last change again that was taken back, if there is one.
-  redo() {
+  /// Makes the last changes again that were taken back, or all if there are fewer.
+  redo(count = 1) {
     return this.#inOrder(async () => {
-      const edit = this.#undone.at(-1);
-      if (!edit) return;
-      await this.call("set", edit.part, edit.id, edit.key, edit.value);
-      this.#edits.push(this.#undone.pop());
+      for (let i = 0; i < count && this.#undone.length > 0; i++) {
+        const edit = this.#undone.at(-1);
+        await this.call("set", edit.part, edit.id, edit.key, edit.value);
+        this.#edits.push(this.#undone.pop());
+      }
     });
   }
 
@@ -110,12 +112,14 @@ export class FileLoader {
     return this.#edits.at(-1) !== this.#saved;
   }
 
-  get canUndo() {
-    return this.#edits.length > 0;
+  /// The notes of the changes that `undo` takes back, starting with the next one.
+  get undoNotes() {
+    return this.#edits.map(({ note }) => note).reverse();
   }
 
-  get canRedo() {
-    return this.#undone.length > 0;
+  /// The notes of the changes that `redo` makes again, starting with the next one.
+  get redoNotes() {
+    return this.#undone.map(({ note }) => note).reverse();
   }
 
   /// Waits for all changes so far.

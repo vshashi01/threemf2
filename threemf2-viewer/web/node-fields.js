@@ -20,6 +20,14 @@ const create = (name, properties = {}, ...children) => {
 
 const keyOf = ({ part, id, key, kind, group }) => JSON.stringify([part, id, key, kind, group]);
 
+/// Describes the new value of a field for the history.
+export function describeEdit({ kind, label }, value) {
+  let text = value;
+  if (kind === "position") text = value.split(" ").join(", ");
+  else if (kind === "type") text = TYPES.find(([type]) => type === value)?.[1] ?? value;
+  return `${label}: ${text || "none"}`;
+}
+
 /// Creates the inputs of a field. Returns its row, and a function that sets its value.
 function createField(field, edit) {
   const name = field.group ? `${field.label}, ${field.group}` : field.label;

@@ -95,6 +95,8 @@
   <label><input name="plane" type="radio" value="view"> Across the view</label>
   <label><input name="plane" type="radio" value="any"> Any direction…</label>
 </form>
+<form id="undo-menu" class="menu history" popover aria-label="Changes to undo"></form>
+<form id="redo-menu" class="menu history" popover aria-label="Changes to redo"></form>
 <form id="save-menu" class="menu" popover aria-label="Save as image">
   <b>Save as PNG image</b>
   <button type="button" value="1"></button>
@@ -193,8 +195,14 @@
       <input id="graph-search" type="search" placeholder="Find" aria-label="Find nodes" title="Enter goes to the next one">
       <output id="graph-count"></output>
       <output id="edit-error"></output>
-      <button id="undo" title="Undo the last change (Ctrl+Z)" disabled>Undo</button>
-      <button id="redo" title="Make the change again (Ctrl+Y)" disabled>Redo</button>
+      <span class="split">
+        <button id="undo" title="Nothing to undo" disabled>Undo</button>
+        <button id="undo-list" popovertarget="undo-menu" title="Changes to undo" aria-label="Changes to undo" disabled>▾</button>
+      </span>
+      <span class="split">
+        <button id="redo" title="Nothing to redo" disabled>Redo</button>
+        <button id="redo-list" popovertarget="redo-menu" title="Changes to redo" aria-label="Changes to redo" disabled>▾</button>
+      </span>
       <button id="graph-out" aria-label="Zoom out" title="Zoom out">−</button>
       <button id="graph-in" aria-label="Zoom in" title="Zoom in">+</button>
       <button id="graph-fit">Fit</button>

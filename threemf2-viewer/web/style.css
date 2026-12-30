@@ -43,10 +43,10 @@ button, select, .button {
   background: var(--panel);
   cursor: pointer;
 }
-select:disabled { color: var(--disabled); cursor: default; }
+:is(button, select):disabled { color: var(--disabled); cursor: default; }
 #object { max-width: 260px; }
 [hidden] { display: none !important; }
-button:hover, .button:hover { background: var(--hover); }
+button:not(:disabled):hover, .button:hover { background: var(--hover); }
 .button input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 :focus-visible, .button:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
 label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
@@ -76,6 +76,12 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 .menu :is(label, button, b) { padding: 5px 8px; border: 0; border-radius: 5px; text-align: left; }
 .menu :is(label, button):hover { background: var(--hover); }
 .menu b { color: var(--muted); font-weight: 600; }
+.menu.history { width: 280px; box-sizing: border-box; overflow-y: auto; }
+.history button { display: grid; min-width: 0; }
+/* A step includes all above it */
+.history button:has(~ button:is(:hover, :focus-visible)) { background: var(--hover); border-radius: 0; }
+.history span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+.history span + span { color: var(--muted); font-size: 12px; }
 .menu hr { width: 100%; margin: 5px 0; border: 0; border-top: 1px solid var(--line); }
 #graph {
   --graph-build: light-dark(#111, #eee);
@@ -98,6 +104,9 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 #graph-resize:hover { background: var(--focus); opacity: 0.5; }
 #graph-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--line); }
 #graph-bar button { padding: 3px 10px; }
+.split { display: inline-flex; }
+.split button:first-child { border-radius: 5px 0 0 5px; }
+#graph-bar .split button:last-child { margin-left: -1px; padding: 3px 6px; border-radius: 0 5px 5px 0; }
 #graph-search { font: inherit; padding: 3px 8px; width: 150px; margin-left: 6px; }
 #graph-count { flex: 1; color: var(--muted); }
 #edit-error { color: var(--error); }

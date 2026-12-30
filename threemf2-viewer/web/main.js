@@ -2,7 +2,7 @@ import init, { Viewer, version } from "./pkg/threemf2_viewer.js";
 import { createGraphView } from "./graph-view.js";
 import { createIndicator } from "./indicator.js";
 import { FileLoader, STOPPED } from "./loader.js";
-import { createNodeFields, PAGE_SIZE } from "./node-fields.js";
+import { createNodeFields, describeEdit, PAGE_SIZE } from "./node-fields.js";
 import { createRuler } from "./ruler.js";
 import { createScaleRuler } from "./scale-ruler.js";
 import { createViewCube } from "./view-cube.js";
@@ -431,7 +431,13 @@ function showGraph(graph, isNew) {
 // ---- Changes to the file
 
 const nodeFields = createNodeFields(element("graph-fields"), {
-  edit: ({ part, id, key }, value) => edit((source) => source.edit({ part, id, key, value })),
+  edit: (field, value) => {
+    const { part, id, key, group } = field;
+    const node = shownFields.index === undefined ? undefined : graphView.node(shownFields.index);
+    const place = [node?.name, group].filter(Boolean).join(", ");
+    const note = { text: describeEdit(field, value), place };
+    edit((source) => source.edit({ part, id, key, value, note }));
+  },
   turn: showFields,
 });
 // The node and page of the fields, and whether the view is about to be updated
@@ -492,12 +498,41 @@ async function refresh() {
   }
 }
 
+// How many changes the menus list
+const MAX_STEPS = 100;
+
 function updateHistory() {
   element("save-file").disabled = !source?.isUnsaved || isSaving;
   if (shownName) document.title = `${source?.isUnsaved ? "• " : ""}${shownName} – 3MF viewer`;
   element("clear").disabled = !shownName;
-  element("undo").disabled = !source?.canUndo;
-  element("redo").disabled = !source?.canRedo;
+  showSteps("undo", source?.undoNotes ?? [], "Undo", "Ctrl+Z");
+  showSteps("redo", source?.redoNotes ?? [], "Redo", "Ctrl+Y");
+}
+
+/// Lists the changes that can be undone or made again in the menu of the button. Each one includes those above it.
+function showSteps(id, notes, name, keys) {
+  const menu = element(`${id}-menu`);
+  element(id).disabled = element(`${id}-list`).disabled = notes.length === 0;
+  element(id).title = notes.length > 0 ? `${name} "${notes[0].text}" (${keys})` : `Nothing to ${id}`;
+  if (notes.length === 0 && menu.matches(":popover-open")) menu.hidePopover();
+  const rows = notes.slice(0, MAX_STEPS).map(({ text, place }, index) => {
+    const row = document.createElement("button");
+    row.value = index + 1;
+    row.title = `${name} ${index === 0 ? "this change" : `these ${index + 1} changes`}\n${text}\n${place}`;
+    const [change, node] = [text, place].map((content) => {
+      const line = document.createElement("span");
+      line.textContent = content;
+      return line;
+    });
+    row.append(change, node);
+    return row;
+  });
+  if (notes.length > MAX_STEPS) {
+    const rest = document.createElement("b");
+    rest.textContent = `and ${(notes.length - MAX_STEPS).toLocaleString("en")} more`;
+    rows.push(rest);
+  }
+  menu.replaceChildren(...rows);
 }
 
 // Whether a file is being written
@@ -612,10 +647,26 @@ addEventListener("keydown", (event) => {
   saveFile();
 });
 
-const undo = () => edit((source) => source.undo());
-const redo = () => edit((source) => source.redo());
+/// Undoes or makes several changes again at once, so that the view only updates once.
+const step = (method, count) =>
+  edit(async (source) => {
+    try {
+      await source[method](count);
+    } catch (error) {
+      // Some of the steps may be done
+      changeCount += 1;
+      throw error;
+    }
+  });
+const undo = () => step("undo", 1);
+const redo = () => step("redo", 1);
 element("undo").addEventListener("click", undo);
 element("redo").addEventListener("click", redo);
+for (const method of ["undo", "redo"]) {
+  element(`${method}-menu`).addEventListener("click", ({ target }) => {
+    if (target.matches("button")) step(method, Number(target.value));
+  });
+}
 addEventListener("keydown", (event) => {
   // Fields have their own
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.target.matches?.("input, select")) return;
@@ -1132,10 +1183,15 @@ for (const button of document.querySelectorAll("[popovertarget]")) {
   const menu = element(button.getAttribute("popovertarget"));
   menu.addEventListener("beforetoggle", ({ newState }) => {
     if (newState !== "open") return;
-    const box = button.getBoundingClientRect();
-    menu.style.top = `${box.bottom + 4}px`;
-    // All menus have a width of 200 pixels
-    menu.style.left = `${Math.max(4, Math.min(box.left, innerWidth - 204))}px`;
+    // Below the whole button if it has a part of its own for the menu
+    const box = (button.closest(".split") ?? button).getBoundingClientRect();
+    const below = innerHeight - box.bottom;
+    const isAbove = below < 240 && box.top > below;
+    menu.style.top = isAbove ? "auto" : `${box.bottom + 4}px`;
+    menu.style.bottom = isAbove ? `${innerHeight - box.top + 4}px` : "auto";
+    menu.style.maxHeight = `${(isAbove ? box.top : below) - 8}px`;
+    const width = parseFloat(getComputedStyle(menu).width);
+    menu.style.left = `${Math.max(4, Math.min(box.left, innerWidth - width - 4))}px`;
   });
   menu.addEventListener("submit", (event) => event.preventDefault());
   // Boxes and choices leave it open, so that several can be changed

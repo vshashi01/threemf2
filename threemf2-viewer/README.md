@@ -194,7 +194,10 @@ The fields next to the nodes change the chosen one, and the 3D view follows afte
 - **Build**: position and part number of every item.
 - **Colors**: each color, and the names of materials.
 
-`Ctrl+Z` and `Ctrl+Y` undo and redo changes. In JavaScript, use `fields(part, id, first, count)`, `set(part, id, key, value)` and
+`Ctrl+Z` and `Ctrl+Y` undo and redo changes. The arrows next to "Undo" and "Redo" list them all, with the latest first.
+Choosing one also undoes or redoes those above it.
+
+In JavaScript, use `fields(part, id, first, count)`, `set(part, id, key, value)` and
 `restore(part, id, key, value)` of the `Loader`, prepare the content again, and show it with `update` of the `Viewer`,
 which keeps the camera and the section. In Rust, use `FieldPage::new`, `set_field`, `restore_field` and
 `Camera::keep_view`.
