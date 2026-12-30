@@ -12,6 +12,18 @@ const TYPES = [
 ];
 const AXES = ["X", "Y", "Z"];
 
+/// Whether angles in degrees turn things the same way, as there are always several that do.
+function isSameRotation(one, other) {
+  // Where the axes point to, turned around X, then Y, then Z
+  const axes = (angles) => {
+    const [x, y, z] = angles.map((angle) => (angle * Math.PI) / 180);
+    const [sx, cx, sy, cy, sz, cz] = [x, y, z].flatMap((angle) => [Math.sin(angle), Math.cos(angle)]);
+    return [cz * cy, sz * cy, -sy, cz * sy * sx - sz * cx, sz * sy * sx + cz * cx, cy * sx];
+  };
+  const target = axes(other);
+  return axes(one).every((value, i) => Math.abs(value - target[i]) < 1e-5);
+}
+
 const create = (name, properties = {}, ...children) => {
   const element = Object.assign(document.createElement(name), properties);
   element.append(...children);
@@ -24,6 +36,7 @@ const keyOf = ({ part, id, key, kind, group }) => JSON.stringify([part, id, key,
 export function describeEdit({ kind, label }, value) {
   let text = value;
   if (kind === "position") text = value.split(" ").join(", ");
+  else if (kind === "rotation") text = value.split(" ").map((angle) => `${angle}°`).join(", ");
   else if (kind === "type") text = TYPES.find(([type]) => type === value)?.[1] ?? value;
   return `${label}: ${text || "none"}`;
 }
@@ -31,9 +44,16 @@ export function describeEdit({ kind, label }, value) {
 /// Creates the inputs of a field. Returns its row, and a function that sets its value.
 function createField(field, edit) {
   const name = field.group ? `${field.label}, ${field.group}` : field.label;
-  if (field.kind === "position") {
+  const isRotation = field.kind === "rotation";
+  if (field.kind === "position" || isRotation) {
     const inputs = AXES.map((axis) =>
-      create("input", { type: "number", step: "any", required: true, ariaLabel: `${axis} of ${name}`, title: axis }),
+      create("input", {
+        type: "number",
+        step: "any",
+        required: true,
+        ariaLabel: `${axis} of ${name}`,
+        title: isRotation ? `Degrees around ${axis}` : axis,
+      }),
     );
     for (const input of inputs) {
       input.addEventListener("change", () => {
@@ -42,8 +62,15 @@ function createField(field, edit) {
         else edit(field, inputs.map((input) => input.value).join(" "));
       });
     }
-    const row = create("div", { className: "field position" }, create("span", { textContent: field.label }), ...inputs);
-    const set = (value) => value.split(" ").forEach((number, i) => (inputs[i].value = number));
+    const row = create("div", { className: "field numbers" }, create("span", { textContent: field.label }), ...inputs);
+    if (isRotation) row.title = "In degrees, around X, then Y, then Z. The position stays";
+    const set = (value) => {
+      const numbers = value.split(" ");
+      // Angles that were entered stay, even if the file has others for the same rotation
+      const isEntered = isRotation && inputs.every((input) => input.value !== "");
+      if (isEntered && isSameRotation(inputs.map((input) => Number(input.value)), numbers.map(Number))) return;
+      numbers.forEach((number, i) => (inputs[i].value = number));
+    };
     return { row, inputs, set };
   }
 

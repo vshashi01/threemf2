@@ -59,6 +59,7 @@ fn test_changes_are_in_the_file() {
         (Some(1), "name", "Süß <&\"> 名"),
         (Some(1), "type", "support"),
         (None, "item.0.position", "1.5 -2 3"),
+        (None, "item.0.rotation", "0 90 0"),
     ] {
         let key = FieldKey {
             part: None,
@@ -72,7 +73,10 @@ fn test_changes_are_in_the_file() {
     assert_eq!(saved.root, package.root);
     let fields = FieldPage::new(&saved, None, Some(1), 0, 9).fields;
     let values: Vec<_> = fields.iter().map(|field| field.value.as_str()).collect();
-    assert_eq!(values, ["Süß <&\"> 名", "", "support", "1.5 -2 3", ""]);
+    assert_eq!(
+        values,
+        ["Süß <&\"> 名", "", "support", "1.5 -2 3", "0 90 0", ""]
+    );
 }
 
 #[test]

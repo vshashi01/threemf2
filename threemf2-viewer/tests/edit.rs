@@ -6,6 +6,7 @@ use threemf2::model::builder::ModelBuilder;
 use threemf2::model::domain::boolean::BooleanOperation;
 use threemf2::model::domain::material::ColorGroup;
 use threemf2::model::domain::model::Unit;
+use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::{Color, PathResource};
 use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
@@ -95,8 +96,10 @@ fn test_fields_of_nodes() {
         fields(&package, None),
         [
             "Item 1: Object 4 / Position = 0 0 0",
+            "Item 1: Object 4 / Rotation = 0 0 0",
             "Item 1: Object 4 / Part number = ",
             "Item 2: Mesh / Position = 0 0 0",
+            "Item 2: Mesh / Rotation = 0 0 0",
             "Item 2: Mesh / Part number = ",
         ]
     );
@@ -107,17 +110,23 @@ fn test_fields_of_nodes() {
             " / Part number = ",
             " / Type = model",
             "Item 2 of the build / Position = 0 0 0",
+            "Item 2 of the build / Rotation = 0 0 0",
             "Item 2 of the build / Part number = ",
             "Base of Shape / Position = 0 0 0",
+            "Base of Shape / Rotation = 0 0 0",
             "Operand 1 of Shape / Position = 0 0 0",
+            "Operand 1 of Shape / Rotation = 0 0 0",
         ]
     );
     assert_eq!(
         fields(&package, Some(SHAPE))[3..],
         [
             "Component 1 of Object 4 / Position = 0 0 0",
+            "Component 1 of Object 4 / Rotation = 0 0 0",
             "Base: Mesh / Position = 0 0 0",
+            "Base: Mesh / Rotation = 0 0 0",
             "Operand 1: Mesh / Position = 0 0 0",
+            "Operand 1: Mesh / Rotation = 0 0 0",
         ]
     );
     assert_eq!(
@@ -141,7 +150,7 @@ fn test_fields_come_in_pages() {
     assert_eq!(page.group_count, 4);
     let groups: Vec<_> = page.fields.iter().map(|field| &field.group).collect();
     let item = "Item 2 of the build";
-    assert_eq!(groups, [item, item, "Base of Shape"]);
+    assert_eq!(groups, [item, item, item, "Base of Shape", "Base of Shape"]);
 }
 
 /// Every field can be changed, is read back as it was written, and leaves no trace once it is restored.
@@ -167,6 +176,7 @@ fn test_every_field_can_be_changed_and_restored() {
                 FieldKind::ObjectType => "support",
                 FieldKind::Color => "#0A0B0C0D",
                 FieldKind::Position => "1.25 -3 0.46748745",
+                FieldKind::Rotation => "10.5 -20 135",
             };
             let old = set_field(&mut package, &field.key, value).unwrap();
             assert_eq!(read(&package)[i].value, value, "{field:?}");
@@ -185,12 +195,36 @@ fn test_position_keeps_the_rotation() {
     let mut package = package();
     let turned = [0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 5.0, 6.0, 7.0];
     let item = &mut package.root.build.item[0];
-    item.transform = Some(threemf2::model::domain::transform::Transform(turned));
+    item.transform = Some(Transform(turned));
     let old = set_field(&mut package, &key(None, "item.0.position"), "1 2 3").unwrap();
     assert_eq!(old, "5 6 7");
     let transform = package.root.build.item[0].transform.as_ref().unwrap();
     assert_eq!(transform.0[..9], turned[..9]);
     assert_eq!(transform.0[9..], [1.0, 2.0, 3.0]);
+}
+
+#[test]
+fn test_rotation_keeps_position_and_scale() {
+    let mut package = package();
+    let scaled = [2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0, 5.0, 6.0, 7.0];
+    let turned = [0.0, 2.0, 0.0, -3.0, 0.0, 0.0, 0.0, 0.0, 4.0, 5.0, 6.0, 7.0];
+    package.root.build.item[0].transform = Some(Transform(scaled));
+    let key = key(None, "item.0.rotation");
+    let old = set_field(&mut package, &key, "0 0 90").unwrap();
+    assert_eq!(old, "2 0 0 0 3 0 0 0 4");
+    let transform = |package: &ThreemfPackage| package.root.build.item[0].transform.clone();
+    assert_eq!(transform(&package), Some(Transform(turned)));
+    assert_eq!(
+        fields(&package, None)[1],
+        "Item 1: Object 4 / Rotation = 0 0 90"
+    );
+    restore_field(&mut package, &key, &old).unwrap();
+    assert_eq!(transform(&package), Some(Transform(scaled)));
+
+    // Nothing says how something flat is turned
+    package.root.build.item[0].transform = Some(Transform([0.0; 12]));
+    assert!(set_field(&mut package, &key, "0 0 90").is_err());
+    assert!(!fields(&package, None)[1].contains("Rotation"));
 }
 
 #[test]
@@ -204,6 +238,11 @@ fn test_wrong_values_change_nothing() {
         (None, "item.0.position", "1 2 inf"),
         (None, "item.0.position", "1 2 x"),
         (None, "item.9.position", "1 2 3"),
+        (None, "item.0.rotation", ""),
+        (None, "item.0.rotation", "1 2"),
+        (None, "item.0.rotation", "1 2 inf"),
+        (None, "item.0.rotation", "1 0 0 0 1 0 0 0 1"),
+        (None, "item.0.scale", "1 2 3"),
         (Some(MESH), "type", "unknown"),
         // It is in the build
         (Some(MESH), "type", "other"),

@@ -967,7 +967,8 @@ impl Loader {
     /// Returns what can be changed about a node of the graph as `{ fields, groupCount }`, for up to `count` groups of
     /// fields from `first`. `part` and `id` are those of the node.
     ///
-    /// Fields are `{ group, label, kind, value, part, id, key }`. The `kind` is `text`, `type`, `color` or `position`.
+    /// Fields are `{ group, label, kind, value, part, id, key }`. The `kind` is `text`, `type`, `color`, `position` or
+    /// `rotation`.
     /// The last three are for `set`.
     pub fn fields(
         &self,
@@ -984,6 +985,7 @@ impl Loader {
                 FieldKind::ObjectType => "type",
                 FieldKind::Color => "color",
                 FieldKind::Position => "position",
+                FieldKind::Rotation => "rotation",
             };
             let part = field.key.part.as_ref().map(ToString::to_string);
             js_object([

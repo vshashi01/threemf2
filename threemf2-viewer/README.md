@@ -190,9 +190,12 @@ goes from what is used on the left to its user on the right, and says how often 
 
 The fields next to the nodes change the chosen one, and the 3D view follows after each change:
 
-- **Objects**: name, part number, type, and the position in each place that uses them or that they use.
-- **Build**: position and part number of every item.
+- **Objects**: name, part number, type, and the position and rotation in each place that uses them or that they use.
+- **Build**: position, rotation and part number of every item.
 - **Colors**: each color, and the names of materials.
+
+Rotations are angles in degrees around the X, Y and Z axis of the build or the object that contains it, one after the
+other. They turn an object around its own origin, so its position stays. Scale and mirroring are kept as well.
 
 `Ctrl+Z` and `Ctrl+Y` undo and redo changes. The arrows next to "Undo" and "Redo" list them all, with the latest first.
 Choosing one also undoes or redoes those above it.

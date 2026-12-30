@@ -9,7 +9,7 @@ use threemf2::model::domain::types::{Color, PathResource, ResourceId, StrResourc
 use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::parts::is_root_part;
 
-use crate::Error;
+use crate::{Error, rotation};
 
 /// How the value of a [`Field`] is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +21,8 @@ pub enum FieldKind {
     Color,
     /// Three numbers with a space between them, in the unit of the model.
     Position,
+    /// Three angles in degrees with a space between them, around the X, Y and Z axis, one after the other.
+    Rotation,
 }
 
 /// Names a value in a package that can be changed.
@@ -199,6 +201,9 @@ pub fn set_field(
     if key.name.ends_with(".position") && value.is_empty() {
         return problem("the position needs three numbers");
     }
+    if key.name.ends_with(".rotation") && value.split_whitespace().count() != 3 {
+        return problem("the rotation needs three numbers");
+    }
     if key.name.starts_with("base.") && key.name.ends_with(".name") && value.trim().is_empty() {
         return problem("a material needs a name");
     }
@@ -238,9 +243,11 @@ fn write_field(package: &mut ThreemfPackage, key: &FieldKey, value: &str) -> Res
         };
         let item = model.build.item.get_mut(index(i)?).ok_or_else(missing)?;
         return match name {
-            "position" => write_position(&mut item.transform, value).ok_or_else(invalid),
             "partnumber" => Ok(write_text(&mut item.partnumber, value)),
-            _ => Err(missing()),
+            _ => {
+                let write = transform_writer(name).ok_or_else(missing)?;
+                write(&mut item.transform, value).ok_or_else(invalid)
+            }
         };
     };
 
@@ -279,25 +286,38 @@ fn write_field(package: &mut ThreemfPackage, key: &FieldKey, value: &str) -> Res
                     Ok(old.as_ref().map(type_text).unwrap_or_default().to_string())
                 }
                 _ => {
-                    let transform = object_transform(object, &names).ok_or_else(missing)?;
-                    write_position(transform, value).ok_or_else(invalid)
+                    let (name, place) = names.split_last().ok_or_else(missing)?;
+                    let write = transform_writer(name).ok_or_else(missing)?;
+                    let transform = object_transform(object, place).ok_or_else(missing)?;
+                    write(transform, value).ok_or_else(invalid)
                 }
             }
         }
     }
 }
 
+type TransformWriter = fn(&mut Option<Transform>, &str) -> Option<String>;
+
+fn transform_writer(name: &str) -> Option<TransformWriter> {
+    match name {
+        "position" => Some(write_position),
+        "rotation" => Some(write_rotation),
+        _ => None,
+    }
+}
+
+/// Returns the transform of a place, such as `component.2`.
 fn object_transform<'a>(
     object: &'a mut Object,
-    names: &[&str],
+    place: &[&str],
 ) -> Option<&'a mut Option<Transform>> {
-    match (object.kind.as_mut()?, names) {
-        (ObjectKind::Components(components), ["component", i, "position"]) => {
+    match (object.kind.as_mut()?, place) {
+        (ObjectKind::Components(components), ["component", i]) => {
             let component = components.component.get_mut(i.parse::<usize>().ok()?)?;
             Some(&mut component.transform)
         }
-        (ObjectKind::BooleanShape(shape), ["base", "position"]) => Some(&mut shape.transform),
-        (ObjectKind::BooleanShape(shape), ["operand", i, "position"]) => {
+        (ObjectKind::BooleanShape(shape), ["base"]) => Some(&mut shape.transform),
+        (ObjectKind::BooleanShape(shape), ["operand", i]) => {
             let operand = shape.booleans.get_mut(i.parse::<usize>().ok()?)?;
             Some(&mut operand.transform)
         }
@@ -320,10 +340,7 @@ fn write_position(transform: &mut Option<Transform>, value: &str) -> Option<Stri
         *transform = None;
         return Some(old);
     }
-    let numbers: Vec<f64> = value
-        .split_whitespace()
-        .map(|number| number.parse().ok())
-        .collect::<Option<_>>()?;
+    let numbers = parse_numbers(value)?;
     let position = <[f64; 3]>::try_from(numbers).ok()?;
     // The GPU has no larger numbers
     if position
@@ -335,6 +352,41 @@ fn write_position(transform: &mut Option<Transform>, value: &str) -> Option<Stri
     let Transform(values) = transform.get_or_insert(IDENTITY);
     values[9..].copy_from_slice(&position);
     Some(old)
+}
+
+/// Turns a transform around its position to three angles. Returns the nine numbers from before, as angles are rounded and
+/// say nothing about the scale. It takes them as well. Like for the position, an empty text is no transform.
+fn write_rotation(transform: &mut Option<Transform>, value: &str) -> Option<String> {
+    let old = transform.as_ref().map_or(String::new(), |transform| {
+        linear(transform).map(|value| value.to_string()).join(" ")
+    });
+    if value.is_empty() {
+        *transform = None;
+        return Some(old);
+    }
+    let numbers = parse_numbers(value)?;
+    let new = match <[f64; 9]>::try_from(numbers) {
+        Ok(new) => new,
+        Err(numbers) => {
+            let angles = <[f64; 3]>::try_from(numbers).ok()?;
+            if angles.iter().any(|angle| !angle.is_finite()) {
+                return None;
+            }
+            rotation::rotate(&linear(transform.as_ref().unwrap_or(&IDENTITY)), angles)?
+        }
+    };
+    transform.get_or_insert(IDENTITY).0[..9].copy_from_slice(&new);
+    Some(old)
+}
+
+fn parse_numbers(text: &str) -> Option<Vec<f64>> {
+    let numbers = text.split_whitespace();
+    numbers.map(|number| number.parse().ok()).collect()
+}
+
+/// Returns the numbers of a transform without its position.
+fn linear(Transform(values): &Transform) -> [f64; 9] {
+    std::array::from_fn(|i| values[i])
 }
 
 const IDENTITY: Transform = Transform([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
@@ -516,8 +568,13 @@ fn place_fields(package: &ThreemfPackage, place: &Place, names_owner: bool) -> V
         },
         value,
     };
-    let position = position_text(place.transform.unwrap_or(&IDENTITY));
+    let transform = place.transform.unwrap_or(&IDENTITY);
+    let position = position_text(transform);
     let mut fields = vec![field("Position", FieldKind::Position, "position", position)];
+    if let Some(angles) = rotation::angles(&linear(transform)) {
+        let angles = angles.map(|angle| angle.to_string()).join(" ");
+        fields.push(field("Rotation", FieldKind::Rotation, "rotation", angles));
+    }
     if let Some(number) = &place.part_number {
         fields.push(field(
             "Part number",

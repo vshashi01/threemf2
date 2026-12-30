@@ -18,6 +18,7 @@ mod open_edges;
 mod platform;
 mod problems;
 mod renderer;
+mod rotation;
 mod save;
 mod scene_data;
 mod surface;
