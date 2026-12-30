@@ -114,6 +114,16 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 #edit-error:empty { display: none; }
 #graph-body { position: relative; display: flex; flex: 1; min-height: 0; }
 #graph-fields { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 6px; flex: none; width: 290px; padding: 10px 12px; overflow: auto; border-left: 1px solid var(--line); }
+#graph-help { flex: none; box-sizing: border-box; width: 290px; padding: 10px 12px; overflow: auto; border-right: 1px solid var(--line); }
+#graph-help h3 { margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
+#graph-help p { margin: 0; }
+#graph-help dl + p { margin-top: 8px; }
+#graph-help dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 10px; margin: 0; }
+#graph-help dt { font-weight: 600; }
+#graph-help dd { margin: 0; }
+#graph-help kbd { padding: 0 4px; font: inherit; font-size: 12px; border: 1px solid var(--control-line); border-radius: 4px; }
+#graph-help[hidden] { display: none; }
+#graph-help-toggle[aria-expanded="true"] { background: var(--selected); }
 #graph-fields h3 { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin: 8px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .field { display: grid; grid-template-columns: 82px minmax(0, 1fr); align-items: center; gap: 6px; }
 .field.numbers { grid-template-columns: 56px repeat(3, minmax(0, 1fr)); }
@@ -347,6 +357,7 @@ main { display: flex; flex: 1; min-height: 0; }
 .row input { flex: none; }
 @media (max-width: 700px) {
   #graph-body { flex-direction: column; }
+  #graph-help { width: auto; max-height: 45%; border-right: 0; border-bottom: 1px solid var(--line); }
   #graph-fields { width: auto; max-height: 55%; border-left: 0; border-top: 1px solid var(--line); }
   main { flex-direction: column; }
   #settings { order: -1; width: auto; max-height: 45%; border-left: 0; border-bottom: 1px solid var(--line); }

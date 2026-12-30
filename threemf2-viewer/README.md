@@ -186,7 +186,8 @@ In JavaScript, use `tree()`, `pick(x, y, mode)`, `select(nodes)`, `selectionDeta
 
 The nodes icon in the toolbar opens a view below the model with everything in the file: the build, objects, colors,
 textures, displacements, slices, toolpaths, and the images they use. Each is one node, however often it is used. A link
-goes from what is used on the left to its user on the right, and says how often it is used, such as `× 3`.
+goes from what is used on the left to its user on the right, and says how often it is used, such as `× 3`. **Help** opens
+a panel next to the nodes with what you can do there.
 
 - **Click** a node to see more about it, and to select its objects in the 3D view. Colors and images select the objects
   that use them. Selecting an object in the 3D view or the tree highlights its node as well.

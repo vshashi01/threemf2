@@ -221,8 +221,36 @@
       <button id="graph-fit" title="Shows all nodes">Fit</button>
       <button id="graph-fold" title="Shows only the build and what is directly in it">Fold all</button>
       <button id="graph-unfold" title="Shows all nodes that are hidden">Unfold all</button>
+      <button id="graph-help-toggle" aria-controls="graph-help" aria-expanded="false" title="Help&#10;Shows or hides what you can do in the Nodes view">Help</button>
     </div>
     <div id="graph-body">
+      <aside id="graph-help" aria-label="Help for the nodes" hidden>
+        <p>Links go from what is used on the left to what uses it on the right, up to the build.</p>
+        <h3>Look around</h3>
+        <dl>
+          <dt>Move</dt><dd>Drag the background</dd>
+          <dt>Zoom</dt><dd>Mouse wheel, or two fingers</dd>
+          <dt>Select</dt><dd>Click a node. Its objects are selected in the 3D view as well</dd>
+          <dt>Open</dt><dd>Double-click an object to see it on its own</dd>
+          <dt>Fold</dt><dd>Click the round button on the left of a node to hide what only it uses</dd>
+        </dl>
+        <h3>Change links</h3>
+        <dl>
+          <dt>Add</dt><dd>Drag the round handle on the right of a node to what should use it, or click both. <kbd>Esc</kbd> cancels</dd>
+          <dt>Replace</dt><dd>Drag a link to another node to use that instead. Positions stay</dd>
+          <dt>Copy</dt><dd>Click a link to the build or an assembly, and change its count</dd>
+          <dt>Remove</dt><dd>Click a link and press <kbd>Del</kbd></dd>
+        </dl>
+        <p>Objects can go to the build, assemblies and boolean shapes, and colors and slices to meshes.</p>
+        <h3>Change nodes</h3>
+        <dl>
+          <dt>Edit</dt><dd>Click a node, and use its fields for names, positions, rotations and colors</dd>
+          <dt>Add</dt><dd>“New” adds a material, or an assembly or boolean shape with the chosen object</dd>
+          <dt>Delete</dt><dd>Click a node and press <kbd>Del</kbd></dd>
+          <dt>Undo</dt><dd><kbd>Ctrl+Z</kbd>, and <kbd>Ctrl+Y</kbd> to redo</dd>
+        </dl>
+        <p>Red nodes are missing in the file, and red links lead in a circle.</p>
+      </aside>
       <div id="graph-area"></div>
       <output id="edit-error"></output>
       <form id="graph-fields" aria-label="Change the node" hidden></form>

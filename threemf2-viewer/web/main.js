@@ -993,6 +993,25 @@ try {
   openGraph(false);
 }
 
+function showGraphHelp(isShown) {
+  element("graph-help").hidden = !isShown;
+  element("graph-help-toggle").setAttribute("aria-expanded", String(isShown));
+}
+element("graph-help-toggle").addEventListener("click", () => {
+  const isShown = element("graph-help").hidden;
+  showGraphHelp(isShown);
+  try {
+    localStorage.setItem("graph-help", isShown ? "shown" : "");
+  } catch {
+    // The browser does not let the page store anything
+  }
+});
+try {
+  showGraphHelp(localStorage.getItem("graph-help") === "shown");
+} catch {
+  showGraphHelp(false);
+}
+
 // ---- Slices and toolpaths
 
 let layerHeights = [];
