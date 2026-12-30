@@ -1092,6 +1092,42 @@ impl Loader {
         Ok(())
     }
 
+    /// Sets how many places a link to the build or an assembly stands for. New ones are placed next to all others.
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(js_name = setCount)]
+    pub fn set_count(
+        &mut self,
+        source_part: Option<String>,
+        source_id: Option<u32>,
+        user_part: Option<String>,
+        user_id: Option<u32>,
+        role: String,
+        count: usize,
+        uuid: &str,
+    ) -> Result<(), JsValue> {
+        let link = LinkKey {
+            source: node_key(source_part, source_id)?,
+            user: node_key(user_part, user_id)?,
+            role,
+        };
+        self.apply(Change::SetCount { link, count }, uuid)?;
+        Ok(())
+    }
+
+    /// Removes items of the build by their positions there.
+    #[wasm_bindgen(js_name = removeItems)]
+    pub fn remove_items(&mut self, items: Vec<usize>) -> Result<(), JsValue> {
+        self.apply(Change::RemoveItems(items), "")?;
+        Ok(())
+    }
+
+    /// Copies items of the build together, next to all others. The copies are the last items then.
+    #[wasm_bindgen(js_name = copyItems)]
+    pub fn copy_items(&mut self, items: Vec<usize>, uuid: &str) -> Result<(), JsValue> {
+        self.apply(Change::CopyItems(items), uuid)?;
+        Ok(())
+    }
+
     /// Removes the single place that a field with this `key` belongs to.
     #[wasm_bindgen(js_name = removePlace)]
     pub fn remove_place(

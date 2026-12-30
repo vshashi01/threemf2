@@ -494,7 +494,10 @@ fn number_text(index: OptionalResourceIndex) -> String {
     number.unwrap_or_default()
 }
 
-fn find_model<'a>(package: &'a ThreemfPackage, part: Option<&PathResource>) -> Option<&'a Model> {
+pub(crate) fn find_model<'a>(
+    package: &'a ThreemfPackage,
+    part: Option<&PathResource>,
+) -> Option<&'a Model> {
     match part {
         None => Some(&package.root),
         Some(path) => package.sub_models.get(path),
@@ -512,7 +515,7 @@ pub(crate) struct Place<'a> {
     /// What the names of its fields start with.
     pub(crate) name: String,
     title: String,
-    transform: Option<&'a Transform>,
+    pub(crate) transform: Option<&'a Transform>,
     /// Only items of the build have one.
     part_number: Option<String>,
 }

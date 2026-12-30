@@ -645,7 +645,7 @@ fn is_upright(transform: &DMat4) -> bool {
     z.z > 0.0 && tilt.iter().all(|value| value.abs() <= 1e-5 * size)
 }
 
-fn to_dmat4(transform: Option<&Transform>) -> DMat4 {
+pub(crate) fn to_dmat4(transform: Option<&Transform>) -> DMat4 {
     let Some(Transform(t)) = transform else {
         return DMat4::IDENTITY;
     };
@@ -658,7 +658,7 @@ fn to_dmat4(transform: Option<&Transform>) -> DMat4 {
     ])
 }
 
-fn millimeters(unit: Option<&Unit>) -> f64 {
+pub(crate) fn millimeters(unit: Option<&Unit>) -> f64 {
     match unit.unwrap_or(&Unit::Millimeter) {
         Unit::Micron => 0.001,
         Unit::Millimeter => 1.0,

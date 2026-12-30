@@ -385,6 +385,8 @@ canvas { position: absolute; width: 100%; height: 100%; touch-action: none; curs
 #details summary { padding: 6px 10px; font-weight: 600; cursor: pointer; overflow-wrap: anywhere; }
 #details summary:focus-visible { outline-offset: -2px; }
 #details dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; padding: 0 10px 8px; }
+#item-actions { display: flex; gap: 6px; padding: 0 10px 10px; }
+#item-actions[hidden] { display: none; }
 #details dt { color: var(--muted); }
 #details dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .outdated ~ #view-cube { display: none; }

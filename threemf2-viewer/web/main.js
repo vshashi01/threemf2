@@ -452,6 +452,10 @@ function showGraph(graph, isNew) {
 
 const nodeFields = createNodeFields(element("graph-fields"), {
   edit: (field, value) => {
+    if (field.kind === "count") {
+      setLinkCount(Number(value));
+      return;
+    }
     const { part, id, key, group } = field;
     const node = shownFields.index === undefined ? undefined : graphView.node(shownFields.index);
     const place = [node?.name, group].filter(Boolean).join(", ");
@@ -473,6 +477,13 @@ async function showFields(first = 0) {
   const index = element("graph").hidden ? undefined : graphView.chosen();
   const request = { index, first };
   shownFields = request;
+  const link = element("graph").hidden || !source ? undefined : graphView.chosenLink();
+  if (link !== undefined && ["item", "component"].includes(graphView.link(link).role)) {
+    const { source: used, user, count } = graphView.link(link);
+    const group = `${graphView.node(used).name} in ${graphView.node(user).name}`;
+    nodeFields.show({ fields: [{ group, label: "Count", kind: "count", key: "count", value: count }], groupCount: 1 });
+    return;
+  }
   const node = index === undefined ? undefined : graphView.node(index);
   const isResource = node && ["build", "object", "colors"].includes(node.kind);
   if (!isResource || !source) {
@@ -530,6 +541,15 @@ function reconnectNodes(link, index) {
   const note = { text: `Link: ${node.name} instead of ${before.name}`, place: `to ${target.name}` };
   const values = [...partAndId(old), ...partAndId(user), role, ...partAndId(index)];
   edit((source) => source.edit({ method: "reconnect", values, note }));
+}
+
+/// Sets how many copies the chosen link stands for.
+function setLinkCount(count) {
+  const { source: index, user, role, count: before } = graphView.link(graphView.chosenLink());
+  if (count === before) return;
+  const note = { text: `Count: ${count} instead of ${before}`, place: `${graphView.node(index).name} in ${graphView.node(user).name}` };
+  const values = [...partAndId(index), ...partAndId(user), role, count, crypto.randomUUID()];
+  edit((source) => source.edit({ method: "setCount", values, note }));
 }
 
 /// Deletes the chosen link, or the chosen node with all links to it.
@@ -608,6 +628,8 @@ async function refresh() {
     } while (changeCount !== shownCount && (await load(shownName, source, requestFor(...shownChoice), true)));
   } finally {
     isRefreshing = false;
+    // Also if there was no tree to use it for
+    itemChange = undefined;
   }
 }
 
@@ -1057,13 +1079,17 @@ function showTree(keepsView) {
   });
   close(0, nodes.length);
 
-  const isSame =
-    keepsView && nodes.length === before.length && nodes.every((node, i) => objectKey(node) === objectKey(before[i]));
-  if (!isSame) {
-    selected = new Set();
-    hidden = new Set();
-    seeThrough = new Set();
+  // Where the nodes from before are now. Others can be there more or less often after a change
+  const follow = keepsView ? followNodes(before, nodes) : () => undefined;
+  const followAll = (all) => new Set([...all].map(follow).filter((index) => index !== undefined));
+  hidden = followAll(hidden);
+  seeThrough = followAll(seeThrough);
+  selected = followAll(selected);
+  if (keepsView && itemChange?.added) {
+    const items = nodes.filter((node) => !node.parent);
+    selected = new Set(items.slice(-itemChange.added).map((node) => node.index));
   }
+  itemChange = undefined;
   const top = element("tree").scrollTop;
   markGraph(graphView.chosen());
   element("details").hidden = true;
@@ -1071,9 +1097,12 @@ function showTree(keepsView) {
   element("tree").replaceChildren(...list);
   // A single item is only a wrapper
   if (nodes.length > 0 && nodes[0].end === nodes.length) toggleNode(nodes[0], true);
-  if (!isSame) return;
+  if (!keepsView) return;
   // Rows are there once everything around them is open, which comes first
-  before.forEach((node, i) => node.list && nodes[i].row && toggleNode(nodes[i], !node.list.hidden));
+  before.forEach((node, i) => {
+    const row = node.list && nodes[follow(i)];
+    if (row?.row) toggleNode(row, !node.list.hidden);
+  });
   element("tree").scrollTop = top;
   viewer.hide([...hidden]);
   viewer.setSeeThrough([...seeThrough]);
@@ -1179,6 +1208,88 @@ function updateRows() {
   nodes.filter((node) => node.row).forEach(updateRow);
 }
 
+// What the next update does to the items: `{ removed }` with their old positions, or `{ added }` with a number
+let itemChange;
+
+/// Returns a function that finds nodes from before a change. Items of the same object are told apart by their order.
+function followNodes(before, after) {
+  const nameItems = (all, isGone = () => false) => {
+    const counts = new Map();
+    const items = all.filter((node) => !node.parent).filter((_, i) => !isGone(i));
+    return items.map((node) => {
+      const key = objectKey(node);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      return [`${key}×${counts.get(key)}`, node.index];
+    });
+  };
+  const starts = new Map(nameItems(after));
+  const old = nameItems(before, (i) => itemChange?.removed?.includes(i));
+  const moves = new Map(old.map(([name, index]) => [index, starts.get(name)]));
+  return (index) => {
+    let item = before[index];
+    while (item?.parent) item = item.parent;
+    const start = item && moves.get(item.index);
+    if (start === undefined) return undefined;
+    const now = after[start + index - item.index];
+    // What is in the item may have changed
+    return now && objectKey(now) === objectKey(before[index]) && now.depth === before[index].depth ? now.index : undefined;
+  };
+}
+
+const canChangeItems = () => Boolean(source) && element("mode").value === "build" && nodes.length > 0;
+
+/// Changes the selected items of the build with a method of the `Loader`.
+async function changeItems(method) {
+  // The positions are only right for what is shown
+  if (!canChangeItems() || selected.size === 0 || itemChange || changeCount !== shownCount) return;
+  const chosen = [...selected].map((index) => nodes[index]);
+  if (chosen.some((node) => node.parent)) {
+    showMessage("Only whole items can be deleted or duplicated here. Use the Nodes view for what is inside of them.", false, {
+      name: "Select the whole item",
+      run: () => {
+        showMessage("");
+        selected = new Set(
+          chosen.map((node) => {
+            while (node.parent) node = node.parent;
+            return node.index;
+          }),
+        );
+        markGraph();
+        updateSelection();
+      },
+    });
+    return;
+  }
+  const items = nodes.filter((node) => !node.parent);
+  const positions = chosen.map((node) => items.indexOf(node)).sort((a, b) => a - b);
+  const isCopy = method === "copyItems";
+  const what = chosen.length === 1 ? chosen[0].name : `${chosen.length} items`;
+  const note = { text: `${isCopy ? "Duplicate" : "Delete"} ${what}`, place: "Build" };
+  const values = isCopy ? [positions, crypto.randomUUID()] : [positions];
+  itemChange = isCopy ? { added: positions.length } : { removed: positions };
+  const count = changeCount;
+  await edit((source) => source.edit({ method, values, note }));
+  // It was refused
+  if (changeCount === count) itemChange = undefined;
+}
+
+function changeItemsByKey(event) {
+  const isCopy = (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "d";
+  if ((!isCopy && event.key !== "Delete") || selected.size === 0 || !canChangeItems()) return;
+  // Not a bookmark
+  event.preventDefault();
+  changeItems(isCopy ? "copyItems" : "removeItems");
+}
+canvas.addEventListener("keydown", changeItemsByKey);
+element("tree-panel").addEventListener("keydown", changeItemsByKey);
+for (const [id, method] of [["copy-items", "copyItems"], ["remove-items", "removeItems"]]) {
+  element(id).addEventListener("click", () => {
+    changeItems(method);
+    // The keys work from here, and the button may be gone soon
+    canvas.focus({ preventScroll: true });
+  });
+}
+
 /// Selects a node, or nothing for `undefined`. With `adds`, the others stay selected, and a node that is
 /// selected already is not anymore.
 function select(index, adds) {
@@ -1206,6 +1317,7 @@ function showDetails(viewer) {
   const details = viewer.selectionDetails();
   element("details").hidden = !details;
   if (!details) return;
+  element("item-actions").hidden = !canChangeItems();
   const [first] = selected;
   const isSingle = selected.size === 1;
   const node = nodes[first];

@@ -11,12 +11,14 @@ use threemf2::model::domain::model::{Model, ThreemfExtensions};
 use threemf2::model::domain::object::{Object, ObjectKind, ObjectType};
 use threemf2::model::domain::resources::Resources;
 use threemf2::model::domain::resources::{Base, BaseMaterials};
+use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::{
     OptionalResourceId, OptionalResourceIndex, PathResource, ResourceId, UuidResource,
 };
 use threemf2::package::ThreemfPackage;
 use threemf2::threemf_namespaces::ThreemfNamespace;
 
+use crate::copies::{moved, place_copies};
 use crate::edit::{FieldKey, places, resolve, restore_field, set_field};
 use crate::{Error, Graph};
 
@@ -63,8 +65,15 @@ pub enum Change {
     Reconnect { link: LinkKey, source: NodeKey },
     /// Removes all places of a link.
     Disconnect(LinkKey),
+    /// Sets how many places a link to the build or an assembly stands for. New ones are copies of the last one, next to
+    /// everything that is there. If there are too many, the last ones are removed.
+    SetCount { link: LinkKey, count: usize },
     /// Removes a single place, for the key of one of its fields such as `component.2.position`.
     RemovePlace(FieldKey),
+    /// Removes items of the build by their positions there.
+    RemoveItems(Vec<usize>),
+    /// Copies items of the build together, next to all others. The copies are the last items then.
+    CopyItems(Vec<usize>),
     /// Adds a node that nothing uses yet.
     Create { node: NewNode, from: NodeKey },
     /// Deletes a node and all links to it.
@@ -152,6 +161,7 @@ impl Editor<'_> {
             Change::Connect { source, user } => self.connect(source, user)?,
             Change::Reconnect { link, source } => self.reconnect(link, source)?,
             Change::Disconnect(link) => self.disconnect(link)?,
+            Change::SetCount { link, count } => self.set_count(link, *count)?,
             Change::RemovePlace(key) => {
                 let user = NodeKey {
                     part: key.part.clone(),
@@ -162,6 +172,10 @@ impl Editor<'_> {
                 let index = names.next().and_then(|index| index.parse().ok());
                 self.remove_places(&user, role, &Vec::from_iter(index))?;
             }
+            Change::RemoveItems(items) => {
+                self.remove_places(&BUILD, "item", &sorted(items))?;
+            }
+            Change::CopyItems(items) => self.copy(&BUILD, "item", &sorted(items), 1)?,
             Change::Create { node, from } => return self.create(*node, from).map(Some),
             Change::Delete(node) => self.delete(node)?,
         }
@@ -299,6 +313,98 @@ impl Editor<'_> {
         }
     }
 
+    fn set_count(&mut self, link: &LinkKey, count: usize) -> Result<(), Error> {
+        let LinkKey { user, role, .. } = link;
+        if !matches!(role.as_str(), "item" | "component") {
+            return problem("only objects in the build and in assemblies can be copied");
+        }
+        if !(1..=MAX_COUNT).contains(&count) {
+            return problem(format!("the count has to be between 1 and {MAX_COUNT}"));
+        }
+        let found = self.find_places(link);
+        let Some(last) = found.last().copied() else {
+            return problem("this link is not there anymore");
+        };
+        if count <= found.len() {
+            return match &found[count..] {
+                [] => Ok(()),
+                rest => self.remove_places(user, role, rest),
+            };
+        }
+        self.copy(user, role, &[last], count - found.len())
+    }
+
+    /// Adds copies of places, next to all others of the node.
+    fn copy(
+        &mut self,
+        user: &NodeKey,
+        role: &str,
+        copied: &[usize],
+        count: usize,
+    ) -> Result<(), Error> {
+        let places = places(self.package)
+            .filter(|place| place.part == user.part && place.owner == user.id)
+            .filter(|place| place.name.starts_with(role));
+        let places = Vec::from_iter(places);
+        let find = |index: &usize| {
+            let name = format!("{role}.{index}");
+            places.iter().find(|place| place.name == name)
+        };
+        let found: Option<Vec<_>> = copied.iter().map(find).collect();
+        let Some(found) = found.filter(|found| !found.is_empty()) else {
+            return problem("what should be copied is not there anymore");
+        };
+        let offsets = place_copies(self.package, user, &places, &found, count);
+        let uuid = UuidResource::from(self.uuid);
+        let uuids = |old: &Option<UuidResource>, i| old.as_ref().map(|_| next_uuid(&uuid, i));
+        if role == "item" {
+            self.push_copies(user, items, copied, &offsets, |item, offset, i| {
+                item.uuid = uuids(&item.uuid, i);
+                item.transform = Some(moved(item.transform.as_ref(), offset));
+            })
+        } else {
+            self.push_copies(
+                user,
+                components,
+                copied,
+                &offsets,
+                |component, offset, i| {
+                    component.uuid = uuids(&component.uuid, i);
+                    component.transform = Some(moved(component.transform.as_ref(), offset));
+                },
+            )
+        }
+    }
+
+    /// Adds copies of entries for each offset, and changes each with a function that also gets its number.
+    fn push_copies<T: Clone + 'static>(
+        &mut self,
+        user: &NodeKey,
+        list: Entries<T>,
+        copied: &[usize],
+        offsets: &[[f64; 2]],
+        change: impl Fn(&mut T, [f64; 2], u64),
+    ) -> Result<(), Error> {
+        let Some(entries) = list(self.package, user) else {
+            return problem("this cannot contain anything");
+        };
+        let count = entries.len();
+        for offset in offsets {
+            for index in copied {
+                let mut copy = entries[*index].clone();
+                change(&mut copy, *offset, (entries.len() - count) as u64);
+                entries.push(copy);
+            }
+        }
+        let user = user.clone();
+        self.undo.push(Box::new(move |package| {
+            if let Some(entries) = list(package, &user) {
+                entries.truncate(count);
+            }
+        }));
+        Ok(())
+    }
+
     /// Removes places by their role and ascending indices.
     fn remove_places(&mut self, user: &NodeKey, role: &str, places: &[usize]) -> Result<(), Error> {
         match role {
@@ -373,7 +479,7 @@ impl Editor<'_> {
             name: Some(name.into()),
             pid: OptionalResourceId::none(),
             pindex: OptionalResourceIndex::none(),
-            uuid: self.new_uuid(&key).map(|uuid| next_uuid(&uuid)),
+            uuid: self.new_uuid(&key).map(|uuid| next_uuid(&uuid, 1)),
             slicestackid: OptionalResourceId::none(),
             slicepath: None,
             meshresolution: None,
@@ -905,6 +1011,21 @@ impl Editor<'_> {
     }
 }
 
+const BUILD: NodeKey = NodeKey {
+    part: None,
+    id: None,
+};
+
+fn sorted(indices: &[usize]) -> Vec<usize> {
+    let mut indices = indices.to_vec();
+    indices.sort_unstable();
+    indices.dedup();
+    indices
+}
+
+/// More would take too long to show.
+const MAX_COUNT: usize = 10_000;
+
 const TOO_FEW_COLORS: &str = "the object uses more colors than there are in this group";
 
 /// A reference to a group of colors, and to some in it.
@@ -998,32 +1119,48 @@ pub(crate) fn used_objects(
     part: &Option<PathResource>,
     object: &Object,
 ) -> Vec<NodeKey> {
-    let node = |path: Option<&PathResource>, id| {
-        let (part, id) = resolve(package, part.as_ref(), path, id);
-        NodeKey { part, id: Some(id) }
-    };
+    let places = used_places(package, part, object).into_iter();
+    let mut nodes: Vec<_> = places.map(|(node, _)| node).collect();
     let lattice = match &object.kind {
-        Some(ObjectKind::Components(components)) => {
-            let components = components.component.iter();
-            return components
-                .map(|c| node(c.path.as_ref(), c.objectid))
-                .collect();
-        }
-        Some(ObjectKind::BooleanShape(shape)) => {
-            let operands = shape.booleans.iter();
-            let operands = operands.map(|o| node(o.path.as_ref(), o.objectid));
-            return once(node(shape.path.as_ref(), shape.objectid))
-                .chain(operands)
-                .collect();
-        }
         Some(ObjectKind::Mesh(mesh)) => &mesh.beamlattice,
         Some(ObjectKind::DisplacementMesh(mesh)) => &mesh.beamlattice,
-        _ => return Vec::new(),
+        _ => return nodes,
     };
     let meshes = lattice
         .iter()
         .flat_map(|lattice| [lattice.clippingmesh.get(), lattice.representationmesh.get()]);
-    meshes.flatten().map(|id| node(None, id)).collect()
+    nodes.extend(meshes.flatten().map(|id| {
+        let (part, id) = resolve(package, part.as_ref(), None, id);
+        NodeKey { part, id: Some(id) }
+    }));
+    nodes
+}
+
+/// Returns the objects that are in an assembly or boolean shape, and where they are.
+pub(crate) fn used_places<'a>(
+    package: &ThreemfPackage,
+    part: &Option<PathResource>,
+    object: &'a Object,
+) -> Vec<(NodeKey, Option<&'a Transform>)> {
+    let node = |path: &Option<PathResource>, id| {
+        let (part, id) = resolve(package, part.as_ref(), path.as_ref(), id);
+        NodeKey { part, id: Some(id) }
+    };
+    match &object.kind {
+        Some(ObjectKind::Components(components)) => {
+            let components = components.component.iter();
+            components
+                .map(|c| (node(&c.path, c.objectid), c.transform.as_ref()))
+                .collect()
+        }
+        Some(ObjectKind::BooleanShape(shape)) => {
+            let operands = shape.booleans.iter();
+            let operands = operands.map(|o| (node(&o.path, o.objectid), o.transform.as_ref()));
+            let base = (node(&shape.path, shape.objectid), shape.transform.as_ref());
+            once(base).chain(operands).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn model_mut<'a>(
@@ -1111,12 +1248,19 @@ fn write_targets(
     old
 }
 
-/// Returns another UUID for something that is created together with the first one.
-fn next_uuid(uuid: &UuidResource) -> UuidResource {
-    let mut text = uuid.to_string().unwrap_or_default();
-    if let Some(last) = text.pop() {
-        let digit = last.to_digit(16).unwrap_or(0) ^ 1;
-        text.push(char::from_digit(digit, 16).unwrap_or('0'));
+/// Returns another UUID for each number, for things that are created together.
+fn next_uuid(uuid: &UuidResource, number: u64) -> UuidResource {
+    const DIGITS: usize = 12;
+    let text = uuid.to_string().unwrap_or_default();
+    let split = text.len().saturating_sub(DIGITS);
+    let end = text
+        .get(split..)
+        .and_then(|end| u64::from_str_radix(end, 16).ok());
+    match (text.get(..split), end) {
+        (Some(start), Some(end)) => {
+            let end = (end + number) % (1 << (4 * DIGITS));
+            format!("{start}{end:012x}").into()
+        }
+        _ => uuid.clone(),
     }
-    text.into()
 }

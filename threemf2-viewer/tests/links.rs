@@ -8,6 +8,7 @@ use threemf2::model::domain::beamlattice::ClippingMode;
 use threemf2::model::domain::boolean::BooleanOperation;
 use threemf2::model::domain::model::Unit;
 use threemf2::model::domain::slice::SliceStack;
+use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::{OptionalResourceId, OptionalResourceIndex, PathResource};
 use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
@@ -289,6 +290,112 @@ fn test_links_and_places_can_be_removed() {
     apply(&mut package, &Change::Disconnect(clipping));
     let lattice = package.root.resources.object[2].get_mesh().unwrap();
     assert_eq!(lattice.beamlattice.as_ref().unwrap().clippingmode, None);
+}
+
+fn count(link: LinkKey, count: usize) -> Change {
+    Change::SetCount { link, count }
+}
+
+#[test]
+fn test_copies_are_next_to_each_other() {
+    let mut package = package();
+    let boxes = |package: &ThreemfPackage| -> Vec<[f64; 4]> {
+        let items = package.root.build.item.iter();
+        let positions = items.filter(|item| item.objectid == MESH).map(|item| {
+            let transform = item.transform.as_ref();
+            transform.map_or([0.0; 2], |t| [t.0[9], t.0[10]])
+        });
+        // The mesh is 10 wide and deep
+        positions.map(|[x, y]| [x, y, x + 10.0, y + 10.0]).collect()
+    };
+    apply(&mut package, &count(link(MESH, None, "item"), 3));
+    assert_eq!(
+        boxes(&package)[..2],
+        [[0.0, 0.0, 10.0, 10.0], [15.0, 0.0, 25.0, 10.0]]
+    );
+    assert_eq!(boxes(&package)[2], [30.0, 0.0, 40.0, 10.0]);
+
+    // They are in several rows
+    apply(&mut package, &count(link(MESH, None, "item"), 100));
+    let all = boxes(&package);
+    assert_eq!(all.len(), 100);
+    assert!(all.iter().any(|a| a[1] > 50.0));
+    for (i, a) in all.iter().enumerate() {
+        for b in &all[..i] {
+            let gap = (a[0] - b[2]).max(b[0] - a[2]);
+            let gap = gap.max(a[1] - b[3]).max(b[1] - a[3]);
+            assert!(gap > 4.999, "{a:?} {b:?}");
+        }
+    }
+    apply(&mut package, &count(link(MESH, None, "item"), 2));
+    assert_eq!(boxes(&package), all[..2]);
+    // The other items stay
+    assert_eq!(
+        inputs(&package, None),
+        ["item: Mesh × 2", "item: Outer × 2"]
+    );
+
+    apply(&mut package, &count(link(SHAPE, ASSEMBLY, "component"), 4));
+    assert!(inputs(&package, ASSEMBLY).contains(&"component: Shape × 4".to_string()));
+    for (link, wrong) in [
+        (link(MESH, None, "item"), 0),
+        (link(MESH, None, "item"), 10_001),
+        (link(MESH, SHAPE, "operand"), 2),
+        (link(LATTICE, None, "item"), 2),
+    ] {
+        error(&mut package, &count(link, wrong));
+    }
+}
+
+#[test]
+fn test_items_can_be_copied_and_removed_together() {
+    let mut package = package();
+    let x = |package: &ThreemfPackage| -> Vec<(u32, f64)> {
+        let items = package.root.build.item.iter();
+        let x = items.map(|item| {
+            (
+                item.objectid,
+                item.transform.as_ref().map_or(0.0, |t| t.0[9]),
+            )
+        });
+        x.collect()
+    };
+    let mut shift = package.root.build.item[0].clone();
+    shift.objectid = MESH;
+    shift.transform = Some(Transform([1., 0., 0., 0., 1., 0., 0., 0., 1., 20., 0., 0.]));
+    package.root.build.item = vec![package.root.build.item[1].clone(), shift];
+    // They keep the distance to each other, and the order does not matter
+    apply(&mut package, &Change::CopyItems(vec![1, 0, 1]));
+    assert_eq!(
+        x(&package),
+        [(MESH, 0.0), (MESH, 20.0), (MESH, 35.0), (MESH, 55.0)]
+    );
+    apply(&mut package, &Change::RemoveItems(vec![3, 0]));
+    assert_eq!(x(&package), [(MESH, 20.0), (MESH, 35.0)]);
+    for wrong in [vec![], vec![2]] {
+        error(&mut package, &Change::CopyItems(wrong.clone()));
+        error(&mut package, &Change::RemoveItems(wrong));
+    }
+    // The build can be empty
+    apply(&mut package, &Change::RemoveItems(vec![0, 1]));
+    assert_eq!(inputs(&package, None), [""; 0]);
+}
+
+#[test]
+fn test_copies_have_their_own_uuids() {
+    let mut package = package();
+    package.root.build.item[1].uuid = Some(UUID.into());
+    // Close to the end of the last digits
+    let uuid = "11111111-2222-4333-8444-fffffffffffe";
+    let change = count(link(MESH, None, "item"), 5);
+    apply_change(&mut package, &change, uuid).unwrap();
+    let items = package.root.build.item.iter();
+    let uuids: Vec<_> = items
+        .filter_map(|item| item.uuid.as_ref()?.to_string())
+        .collect();
+    assert_eq!(uuids.len(), 5);
+    assert_eq!(uuids[1], uuid);
+    assert_eq!(uuids[3], "11111111-2222-4333-8444-000000000000");
 }
 
 #[test]

@@ -91,6 +91,9 @@ function createField(field, edit) {
   } else if (field.kind === "number") {
     input = create("input", { type: "number", min: 1, step: 1, title: "Which color of the group everything without its own has" });
     set = (value) => (input.value = value);
+  } else if (field.kind === "count") {
+    input = create("input", { type: "number", min: 1, max: 10000, step: 1, required: true, title: "New ones are placed next to the others" });
+    set = (value) => (input.value = value);
   } else if (field.kind === "color") {
     // The browser has no input for how opaque a color is, so this stays as it is
     let opacity = "";
@@ -105,7 +108,10 @@ function createField(field, edit) {
     set = (value) => (input.value = value);
   }
   input.ariaLabel = name;
-  input.addEventListener("change", () => edit(field, read()));
+  input.addEventListener("change", () => {
+    if (input.checkValidity()) edit(field, read());
+    else input.reportValidity();
+  });
   const row = create("label", { className: "field" }, create("span", { textContent: field.label }), input);
   return { row, inputs: [input], set };
 }

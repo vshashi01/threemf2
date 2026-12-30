@@ -208,8 +208,13 @@ Links can be changed as well:
 - **Replace**: drag a link to another node to use that instead. This changes all places that the link stands for, which
   keep their position.
 - **Remove**: click a link and press `Del`. The "✕" next to a place in the fields removes only that one.
+- **Copy**: click a link to the build or an assembly, and change its count. New copies are turned like the last one, and
+  placed next to everything that is there.
 - **New** adds a material, or an assembly or boolean shape that starts with the chosen object. **Delete** removes the
   chosen node and all links to it.
+
+In the 3D view and the tree, `Del` removes the selected items from the build, and `Ctrl+D` copies them next to everything
+else. The same buttons are below the details of the selection. The object itself stays in the file.
 
 What 3MF does not allow is refused with a reason, such as an object that would contain itself. Only the main model file
 can use objects of other ones. Links to textures, displacements and images cannot be changed yet.
@@ -218,7 +223,7 @@ can use objects of other ones. Links to textures, displacements and images canno
 Choosing one also undoes or redoes those above it.
 
 In JavaScript, use `fields(part, id, first, count)` of the `Loader`, and change the file with `set`, `connect`,
-`reconnect`, `disconnect`, `removePlace`, `create`, `deleteNode` and `undo`. Then prepare the content again, and show it
+`reconnect`, `disconnect`, `setCount`, `copyItems`, `removeItems`, `removePlace`, `create`, `deleteNode` and `undo`. Then prepare the content again, and show it
 with `update` of the `Viewer`, which keeps the camera and the section. In Rust, use `FieldPage::new`, `apply_change` and
 `Camera::keep_view`.
 

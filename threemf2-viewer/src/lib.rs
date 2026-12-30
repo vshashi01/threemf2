@@ -9,6 +9,7 @@
 mod camera;
 mod change;
 mod content;
+mod copies;
 mod edit;
 mod error;
 mod foreign;
