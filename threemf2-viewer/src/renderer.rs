@@ -66,6 +66,9 @@ pub struct Settings {
     pub back_face_color: [u8; 3],
     pub beam_lattice_color: [u8; 3],
     pub wireframe_color: [u8; 3],
+    /// Width of thin lines, such as the wireframe and the grid, in pixels. Open edges and others are wider by the
+    /// same factor. Larger images need wider lines to look the same.
+    pub line_width: f32,
     /// Color of the outline around selected objects. It is also visible through other objects.
     pub outline_color: [u8; 3],
     /// Width of the outline in pixels, at most 16.
@@ -112,6 +115,7 @@ impl Default for Settings {
             back_face_color: [128, 128, 128],
             beam_lattice_color: [255, 255, 0],
             wireframe_color: [0, 0, 0],
+            line_width: 1.0,
             outline_color: [255, 0, 170],
             outline_width: 3.0,
             support_color: None,
@@ -186,6 +190,16 @@ impl Section {
         }
     }
 
+    /// Returns the `position` for [`new`](Self::new) that puts the plane through a point in the coordinates of the
+    /// file, from 0 to 1. Returns `None` if the normal has no length.
+    pub fn position_at(bounds: &SceneBounds, normal: [f32; 3], point: [f32; 3]) -> Option<f32> {
+        let direction = Vec3::from(normal).try_normalize()?;
+        let reach = direction.abs().dot(bounds.half_size());
+        let distance = direction.dot(Vec3::from(point) - bounds.center());
+        let position = (distance / reach + 1.0) / 2.0;
+        position.is_finite().then(|| position.clamp(0.0, 1.0))
+    }
+
     /// Returns the plane for the shaders. Surfaces in the plane are not cut off, also with rounding.
     fn uniform(&self, camera: &Camera) -> Vec4 {
         let length = Vec3::from(self.normal).length();
@@ -257,7 +271,7 @@ impl Globals {
         Self {
             camera: camera.uniform(size),
             size: size.map(|size| size as f32),
-            line_width: 1.0,
+            line_width: settings.line_width,
             model_colors: settings.model_colors as u32,
             mesh_color: color(settings.mesh_color),
             back_face_color: color(settings.back_face_color),
@@ -1827,6 +1841,24 @@ fn color(color: [u8; 3]) -> Vec4 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The section goes through the point it was placed at, also in a scene that is not at the origin
+    #[test]
+    fn test_section_position_at() {
+        let bounds =
+            SceneBounds::around_box(Vec3::new(5.0, -3.0, 10.0), Vec3::new(20.0, 10.0, 5.0));
+        let point = Vec3::new(12.0, -7.0, 8.0);
+        for normal in [[1.0, 0.0, 0.0], [0.0, -2.0, 0.0], [1.0, 2.0, -3.0]] {
+            let position = Section::position_at(&bounds, normal, point.to_array()).unwrap();
+            let section = Section::new(&bounds, normal, position);
+            let distance = Vec3::from(section.normal).dot(point - bounds.center());
+            assert!((section.distance - distance).abs() < 1e-4, "{normal:?}");
+        }
+
+        let outside = Section::position_at(&bounds, [1.0, 0.0, 0.0], [100.0, 0.0, 0.0]);
+        assert_eq!(outside, Some(1.0));
+        assert_eq!(Section::position_at(&bounds, [0.0; 3], [0.0; 3]), None);
+    }
 
     /// Every pass looks at another place, and together they cover the pixel evenly
     #[test]

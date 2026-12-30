@@ -31,6 +31,44 @@ export function createRuler(element) {
   let hovered;
 
   return {
+    /// Draws a finished ruler into an image of the view, given by its 2D context.
+    paint: (context, viewer) => {
+      if (element.hidden || points.length < 2) return;
+      const { width, height } = context.canvas;
+      const scale = width / element.clientWidth;
+      const projected = viewer.project(points.flatMap((point) => [...point.position]));
+      const places = [0, 1].map((i) => [projected[2 * i] * width, projected[2 * i + 1] * height]);
+      if (!places.flat().every(Number.isFinite)) return;
+      for (const [color, size] of [["#fff", 5], ["#111", 2]]) {
+        context.beginPath();
+        context.moveTo(...places[0]);
+        context.lineTo(...places[1]);
+        context.strokeStyle = color;
+        context.lineWidth = size * scale;
+        context.stroke();
+      }
+      places.forEach((place, i) => {
+        const { isCorner } = points[i];
+        context.beginPath();
+        context.arc(...place, (isCorner ? 5 : 4) * scale, 0, 2 * Math.PI);
+        context.fillStyle = isCorner ? "#ff00aa" : "#fff";
+        context.strokeStyle = isCorner ? "#fff" : "#111";
+        context.fill();
+        context.stroke();
+      });
+      const text = distance.textContent;
+      context.font = `600 ${16 * scale}px system-ui, sans-serif`;
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      const [x, y] = [(places[0][0] + places[1][0]) / 2, (places[0][1] + places[1][1]) / 2 - 26 * scale];
+      const boxWidth = context.measureText(text).width + 20 * scale;
+      context.beginPath();
+      context.roundRect(x - boxWidth / 2, y - 14 * scale, boxWidth, 28 * scale, 6 * scale);
+      context.fillStyle = "#fff";
+      context.fill();
+      context.fillStyle = "#111";
+      context.fillText(text, x, y);
+    },
     hasPoints: () => points.length > 0,
     clear: () => {
       points = [];

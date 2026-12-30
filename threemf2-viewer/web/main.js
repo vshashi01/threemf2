@@ -166,6 +166,8 @@ let wasmModule;
 let source;
 // What is prepared in the background, with a function to cancel it
 let loading;
+// The name of the file that is shown, for saved images
+let shownName = "";
 // What the lists were set to for what is shown
 let shownChoice = ["build", ""];
 // What a file has besides the build
@@ -282,10 +284,12 @@ async function show(name, showContent, summary, problems = []) {
     showMessage(`${name}: ${error.message ?? error}`, true, isLost ? RELOAD : undefined);
   }
   if (summary) {
+    shownName = name;
     document.title = `${name} – 3MF viewer`;
     fileProblems = summary.problems;
     listObjects(summary);
   }
+  element("save").disabled = !hasScene();
   shownChoice = [element("mode").value, element("object").value];
   restoreChoice();
   document.body.classList.toggle("shows-object", element("mode").value === "objects");
@@ -761,11 +765,14 @@ element("scale").addEventListener("change", ({ target }) => {
 
 const ruler = createRuler(element("ruler"));
 const indicator = createIndicator(element("indicator"));
-// The tool that clicks are for: `measure`, `indicate`, or nothing to select objects
+// The tool that clicks are for: `measure`, `indicate`, `cut` for the direction of the section, or nothing to select
+// objects
 let tool;
 // Where the pointer is, until the point there was found
 let hover;
 let isFinding = false;
+
+const TOOL_BUTTONS = { measure: "measure", indicate: "indicate", cut: "section-pick" };
 
 const overlay = () => (tool === "measure" ? ruler : indicator);
 
@@ -775,11 +782,12 @@ function setTool(name) {
   ruler.clear();
   indicator.clear();
   element("ruler").hidden = tool !== "measure";
-  element("indicator").hidden = tool !== "indicate";
+  element("indicator").hidden = tool !== "indicate" && tool !== "cut";
   element("indicate-settings").hidden = tool !== "indicate";
-  for (const id of ["measure", "indicate"]) {
-    element(id).setAttribute("aria-pressed", String(tool === id));
+  for (const [name, id] of Object.entries(TOOL_BUTTONS)) {
+    element(id).setAttribute("aria-pressed", String(tool === name));
   }
+  element("section-hint").textContent = tool === "cut" ? "Click the model, or enter a direction" : "";
   canvas.classList.toggle("measures", tool !== undefined);
   change((viewer) => {
     // To start from the current view
@@ -796,8 +804,9 @@ async function findPoint(x, y) {
   busy = true;
   try {
     const place = [(x - box.left) / box.width, (y - box.top) / box.height];
-    if (tool !== "indicate") return await viewer.pickPoint(...place);
-    const isEdge = element("indicate-settings").elements.kind.value === "edge";
+    if (tool === "measure") return await viewer.pickPoint(...place);
+    const settings = element(tool === "cut" ? "section-settings" : "indicate-settings");
+    const isEdge = settings.elements.kind.value === "edge";
     return await (isEdge ? viewer.pickEdge(...place) : viewer.pickNormal(...place));
   } catch (error) {
     showMessage(`Picking failed: ${error.message ?? error}`, true);
@@ -811,6 +820,11 @@ async function useToolAt(x, y) {
   const used = tool;
   const point = await findPoint(x, y);
   if (!point || tool !== used) return;
+  if (tool === "cut") {
+    setTool(undefined);
+    cutAt([...point.direction], [...point.position]);
+    return;
+  }
   if (tool === "indicate") {
     indicator.clear();
     showVector(point.direction);
@@ -841,8 +855,8 @@ async function hoverAt(x, y) {
   isFinding = false;
 }
 
-for (const id of ["measure", "indicate"]) {
-  element(id).addEventListener("click", () => toggleTool(id));
+for (const [name, id] of Object.entries(TOOL_BUTTONS)) {
+  element(id).addEventListener("click", () => toggleTool(name));
 }
 
 const vectorInputs = ["x", "y", "z"].map((axis) => element(`indicate-${axis}`));
@@ -880,6 +894,77 @@ element("indicate-reverse").addEventListener("click", () => {
   const vector = checkVector().map((value) => -value);
   showVector(vector);
   lookAlong(vector);
+});
+
+// ---- Saving an image
+
+// Larger images are not possible on every graphics card
+const MAX_IMAGE = 8192;
+
+/// Returns the size of an image that is larger than the view by a factor, as far as possible.
+function imageSize(factor) {
+  const pixels = window.devicePixelRatio * factor;
+  const [width, height] = [canvas.clientWidth * pixels, canvas.clientHeight * pixels];
+  const fit = Math.min(1, MAX_IMAGE / Math.max(width, height));
+  return [width, height].map((size) => Math.max(1, Math.round(size * fit)));
+}
+
+/// Draws the view in the given size and returns it as a PNG file, with the ruler over it.
+async function drawImage([width, height]) {
+  changes.splice(0).forEach((apply) => apply(viewer));
+  const image = document.createElement("canvas");
+  [image.width, image.height] = [width, height];
+  const context = image.getContext("2d");
+  [canvas.width, canvas.height] = [width, height];
+  viewer.setSmoothing(SMOOTHING);
+  let hasMore = true;
+  for (let pass = 0; hasMore; pass++) {
+    hasMore = viewer.renderPass(pass);
+    // The canvas only keeps its image until the browser shows it
+    if (!hasMore) context.drawImage(canvas, 0, 0);
+    await finished();
+  }
+  if (!(await viewer.checkMemory())) {
+    throw new Error("the graphics memory is not enough for this size. Choose a smaller one");
+  }
+  ruler.paint(context, viewer);
+  const file = await new Promise((resolve) => image.toBlob(resolve, "image/png"));
+  if (!file) throw new Error("the browser cannot create an image of this size. Choose a smaller one");
+  return file;
+}
+
+async function saveImage(factor) {
+  while (busy) await new Promise(requestAnimationFrame);
+  if (isLost || !hasScene()) return;
+  busy = true;
+  const notice = "Saving the image…";
+  showMessage(notice);
+  try {
+    const url = URL.createObjectURL(await drawImage(imageSize(factor)));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${shownName.replace(/\.3mf$/i, "")}.png`;
+    link.click();
+    // The browser may still be reading it
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    if (messageText() === notice) showMessage("");
+  } catch (error) {
+    showMessage(`Saving the image failed: ${error.message ?? error}`, true, isLost ? RELOAD : CLOSE);
+  }
+  busy = false;
+  // Freeing the large image takes time, which says nothing about the next ones
+  isFirst = true;
+  // Back to the size of the view
+  change(() => {});
+}
+
+element("save-menu").addEventListener("beforetoggle", () => {
+  for (const button of element("save-menu").querySelectorAll("button")) {
+    button.textContent = imageSize(Number(button.value)).join(" × ");
+  }
+});
+element("save-menu").addEventListener("click", ({ target }) => {
+  if (target.matches("button")) saveImage(Number(target.value));
 });
 
 // ---- The view cube
@@ -920,28 +1005,61 @@ const updateCube = createViewCube(element("view-cube"), {
 
 // Points to the side that is cut off, unless the other side is chosen
 let sectionNormal;
+// More exact than the slider, so that the plane can go right through a point
+let sectionPosition = 0.5;
 const sectionPlane = element("section-menu").elements.plane;
+const sectionInputs = ["x", "y", "z"].map((axis) => element(`section-${axis}`));
+// A plane through a face on the outside cuts nothing off
+const OUTERMOST = 0.995;
 
 /// Shows the controls for the section only while there is one.
 function showSection() {
   const isOn = sectionPlane.value !== "";
   element("section-settings").hidden = !isOn;
+  element("section-direction").hidden = sectionPlane.value !== "any";
   element("section-button").classList.toggle("active", isOn);
 }
 
 function updateSection() {
+  for (const id of ["section-position", "section-flip"]) element(id).disabled = !sectionNormal;
   if (!sectionNormal) {
     change((viewer) => viewer.clearSection());
     return;
   }
   // The plane stays where it is when the sides are swapped
   const isFlipped = element("section-flip").checked;
-  const position = Number(element("section-position").value);
+  const position = sectionPosition;
   const normal = sectionNormal.map((value) => (isFlipped ? -value : value));
   change((viewer) => viewer.setSection(...normal, isFlipped ? 1 - position : position));
 }
 
+function setSectionPosition(position) {
+  sectionPosition = position;
+  element("section-position").value = position;
+}
+
+/// Shows the direction in the fields, or leaves them empty without one.
+function showSectionNormal() {
+  // Adding 0 leaves no -0
+  sectionInputs.forEach((input, i) => (input.value = sectionNormal ? Number(sectionNormal[i].toFixed(4)) + 0 : ""));
+  sectionInputs[0].setCustomValidity("");
+}
+
+/// Cuts across a direction, through a point of the model.
+function cutAt(direction, point) {
+  change((viewer) => {
+    sectionNormal = direction;
+    showSectionNormal();
+    element("section-flip").checked = false;
+    const position = viewer.sectionPositionAt(...direction, point) ?? 0.5;
+    setSectionPosition(position > OUTERMOST ? 0.5 : position);
+    updateSection();
+  });
+}
+
 function resetSection() {
+  if (tool === "cut") setTool(undefined);
+  setSectionPosition(0.5);
   sectionPlane.value = "";
   showSection();
   sectionNormal = undefined;
@@ -951,19 +1069,42 @@ function resetSection() {
 
 element("section-menu").addEventListener("change", ({ target }) => {
   showSection();
-  element("section-position").value = 0.5;
+  if (target.value === "any") {
+    // The current section stays until there is another direction
+    showSectionNormal();
+    updateSection();
+    element("section-menu").hidePopover();
+    setTool("cut");
+    return;
+  }
+  if (tool === "cut") setTool(undefined);
+  setSectionPosition(0.5);
   element("section-flip").checked = false;
   if (target.value === "view") {
     change((viewer) => {
       sectionNormal = [...viewer.towardCamera()];
-      viewer.setSection(...sectionNormal, 0.5);
+      updateSection();
     });
     return;
   }
   sectionNormal = target.value ? target.value.split(",").map(Number) : undefined;
   updateSection();
 });
-element("section-position").addEventListener("input", updateSection);
+for (const input of sectionInputs) {
+  input.addEventListener("input", () => {
+    const vector = sectionInputs.map((input) => Number(input.value));
+    const isZero = vector.every((value) => value === 0);
+    sectionInputs[0].setCustomValidity(isZero ? "The direction needs a length" : "");
+    if (!sectionInputs.every((input) => input.validity.valid)) return;
+    sectionNormal = vector;
+    updateSection();
+  });
+}
+element("section-settings").addEventListener("submit", (event) => event.preventDefault());
+element("section-position").addEventListener("input", ({ target }) => {
+  sectionPosition = Number(target.value);
+  updateSection();
+});
 element("section-flip").addEventListener("change", updateSection);
 element("section-filled").addEventListener("change", ({ target }) => {
   change((viewer) => viewer.setSectionFilled(target.checked));

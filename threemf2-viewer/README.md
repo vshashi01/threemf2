@@ -172,17 +172,26 @@ In JavaScript, use `tree()`, `pick(x, y, mode)`, `select(nodes)`, `selectionDeta
 
 ## See inside
 
-- **Section** cuts everything open with a plane, across an axis or the current view. Cut solids have flat faces,
+- **Section** cuts everything open with a plane, across an axis, the current view or any direction. Cut solids have flat faces,
   in the color of the object if all of it has the same one. Only the section of open meshes can have gaps.
   Turn off "Filled" to leave the cut open and look at the inside, which is red like the back faces of meshes.
+  For **Any direction**, enter a vector, which points to the side that is cut off. Or click the model to cut parallel
+  to a face or across an edge, right through that point. Faces on the very outside cut through the middle instead, as
+  nothing would be cut off there. "Pick" starts again.
 - **See-through** makes the selection transparent, or everything if nothing is selected. Clicks go through to what
   is solid behind it.
 
 Colors of the model that are not opaque are see-through too, unlike in thumbnails. Every solid only shows its
 outside then. Where see-through surfaces of different colors are behind each other, the mixed color is approximate.
 
-In JavaScript, use `setSection(x, y, z, position)`, `setSectionFilled(enable)`, `clearSection()` and
+In JavaScript, use `setSection(x, y, z, position)`, `sectionPositionAt(x, y, z, point)`, `setSectionFilled(enable)`, `clearSection()` and
 `setSeeThrough(nodes)`. In Rust, use `Settings::section`, `Settings::transparency` and `Selection::see_through`.
+
+## Save as image
+
+The camera in the toolbar saves the view as a PNG image, as large as on the screen, or 2 or 4 times that in both
+directions, up to 8192 pixels. It has the background of the page and everything that is drawn into the view, such as
+the outline of the selection, the axes, the grid and a finished ruler. The view cube, the scale and the panels are left out.
 
 ## Use it in a page
 

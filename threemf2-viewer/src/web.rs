@@ -360,6 +360,14 @@ impl Viewer {
         self.update_section();
     }
 
+    /// Returns the `position` for `setSection` that puts the plane through a point in the coordinates of the file,
+    /// or nothing if the normal `(x, y, z)` has no length.
+    #[wasm_bindgen(js_name = sectionPositionAt)]
+    pub fn section_position_at(&self, x: f32, y: f32, z: f32, point: &[f32]) -> Option<f32> {
+        let point = point.try_into().ok()?;
+        Section::position_at(&self.bounds?, [x, y, z], point)
+    }
+
     /// Closes solids with a flat face where the section cuts them, or leaves them open to show their inside.
     #[wasm_bindgen(js_name = setSectionFilled)]
     pub fn set_section_filled(&mut self, enable: bool) {
@@ -564,6 +572,7 @@ impl Viewer {
         let settings = Settings {
             outline_width: (self.settings.outline_width * scale).max(1.0),
             origin_axes: self.settings.origin_axes.map(|length| length * scale),
+            line_width: scale.max(1.0),
             ..self.settings
         };
         for pass in passes {

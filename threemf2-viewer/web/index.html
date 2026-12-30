@@ -27,6 +27,7 @@
   <symbol id="icon-section" viewBox="0 0 24 24"><path d="M12 5H5v14h7"/><path d="M12 5h7v14h-7" stroke-dasharray="2 3"/><path d="M12 2v20"/></symbol>
   <symbol id="icon-ruler" viewBox="0 0 24 24"><path d="M2 16L16 2l6 6L8 22zM6 12l2 2M9 9l3 3M12 6l2 2"/></symbol>
   <symbol id="icon-indicate" viewBox="0 0 24 24"><path d="M3 15l8-4 10 5-8 5z"/><path d="M12 15.5V3M8.5 6.5L12 3l3.5 3.5"/></symbol>
+  <symbol id="icon-save" viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/></symbol>
   <symbol id="icon-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M10.3 3h3.4l.5 2.6 1.9 1.1 2.5-.9 1.7 2.9-2 1.7v2.2l2 1.7-1.7 2.9-2.5-.9-1.9 1.1-.5 2.6h-3.4l-.5-2.6-1.9-1.1-2.5.9-1.7-2.9 2-1.7v-2.2l-2-1.7 1.7-2.9 2.5.9 1.9-1.1z"/></symbol>
 </svg>
 <header>
@@ -50,6 +51,8 @@
   <button id="see-through" class="tool scene-only" title="See-through, for the selection or everything if nothing is selected" aria-label="See-through"><svg class="icon"><use href="#icon-see-through"/></svg></button>
   <button id="section-button" class="tool menu-button scene-only" popovertarget="section-menu" title="Section" aria-label="Section"><svg class="icon"><use href="#icon-section"/></svg></button>
   <button id="measure" class="tool scene-only" aria-pressed="false" aria-label="Ruler" title="Ruler (r): click two points to see their distance. Points next to a corner of a mesh are exactly on it"><svg class="icon"><use href="#icon-ruler"/></svg></button>
+  <span class="divider"></span>
+  <button id="save" class="tool menu-button" popovertarget="save-menu" title="Save as image" aria-label="Save as image" disabled><svg class="icon"><use href="#icon-save"/></svg></button>
   <button id="settings-toggle" class="tool" aria-controls="settings" aria-expanded="false" aria-label="Settings" title="Settings"><svg class="icon"><use href="#icon-settings"/></svg></button>
 </header>
 <form id="view-menu" class="menu" popover aria-label="Look from">
@@ -82,6 +85,13 @@
   <label><input name="plane" type="radio" value="0,-1,0"> Across Y</label>
   <label><input name="plane" type="radio" value="0,0,1"> Across Z</label>
   <label><input name="plane" type="radio" value="view"> Across the view</label>
+  <label><input name="plane" type="radio" value="any"> Any direction…</label>
+</form>
+<form id="save-menu" class="menu" popover aria-label="Save as image">
+  <b>Save as PNG image</b>
+  <button type="button" value="1"></button>
+  <button type="button" value="2"></button>
+  <button type="button" value="4"></button>
 </form>
 <main>
   <aside id="tree-panel">
@@ -118,11 +128,25 @@
     </div>
     <small>Enter a vector, or click the model</small>
   </form>
-  <div id="section-settings" class="scene-only" hidden>
+  <form id="section-settings" class="scene-only" hidden>
+    <div id="section-direction" hidden>
+      <b>Cut across</b>
+      <div class="vector" title="Points to the side that is cut off">
+        <label>X <input id="section-x" type="number" step="any" required></label>
+        <label>Y <input id="section-y" type="number" step="any" required></label>
+        <label>Z <input id="section-z" type="number" step="any" required></label>
+      </div>
+      <div class="vector">
+        <button id="section-pick" type="button" class="tool" aria-pressed="false" title="Click the model to cut there">Pick</button>
+        <label><input name="kind" type="radio" value="normal" checked> Face normal</label>
+        <label><input name="kind" type="radio" value="edge"> Triangle edge</label>
+      </div>
+      <small id="section-hint"></small>
+    </div>
     <input id="section-position" type="range" min="0" max="1" step="0.001" value="0.5" aria-label="Position of the section">
     <label><input id="section-flip" type="checkbox"> Other side</label>
     <label title="Closes the cut with a flat face. Turn it off to look at the inside"><input id="section-filled" type="checkbox" checked> Filled</label>
-  </div>
+  </form>
   </div>
   <div id="view-cube" aria-hidden="true" hidden></div>
   <details id="details" open hidden>

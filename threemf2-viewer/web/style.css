@@ -101,9 +101,13 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
   border-radius: 8px;
 }
 #indicate-settings { width: 330px; max-width: 100%; }
-#indicate-settings div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
-#indicate-settings input[type="number"] { width: 76px; }
-#indicate-settings small { color: var(--muted); }
+#indicate-settings div, .vector { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+#floating input[type="number"] { width: 76px; }
+#floating small { color: var(--muted); }
+#section-settings:has(#section-direction:not([hidden])) { width: 330px; max-width: 100%; }
+#section-direction { display: grid; gap: 8px; width: 100%; }
+#section-direction[hidden] { display: none; }
+#section-pick { padding: 4px 12px; border-color: var(--control-line); }
 #section-position { width: 180px; max-width: 100%; }
 #settings {
   width: 270px;
