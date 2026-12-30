@@ -33,9 +33,11 @@ const GUIDES: &str = include_str!("shaders/guides.wgsl");
 const SEE_THROUGH: &str = include_str!("shaders/see_through.wgsl");
 const RESOLVE: &str = include_str!("shaders/resolve.wgsl");
 
-/// The format that the scene is drawn in, before it is shrunk to its final size. The colors are sRGB,
+/// The format that a pass over the scene is drawn in. The colors are sRGB,
 /// also while they are lit and averaged, as in the thumbnails.
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// The sum of the passes, as light instead of sRGB values. The alpha counts them.
+const SUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The weighted colors of the see-through surfaces, and how much light they let through.
 const LAYER_FORMATS: [wgpu::TextureFormat; 2] = [
     wgpu::TextureFormat::Rgba16Float,
@@ -44,10 +46,9 @@ const LAYER_FORMATS: [wgpu::TextureFormat; 2] = [
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 const MAX_SMOOTHING: u32 = 4;
+/// Shares no divisor with the number of samples, so that every sample gets its turn.
+const SAMPLE_STEP: u32 = 7;
 const MAX_OUTLINE_WIDTH: f32 = 16.0;
-
-/// Most pixels to draw, to limit the memory for the smoothed image.
-const MAX_PIXELS: u64 = 1 << 25;
 
 const BOX_VERTICES: u32 = 36;
 /// The vertices of an arrow, see `shaders/guides.wgsl`.
@@ -98,8 +99,8 @@ pub struct Settings {
     pub layers: LayerView,
     /// Cuts the scene open. Slices and toolpaths are not cut.
     pub section: Option<Section>,
-    /// Smooths edges and thin parts by drawing the image this many times larger in both directions
-    /// and shrinking it, from 1 to 4.
+    /// Smooths edges and thin parts with this many samples in both directions of a pixel, from 1 to 4.
+    /// Each takes a pass over the scene, see [`Settings::passes`].
     pub smoothing: u32,
 }
 
@@ -132,6 +133,23 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Returns how many passes an image takes, see [`Renderer::render_pass`].
+    pub fn passes(&self) -> u32 {
+        self.samples().pow(2)
+    }
+
+    fn samples(&self) -> u32 {
+        self.smoothing.clamp(1, MAX_SMOOTHING)
+    }
+
+    /// Returns where a pass looks in a pixel, from its center.
+    fn sample_offset(&self, pass: u32) -> [f32; 2] {
+        let samples = self.samples();
+        // Starts near the center and jumps around it, as the image is also shown before the last pass
+        let index = (self.passes() / 2 + pass * SAMPLE_STEP) % self.passes();
+        [index % samples, index / samples].map(|i| (i as f32 + 0.5) / samples as f32 - 0.5)
+    }
+
     /// Returns settings that draw all surfaces and no lines, to find out where objects are.
     fn only_surfaces(&self) -> Self {
         Self {
@@ -223,19 +241,21 @@ struct Globals {
     transparency: u32,
     line_colors: u32,
     open_section: u32,
-    padding: [u32; 2],
+    sample_offset: [f32; 2],
+    samples: f32,
+    padding: [u32; 3],
 }
 
 impl Globals {
-    fn new(camera: &Camera, size: [u32; 2], smoothing: u32, settings: &Settings) -> Self {
+    fn new(camera: &Camera, size: [u32; 2], settings: &Settings) -> Self {
         let [platform_center, platform_size] =
             settings.platform.map_or([Vec4::ZERO; 2], |platform| {
                 platform.uniform(camera.origin())
             });
         Self {
-            camera: camera.uniform(size[0], size[1]),
+            camera: camera.uniform(size),
             size: size.map(|size| size as f32),
-            line_width: smoothing as f32,
+            line_width: 1.0,
             model_colors: settings.model_colors as u32,
             mesh_color: color(settings.mesh_color),
             back_face_color: color(settings.back_face_color),
@@ -246,9 +266,7 @@ impl Globals {
             section: settings
                 .section
                 .map_or(Vec4::ZERO, |section| section.uniform(camera)),
-            origin: camera
-                .origin()
-                .extend(settings.origin_axes.unwrap_or(0.0) * smoothing as f32),
+            origin: camera.origin().extend(settings.origin_axes.unwrap_or(0.0)),
             grid_color: settings.grid_color.map_or(Vec4::ZERO, color),
             platform_center,
             platform_size,
@@ -259,7 +277,9 @@ impl Globals {
             transparency: 0,
             line_colors: settings.layers.line_colors as u32,
             open_section: settings.section.is_some_and(|section| !section.is_filled) as u32,
-            padding: [0; 2],
+            sample_offset: [0.0; 2],
+            samples: 1.0,
+            padding: [0; 3],
         }
     }
 }
@@ -270,8 +290,7 @@ impl Globals {
 struct ResolveSettings {
     outline_color: Vec4,
     outline_width: f32,
-    factor: u32,
-    padding: [u32; 2],
+    padding: [u32; 3],
 }
 
 /// A point on the surface of something, see [`Renderer::pick_point`].
@@ -351,8 +370,9 @@ struct ImplicitPipelines {
     see_through: OnceCell<wgpu::RenderPipeline>,
 }
 
-/// Shrinks the image to its final size and draws the outline.
+/// Adds up the passes, and shows their average with the outline.
 struct Resolve {
+    sum: wgpu::RenderPipeline,
     pipeline: wgpu::RenderPipeline,
     settings: wgpu::Buffer,
 }
@@ -432,8 +452,9 @@ impl Drop for OwnedBuffer {
 /// The images that the scene is drawn into.
 struct Target {
     size: [u32; 2],
-    smoothing: u32,
     color: OwnedView,
+    add: wgpu::BindGroup,
+    sum: OwnedView,
     depth: OwnedView,
     /// Where the selected objects are, with a depth of its own.
     selection: Option<[OwnedView; 2]>,
@@ -722,7 +743,7 @@ impl Renderer {
                     line_width,
                     layer: *layer,
                     transparency: scene.transparency(&settings),
-                    ..Globals::new(camera, size, 1, &settings)
+                    ..Globals::new(camera, size, &settings)
                 };
                 self.queue
                     .write_buffer(&self.globals[MAIN], 0, bytemuck::bytes_of(&globals));
@@ -798,30 +819,45 @@ impl Renderer {
     pub fn render(
         &mut self,
         view: &wgpu::TextureView,
-        [width, height]: [u32; 2],
+        size: [u32; 2],
         camera: &Camera,
         settings: &Settings,
     ) {
-        if width == 0 || height == 0 {
+        for pass in 0..settings.passes() {
+            self.render_pass(view, size, camera, settings, pass);
+        }
+    }
+
+    /// Draws one of the [`Settings::passes`] of an image, and shows the average of those so far.
+    ///
+    /// This allows to show an image before it is smooth, and to stop when something changes. Everything
+    /// then has to start again with pass 0. Otherwise, only the pass may change between the calls.
+    pub fn render_pass(
+        &mut self,
+        view: &wgpu::TextureView,
+        size: [u32; 2],
+        camera: &Camera,
+        settings: &Settings,
+        pass: u32,
+    ) {
+        if size.contains(&0) {
             return;
         }
         let scene = self.scene.as_ref();
         let is_see_through = scene.is_some_and(|scene| scene.is_see_through(settings));
-        let smoothing = self.smoothing([width, height], settings, is_see_through);
-        let size = [width * smoothing, height * smoothing];
         let outline_width = settings.outline_width.clamp(0.0, MAX_OUTLINE_WIDTH);
         let has_outline = outline_width > 0.0 && scene.is_some_and(|scene| scene.has_selection);
         // The images that are not always needed are kept, as selections change often
         let fits = |target: &Target| {
             target.size == size
-                && target.smoothing == smoothing
                 && (target.selection.is_some() || !has_outline)
                 && (target.layers.is_some() || !is_see_through)
         };
+        let is_first = pass == 0 || !self.target.as_ref().is_some_and(fits);
         if !self.target.as_ref().is_some_and(fits) {
             // Frees the memory of the last one first
             self.target = None;
-            self.target = Some(self.create_target(size, smoothing, has_outline, is_see_through));
+            self.target = Some(self.create_target(size, has_outline, is_see_through));
         }
         let Some(target) = &self.target else {
             return;
@@ -835,17 +871,20 @@ impl Renderer {
             .scene
             .as_ref()
             .map_or(0, |scene| scene.transparency(settings));
+        let sample_offset = settings.sample_offset(pass);
         let globals = Globals {
+            camera: camera.uniform(size).at_sample(sample_offset, size),
             layer: if is_see_through { LAYER_OPAQUE } else { 0 },
             transparency,
-            ..Globals::new(camera, size, smoothing, settings)
+            sample_offset,
+            samples: settings.samples() as f32,
+            ..Globals::new(camera, size, settings)
         };
         write_globals(MAIN, globals);
         let resolve = ResolveSettings {
             outline_color: color(settings.outline_color),
             outline_width: if has_outline { outline_width } else { 0.0 },
-            factor: smoothing,
-            padding: [0; 2],
+            padding: [0; 3],
         };
         self.queue
             .write_buffer(&self.resolve.settings, 0, bytemuck::bytes_of(&resolve));
@@ -905,18 +944,32 @@ impl Renderer {
         }
 
         if let (true, Some(scene), Some([color, depth])) =
-            (has_outline, &self.scene, &target.selection)
+            (has_outline && is_first, &self.scene, &target.selection)
         {
             let settings = settings.only_surfaces();
             let globals = Globals {
                 output: OUTPUT_SELECTION,
                 transparency,
-                ..Globals::new(camera, [width, height], 1, &settings)
+                ..Globals::new(camera, size, &settings)
             };
             write_globals(SELECTION, globals);
             let mut pass = scene_pass(&mut encoder, color, depth, wgpu::Color::TRANSPARENT);
             scene.draw(&mut pass, SELECTION, &self.pipelines, &settings);
         }
+
+        let mut sum = attachment(&target.sum, wgpu::Color::TRANSPARENT);
+        if !is_first {
+            sum.ops.load = wgpu::LoadOp::Load;
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("sum"),
+            color_attachments: &[Some(sum)],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.resolve.sum);
+        pass.set_bind_group(0, &target.add, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("resolve"),
@@ -1023,26 +1076,6 @@ impl Renderer {
             .collect())
     }
 
-    /// Returns how many times larger to draw the image, as far as the GPU allows.
-    fn smoothing(
-        &self,
-        [width, height]: [u32; 2],
-        settings: &Settings,
-        is_see_through: bool,
-    ) -> u32 {
-        // See-through surfaces need twice the memory
-        let max_pixels = MAX_PIXELS >> is_see_through as u32;
-        let limit = self.device.limits().max_texture_dimension_2d;
-        let fits = |factor: &u32| {
-            let pixels = u64::from(width * factor) * u64::from(height * factor);
-            width.max(height) * factor <= limit && pixels <= max_pixels
-        };
-        (1..=settings.smoothing.clamp(1, MAX_SMOOTHING))
-            .rev()
-            .find(fits)
-            .unwrap_or(1)
-    }
-
     fn owned_view(
         &self,
         size: [u32; 2],
@@ -1054,23 +1087,22 @@ impl Renderer {
         OwnedView(texture.create_view(&Default::default()))
     }
 
-    fn create_target(
-        &self,
-        size: [u32; 2],
-        smoothing: u32,
-        has_outline: bool,
-        is_see_through: bool,
-    ) -> Target {
+    fn create_target(&self, size: [u32; 2], has_outline: bool, is_see_through: bool) -> Target {
         let view = |size, format, usage| self.owned_view(size, format, usage);
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let color_usage = usage | wgpu::TextureUsages::TEXTURE_BINDING;
         let color = view(size, COLOR_FORMAT, color_usage);
+        let sum = view(size, SUM_FORMAT, color_usage);
+        let add = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sum"),
+            layout: &self.resolve.sum.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&color),
+            }],
+        });
         // Without an outline, there still has to be an image
-        let selection_size = if has_outline {
-            size.map(|size| size / smoothing)
-        } else {
-            [1, 1]
-        };
+        let selection_size = if has_outline { size } else { [1, 1] };
         let selection = view(selection_size, COLOR_FORMAT, color_usage);
         let resolve = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("resolve"),
@@ -1078,7 +1110,7 @@ impl Renderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&color),
+                    resource: wgpu::BindingResource::TextureView(&sum),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1110,9 +1142,10 @@ impl Renderer {
         };
         Target {
             size,
-            smoothing,
             layers,
             color,
+            add,
+            sum,
             depth: view(size, DEPTH_FORMAT, usage),
             selection,
             _no_selection: no_selection,
@@ -1477,34 +1510,55 @@ fn see_through_pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
 impl Resolve {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let module = shader(device, "resolve", &[RESOLVE]);
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("resolve"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vertex_resolve"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fragment_resolve"),
-                compilation_options: Default::default(),
-                targets: &[Some(format.into())],
+        let pipeline = |label, entry_point, target: wgpu::ColorTargetState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vertex_resolve"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets: &[Some(target)],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let added = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let sum_target = wgpu::ColorTargetState {
+            format: SUM_FORMAT,
+            blend: Some(wgpu::BlendState {
+                color: added,
+                alpha: added,
             }),
-            multiview_mask: None,
-            cache: None,
-        });
+            write_mask: wgpu::ColorWrites::ALL,
+        };
+        let sum = pipeline("sum", "fragment_sum", sum_target);
+        let pipeline = pipeline("resolve", "fragment_resolve", format.into());
         let settings = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("resolve"),
             size: size_of::<ResolveSettings>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { pipeline, settings }
+        Self {
+            sum,
+            pipeline,
+            settings,
+        }
     }
 }
 
@@ -1651,4 +1705,30 @@ fn texture_descriptor(
 fn color(color: [u8; 3]) -> Vec4 {
     let [r, g, b] = color.map(|c| f32::from(c) / 255.0);
     Vec4::new(r, g, b, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every pass looks at another place, and together they cover the pixel evenly
+    #[test]
+    fn test_samples_of_passes() {
+        for smoothing in 1..=MAX_SMOOTHING {
+            let settings = Settings {
+                smoothing,
+                ..Default::default()
+            };
+            let mut offsets: Vec<_> = (0..settings.passes())
+                .map(|pass| settings.sample_offset(pass))
+                .collect();
+            let sum = offsets
+                .iter()
+                .fold([0.0; 2], |sum, [x, y]| [sum[0] + x, sum[1] + y]);
+            assert!(sum.iter().all(|sum| sum.abs() < 1e-5), "{sum:?}");
+            offsets.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            offsets.dedup();
+            assert_eq!(offsets.len(), smoothing.pow(2) as usize);
+        }
+    }
 }

@@ -88,7 +88,7 @@ fn fragment_mesh(in: MeshOut) -> MeshPoint {
     let node = object_node(in.object);
     let view = view_direction(in.world);
     let toward = dot(in.normal, view);
-    let pixel = pixel_size(in.world);
+    let pixel = sample_size(in.world);
     let pixel_area = 0.5 * abs(toward) / (pixel * pixel);
     let point = PaintPoint(object_paint(in.object), in.triangle, in.weights, pixel_area);
     var color = object_color(in.object, paint_color(point));

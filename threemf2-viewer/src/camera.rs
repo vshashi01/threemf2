@@ -47,6 +47,18 @@ pub(crate) struct CameraUniform {
     light: Vec4,
 }
 
+impl CameraUniform {
+    /// Moves the image so that its pixels show what is at an offset from their center, in pixels. The
+    /// shaders move the rays on their own.
+    pub(crate) fn at_sample(self, offset: [f32; 2], size: [u32; 2]) -> Self {
+        let [x, y] = std::array::from_fn(|i| 2.0 * offset[i] / size[i] as f32);
+        Self {
+            clip_from_world: Mat4::from_translation(Vec3::new(-x, y, 0.0)) * self.clip_from_world,
+            ..self
+        }
+    }
+}
+
 impl Camera {
     pub const DEFAULT_YAW: f32 = 120.0;
     pub const DEFAULT_PITCH: f32 = 30.0;
@@ -171,7 +183,7 @@ impl Camera {
 
     /// Returns the point at a depth behind the middle of a pixel, in the coordinates of the file.
     pub(crate) fn point_at(&self, size: [u32; 2], pixel: [u32; 2], depth: f32) -> Vec3 {
-        let camera = self.uniform(size[0], size[1]);
+        let camera = self.uniform(size);
         let [x, y] = [0, 1].map(|i| 2.0 * (pixel[i] as f32 + 0.5) / size[i] as f32 - 1.0);
         let offset = camera.right.truncate() * x - camera.up.truncate() * y;
         let [eye, forward] = [camera.eye, camera.forward].map(Vec4::truncate);
@@ -193,7 +205,7 @@ impl Camera {
         self.bounds.radius() * 1e-5
     }
 
-    pub(crate) fn uniform(&self, width: u32, height: u32) -> CameraUniform {
+    pub(crate) fn uniform(&self, [width, height]: [u32; 2]) -> CameraUniform {
         let [right, up, back] = axes(self.yaw, self.pitch);
         let forward = -back;
         let half = Vec2::new(width as f32 / height as f32, 1.0) * 0.5 * self.height;

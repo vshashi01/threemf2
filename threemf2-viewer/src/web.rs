@@ -1,6 +1,7 @@
 //! The viewer as a JavaScript class, see `web/main.js` for a page that uses it.
 
 use std::io::Cursor;
+use std::ops::Range;
 
 use glam::{Vec2, Vec3};
 use threemf2::model::domain::model::Unit;
@@ -482,6 +483,18 @@ impl Viewer {
 
     /// Draws the scene in the size of the canvas.
     pub fn render(&mut self) {
+        self.draw(0..self.settings.passes());
+    }
+
+    /// Draws one pass of an image, starting with 0, and shows the average of the passes so far. Returns
+    /// whether there are more, as set with `setSmoothing`. Start again when something changes.
+    #[wasm_bindgen(js_name = renderPass)]
+    pub fn render_pass(&mut self, pass: u32) -> bool {
+        self.draw(pass..pass + 1);
+        pass + 1 < self.settings.passes()
+    }
+
+    fn draw(&mut self, passes: Range<u32>) {
         let Some(camera) = &self.camera else {
             return;
         };
@@ -511,7 +524,10 @@ impl Viewer {
             origin_axes: self.settings.origin_axes.map(|length| length * scale),
             ..self.settings
         };
-        self.renderer.render(&view, size, camera, &settings);
+        for pass in passes {
+            self.renderer
+                .render_pass(&view, size, camera, &settings, pass);
+        }
         self.renderer.queue().present(texture);
     }
 
@@ -712,7 +728,8 @@ impl Viewer {
         self.settings.support_color = enable.then_some(SUPPORT_COLOR);
     }
 
-    /// Sets how much edges are smoothed, from 1 for not at all to 4.
+    /// Sets how much edges are smoothed, from 1 for not at all to 4. An image takes the square of it in
+    /// passes.
     #[wasm_bindgen(js_name = setSmoothing)]
     pub fn set_smoothing(&mut self, smoothing: u32) {
         self.settings.smoothing = smoothing;

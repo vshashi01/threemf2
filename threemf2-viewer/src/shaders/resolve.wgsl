@@ -1,14 +1,13 @@
-// Shrinks the image to the size of the target, to smooth edges and thin parts, and draws an outline
-// around the selected objects.
+// Adds up the passes over the scene, which look at different places in each pixel to smooth edges and thin
+// parts. Then shows their average, with an outline around the selected objects.
 
 struct Resolve {
     outline_color: vec4f,
     // In pixels of the target, 0 for no outline
     outline_width: f32,
-    // How many times larger the image is
-    factor: u32,
 }
 
+// The image of a pass, or the sum of them
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> resolve: Resolve;
 // Not 0 where a selected object is, in the size of the target
@@ -74,17 +73,16 @@ fn outline(pixel: vec2i) -> f32 {
 }
 
 @fragment
+fn fragment_sum(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    // Adds up the light, not the sRGB values, so that edges and thin parts keep their brightness
+    return vec4f(to_linear(textureLoad(image, vec2i(position.xy), 0).rgb), 1.0);
+}
+
+@fragment
 fn fragment_resolve(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let factor = resolve.factor;
-    let pixel = vec2u(position.xy);
-    // Averages the light, not the sRGB values, so that edges and thin parts keep their brightness
-    var sum = vec3f(0.0);
-    for (var y = 0u; y < factor; y++) {
-        for (var x = 0u; x < factor; x++) {
-            sum += to_linear(textureLoad(image, pixel * factor + vec2u(x, y), 0).rgb);
-        }
-    }
-    let color = sum / f32(factor * factor);
-    let outlined = mix(color, to_linear(resolve.outline_color.rgb), outline(vec2i(pixel)));
+    let pixel = vec2i(position.xy);
+    let sum = textureLoad(image, pixel, 0);
+    let color = sum.rgb / max(sum.a, 1.0);
+    let outlined = mix(color, to_linear(resolve.outline_color.rgb), outline(pixel));
     return vec4f(to_srgb(outlined), 1.0);
 }

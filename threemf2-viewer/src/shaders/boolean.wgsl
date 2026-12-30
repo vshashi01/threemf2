@@ -394,6 +394,6 @@ fn pixel_step(part: u32, o: u32) -> vec3f {
 
 // Returns the area of a pixel at a point.
 fn area_scale(world: vec3f) -> f32 {
-    let size = pixel_size(world);
+    let size = sample_size(world);
     return size * size;
 }

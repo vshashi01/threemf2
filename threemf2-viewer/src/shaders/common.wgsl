@@ -52,6 +52,10 @@ struct Settings {
     line_colors: u32,
     // 1 to leave solids open where the section view cuts them
     open_section: u32,
+    // Where in the pixel to look, from its center. The passes of a smooth image differ in it
+    sample_offset: vec2f,
+    // How many different places there are in both directions
+    samples: f32,
 }
 
 struct Globals {
@@ -187,8 +191,9 @@ struct Ray {
 
 fn pixel_ray(position: vec4f) -> Ray {
     let camera = globals.camera;
-    let x = 2.0 * position.x / globals.settings.size.x - 1.0;
-    let y = 1.0 - 2.0 * position.y / globals.settings.size.y;
+    let place = (position.xy + globals.settings.sample_offset) / globals.settings.size;
+    let x = 2.0 * place.x - 1.0;
+    let y = 1.0 - 2.0 * place.y;
     let offset = camera.right.xyz * x + camera.up.xyz * y;
     if camera.eye.w == 0.0 {
         return Ray(camera.eye.xyz + offset, camera.forward.xyz);
@@ -237,12 +242,18 @@ fn view_direction(world: vec3f) -> vec3f {
     return normalize(world - camera.eye.xyz);
 }
 
+// The size of a pixel at a point.
 fn pixel_size(world: vec3f) -> f32 {
     let camera = globals.camera;
     if camera.eye.w == 0.0 {
         return camera.up.w;
     }
     return camera.up.w * max(dot(world - camera.eye.xyz, camera.forward.xyz), near_plane());
+}
+
+// How much of a pixel at a point each sample stands for, to choose the detail of textures.
+fn sample_size(world: vec3f) -> f32 {
+    return pixel_size(world) / globals.settings.samples;
 }
 
 // A stretch of a ray. It is empty if the start is not before the end.

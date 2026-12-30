@@ -6,11 +6,14 @@ import { createViewCube } from "./view-cube.js";
 const element = (id) => document.getElementById(id);
 const canvas = element("canvas");
 
-// How much larger the image is drawn to smooth it, once nothing moves anymore
+// How many samples smooth a pixel in both directions, once nothing moves anymore
 const SMOOTHING = 3;
 // While something moves, the image gets coarser until it can be drawn in this time
 const FRAME_TIME = 25;
 const SETTLE_TIME = 150;
+// More passes are drawn at once if the last ones took less than this. Firefox only tells every 100 ms
+// whether the GPU is done
+const PASS_TIME = 110;
 // How long the camera takes to turn to what was clicked on the cube
 const TURN_TIME = 300;
 // The browser prepares shaders when something is drawn with them for the first time. If an image takes
@@ -25,6 +28,10 @@ let changes = [];
 let scale = 1;
 let lastChange = 0;
 let isSmooth = true;
+// The next pass of the smooth image. Each makes it smoother, and movements can start in between
+let pass = 0;
+// How many of them to draw at once
+let passCount = 1;
 // The first image of a scene takes longer, as the browser prepares the shaders for it
 let isFirst = true;
 
@@ -38,6 +45,8 @@ function change(apply) {
   changes.push(apply);
   lastChange = performance.now();
   isSmooth = false;
+  pass = 0;
+  passCount = 1;
 }
 
 function resize(scale) {
@@ -64,18 +73,25 @@ async function draw() {
       updateCube(viewer.angles());
       resize(smooth ? 1 : scale);
       viewer.setSmoothing(smooth ? SMOOTHING : 1);
-      viewer.render();
+      if (smooth) {
+        for (let i = 0; i < passCount && !isSmooth; i++) {
+          isSmooth = !viewer.renderPass(pass);
+          pass += 1;
+        }
+      } else {
+        viewer.render();
+      }
       ruler.update(viewer);
       const isPerspective = element("perspective").checked;
       scaleRuler.update(viewer.visibleHeight(), canvas.clientHeight, viewer.unit(), isPerspective);
       await viewer.finished();
       if (element("message").textContent === NOTICE) showMessage("");
-      if (smooth) {
-        isSmooth = true;
-      } else if (isFirst) {
+      const time = performance.now() - start;
+      if (isFirst) {
         isFirst = false;
+      } else if (smooth) {
+        passCount = time < PASS_TIME ? 2 * passCount : 1;
       } else {
-        const time = performance.now() - start;
         // The time grows with the number of pixels
         const factor = Math.sqrt(FRAME_TIME / Math.max(time, 1));
         scale = Math.min(1, Math.max(0.2, scale * Math.min(1.1, factor)));
