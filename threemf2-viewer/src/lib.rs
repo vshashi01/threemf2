@@ -26,7 +26,9 @@ pub use layers::{
 };
 pub use objects::{Counts, ObjectInfo, ObjectKind, list_objects};
 pub use platform::{Platform, PlatformOrigin, PlatformShape};
-pub use renderer::{Renderer, Section, Settings, SurfacePoint, request_device};
+pub use renderer::{
+    DirectionKind, Renderer, Section, Settings, SurfaceDirection, SurfacePoint, request_device,
+};
 pub use scene_data::{SceneBounds, SceneBox, SceneData};
 pub use surface::ShaderSurface;
 pub use threemf2_thumbnail::parts::NodeRole;

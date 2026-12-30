@@ -14,10 +14,10 @@ use web_sys::HtmlCanvasElement;
 
 use crate::objects::metadata_entries;
 use crate::{
-    Camera, Error, LayerData, LayerKind, LineColors, NodeRole, ObjectInfo, ObjectTree, Platform,
-    PlatformOrigin, PlatformShape, Renderer, SceneBounds, SceneBox, SceneData, Section, Selection,
-    SelectionMode, Settings, ShaderSurface, has_slices, has_toolpaths, list_objects,
-    request_device,
+    Camera, DirectionKind, Error, LayerData, LayerKind, LineColors, NodeRole, ObjectInfo,
+    ObjectTree, Platform, PlatformOrigin, PlatformShape, Renderer, SceneBounds, SceneBox,
+    SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface, has_slices,
+    has_toolpaths, list_objects, request_device,
 };
 
 /// A strong blue, which is easy to tell from the default color of meshes.
@@ -484,6 +484,38 @@ impl Viewer {
         }))
     }
 
+    /// Returns the normal of the surface at a point of the canvas as `{ position, direction }`, or nothing for the
+    /// background. That of an implicit surface is its gradient. The direction has a length of 1 and points to the
+    /// side that the camera is on. `x` and `y` are those of `pick`.
+    #[wasm_bindgen(js_name = pickNormal)]
+    pub async fn pick_normal(&mut self, x: f32, y: f32) -> Result<JsValue, JsValue> {
+        self.pick_direction(x, y, DirectionKind::Normal).await
+    }
+
+    /// Returns the nearest edge of the triangle at a point of the canvas like `pickNormal`, with the 6 coordinates
+    /// of its ends as `edge`. Only meshes and boolean shapes of them have edges.
+    #[wasm_bindgen(js_name = pickEdge)]
+    pub async fn pick_edge(&mut self, x: f32, y: f32) -> Result<JsValue, JsValue> {
+        self.pick_direction(x, y, DirectionKind::Edge).await
+    }
+
+    /// Returns the yaw and pitch from which a direction points to the camera, for `setAngles`, or nothing if the
+    /// direction has no length.
+    #[wasm_bindgen(js_name = anglesToward)]
+    pub fn angles_toward(&self, x: f32, y: f32, z: f32) -> Option<Vec<f32>> {
+        let angles = self.camera.as_ref()?.angles_toward(Vec3::new(x, y, z))?;
+        Some(angles.to_vec())
+    }
+
+    /// Lets the camera turn around the depth of a point in the coordinates of the file, so that the point stays in
+    /// view.
+    #[wasm_bindgen(js_name = turnAround)]
+    pub fn turn_around(&mut self, x: f32, y: f32, z: f32) {
+        if let Some(camera) = &mut self.camera {
+            camera.turn_around(Vec3::new(x, y, z));
+        }
+    }
+
     /// Returns where points in the coordinates of the file are on the canvas, as fractions of its size from the
     /// top left corner. Every point has 3 numbers and gets 2, which are `NaN` behind the camera.
     pub fn project(&self, positions: &[f32]) -> Vec<f32> {
@@ -871,6 +903,35 @@ impl Viewer {
             is_filled: self.is_section_filled,
             ..Section::new(&bounds, normal, position)
         });
+    }
+
+    async fn pick_direction(
+        &self,
+        x: f32,
+        y: f32,
+        kind: DirectionKind,
+    ) -> Result<JsValue, JsValue> {
+        let Some(camera) = &self.camera else {
+            return Ok(JsValue::UNDEFINED);
+        };
+        let size = [self.canvas.width(), self.canvas.height()];
+        let pixel = [x * size[0] as f32, y * size[1] as f32].map(|position| position as u32);
+        let picked = self
+            .renderer
+            .pick_direction(size, camera, &self.settings, pixel, kind)
+            .await?;
+        let numbers = |values: &[f32]| js_sys::Float32Array::from(values);
+        Ok(picked.map_or(JsValue::UNDEFINED, |picked| {
+            let edge = picked
+                .edge
+                .map(|ends| numbers(&ends.map(|end| end.to_array()).concat()));
+            js_object([
+                ("position", numbers(&picked.position.to_array()).into()),
+                ("direction", numbers(&picked.direction.to_array()).into()),
+                ("edge", edge.into()),
+            ])
+            .into()
+        }))
     }
 
     /// Returns the item of the build that a node stands for.

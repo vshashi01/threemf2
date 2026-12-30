@@ -26,6 +26,7 @@
   <symbol id="icon-see-through" viewBox="0 0 24 24"><path d="M3 3h12v12H3z"/><path d="M9 9h12v12H9z" stroke-dasharray="3 2"/></symbol>
   <symbol id="icon-section" viewBox="0 0 24 24"><path d="M12 5H5v14h7"/><path d="M12 5h7v14h-7" stroke-dasharray="2 3"/><path d="M12 2v20"/></symbol>
   <symbol id="icon-ruler" viewBox="0 0 24 24"><path d="M2 16L16 2l6 6L8 22zM6 12l2 2M9 9l3 3M12 6l2 2"/></symbol>
+  <symbol id="icon-indicate" viewBox="0 0 24 24"><path d="M3 15l8-4 10 5-8 5z"/><path d="M12 15.5V3M8.5 6.5L12 3l3.5 3.5"/></symbol>
   <symbol id="icon-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M10.3 3h3.4l.5 2.6 1.9 1.1 2.5-.9 1.7 2.9-2 1.7v2.2l2 1.7-1.7 2.9-2.5-.9-1.9 1.1-.5 2.6h-3.4l-.5-2.6-1.9-1.1-2.5.9-1.7-2.9 2-1.7v-2.2l-2-1.7 1.7-2.9 2.5.9 1.9-1.1z"/></symbol>
 </svg>
 <header>
@@ -42,6 +43,7 @@
   <span class="divider"></span>
   <button id="fit" class="tool" title="Fit everything into the view" aria-label="Fit everything into the view"><svg class="icon"><use href="#icon-fit"/></svg></button>
   <button class="tool menu-button" popovertarget="view-menu" title="Look from" aria-label="Look from"><svg class="icon"><use href="#icon-view"/></svg></button>
+  <button id="indicate" class="tool scene-only" aria-pressed="false" title="Indicate view orientation (v): look along a vector that you enter, or pick from the model" aria-label="Indicate view orientation"><svg class="icon"><use href="#icon-indicate"/></svg></button>
   <button class="tool menu-button scene-only" popovertarget="display-menu" title="Display" aria-label="Display"><svg class="icon"><use href="#icon-display"/></svg></button>
   <span class="divider scene-only"></span>
   <button class="tool menu-button scene-only" popovertarget="selection-menu" title="Selection" aria-label="Selection"><svg class="icon"><use href="#icon-select"/></svg></button>
@@ -93,10 +95,30 @@
   <canvas id="canvas" tabindex="0" aria-label="3D view. Drag to turn, drag with the right button or Shift to move, scroll to zoom."></canvas>
   <!-- The view list does the same for the keyboard and screen readers -->
   <div id="ruler" hidden></div>
+  <div id="indicator" hidden></div>
+  <div id="floating">
+  <form id="indicate-settings" class="scene-only" hidden>
+    <b>View orientation</b>
+    <div title="Points from the model to you. 0, 0, 1 looks at the top">
+      <label>X <input id="indicate-x" type="number" step="any" required></label>
+      <label>Y <input id="indicate-y" type="number" step="any" required></label>
+      <label>Z <input id="indicate-z" type="number" step="any" required></label>
+    </div>
+    <div>
+      <button>Look</button>
+      <button id="indicate-reverse" type="button" title="Look from the other side">Reverse</button>
+    </div>
+    <div role="radiogroup" aria-label="What to pick">Pick
+      <label><input name="kind" type="radio" value="normal" checked> Face normal</label>
+      <label><input name="kind" type="radio" value="edge"> Triangle edge</label>
+    </div>
+    <small>Enter a vector, or click the model</small>
+  </form>
   <div id="section-settings" class="scene-only" hidden>
     <input id="section-position" type="range" min="0" max="1" step="0.001" value="0.5" aria-label="Position of the section">
     <label><input id="section-flip" type="checkbox"> Other side</label>
     <label title="Closes the cut with a flat face. Turn it off to look at the inside"><input id="section-filled" type="checkbox" checked> Filled</label>
+  </div>
   </div>
   <div id="view-cube" aria-hidden="true" hidden></div>
   <details id="details" open hidden>

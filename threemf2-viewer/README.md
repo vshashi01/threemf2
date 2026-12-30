@@ -35,6 +35,7 @@ The browser needs WebGPU, and only offers it to pages from `localhost` or over H
 | Select | Click, or Ctrl and click for several | Tap | `Esc` for nothing |
 | Look at the selection, or everything | Double click | Double tap | `f` |
 | Turn the ruler on or off | "Ruler" in the toolbar | "Ruler" in the toolbar | `r` |
+| Indicate the view orientation | "Indicate view orientation" in the toolbar | The same | `v` |
 
 The toolbar has what changes the view: where to look from, what to display, the selection, see-through, the section and
 the ruler. The gear opens the settings: the theme, axes, grid, scale, highlights and build platform. The browser
@@ -57,6 +58,21 @@ them more exactly. Points on see-through objects are on what is solid behind the
 
 In JavaScript, use `pickPoint(x, y)`, `project(positions)` and `unit()`; [`web/ruler.js`](web/ruler.js) draws the ruler.
 In Rust, use `Renderer::pick_point` and `Camera::project`.
+
+## View orientation
+
+**Indicate view orientation** turns the view along a vector, which points from the model to the camera: `0, 0, 1` looks
+at the top. Enter it, or click the model to pick it:
+
+- **Face normal**: the normal of the triangle, or of the surface of a beam lattice or implicit surface. That of an implicit
+  surface is the gradient of its value, which is its first derivative.
+- **Triangle edge**: the direction of the nearest edge of the triangle. Only meshes, and boolean shapes of them, have edges.
+  Of the two directions, it is the one toward the camera.
+
+The Z axis always points up in the image, so a vector does not turn the image around the direction of the view.
+
+In JavaScript, use `pickNormal(x, y)`, `pickEdge(x, y)`, `anglesToward(x, y, z)` and `turnAround(x, y, z)`. In Rust, use
+`Renderer::pick_direction`, `Camera::angles_toward` and `Camera::turn_around`.
 
 ## Scale
 

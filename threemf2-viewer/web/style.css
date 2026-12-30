@@ -77,22 +77,33 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 .menu :is(label, button):hover { background: var(--hover); }
 .menu b { color: var(--muted); font-weight: 600; }
 .menu hr { width: 100%; margin: 5px 0; border: 0; border-top: 1px solid var(--line); }
-/* Stays open next to the view, unlike the menu */
-#section-settings {
+/* The controls of tools, which stay open next to the view, unlike menus */
+#floating {
   position: absolute;
   top: 12px;
   left: 12px;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  /* Not over the view cube */
+  max-width: calc(100% - 170px);
+  pointer-events: none;
+}
+#floating > * {
+  pointer-events: auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 14px;
-  /* Not over the view cube */
-  max-width: calc(100% - 170px);
   padding: 8px 12px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 8px;
 }
+#indicate-settings { width: 330px; max-width: 100%; }
+#indicate-settings div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+#indicate-settings input[type="number"] { width: 76px; }
+#indicate-settings small { color: var(--muted); }
 #section-position { width: 180px; max-width: 100%; }
 #settings {
   width: 270px;
@@ -259,11 +270,13 @@ canvas { position: absolute; width: 100%; height: 100%; touch-action: none; curs
 #scale-ruler path { stroke: currentColor; }
 #scale-ruler text { fill: currentColor; font-size: 12px; }
 canvas.measures { cursor: crosshair; }
-#ruler { position: absolute; inset: 0; pointer-events: none; }
-.outdated ~ #ruler { display: none; }
+#ruler, #indicator { position: absolute; inset: 0; pointer-events: none; }
+.outdated ~ :is(#ruler, #indicator) { display: none; }
 .ruler-drawing { position: absolute; width: 100%; height: 100%; }
 .ruler-casing { stroke: #fff; stroke-width: 5; }
 .ruler-line { stroke: #111; stroke-width: 2; }
+.indicator-head { fill: #ff00aa; stroke: #fff; stroke-width: 1.5; }
+.indicator-line { stroke: #ff00aa; stroke-width: 3; }
 .ruler-mark { fill: #fff; stroke: #111; stroke-width: 2; }
 .ruler-mark.corner { fill: #ff00aa; stroke: #fff; }
 #ruler output {

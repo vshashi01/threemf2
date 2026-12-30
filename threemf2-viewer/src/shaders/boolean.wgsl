@@ -368,6 +368,14 @@ fn fragment_boolean(in: BoxOut) -> RayOut {
             / max(abs(dot(across, part_ray.direction)), 1e-30)
             / area_scale(world.origin + world.direction * hit.t);
         point = triangle_paint(object_data(part), object_paint(part), hit.item, p, pixel_area);
+        if globals.settings.output >= OUTPUT_EDGE {
+            var corners: array<vec3f, 3>;
+            for (var i = 0u; i < 3u; i++) {
+                let corner = read_vec3(object_data(part) + hit.item * 9u + i * 3u);
+                corners[i] = transform_point(o + OUTWARD, transform_point(part + OUTWARD, corner));
+            }
+            find_edge(corners, in.position.xy);
+        }
     }
     normal = transform_normal(o, transform_normal(part, normal));
     if hit.change < 0 {

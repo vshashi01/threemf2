@@ -202,6 +202,8 @@ const OUTPUT_NODES: u32 = 1;
 const OUTPUT_SELECTION: u32 = 2;
 const OUTPUT_DEPTH: u32 = 3;
 const OUTPUT_CORNER: u32 = 4;
+const OUTPUT_NORMAL: u32 = 7;
+const OUTPUT_EDGE: u32 = 10;
 
 // Which surfaces to draw
 const LAYER_OPAQUE: u32 = 1;
@@ -300,6 +302,26 @@ pub struct SurfacePoint {
     pub position: Vec3,
     /// Whether it is exactly a corner of a mesh.
     pub is_corner: bool,
+}
+
+/// Which direction to find with [`Renderer::pick_direction`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectionKind {
+    /// The normal of the surface. That of an implicit surface is its gradient.
+    Normal,
+    /// The nearest edge of the triangle.
+    Edge,
+}
+
+/// A direction on the surface of something, see [`Renderer::pick_direction`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceDirection {
+    /// The point on the surface, in the coordinates of the file.
+    pub position: Vec3,
+    /// Points to the side that the camera is on, with a length of 1.
+    pub direction: Vec3,
+    /// The ends of the edge, if it is one.
+    pub edge: Option<[Vec3; 2]>,
 }
 
 /// Draws scenes on the GPU.
@@ -698,6 +720,58 @@ impl Renderer {
                 },
                 is_corner,
             }
+        }))
+    }
+
+    /// Returns a direction at the surface that is visible at a pixel, or `None` for the background. Only meshes and
+    /// boolean shapes of them have edges.
+    pub async fn pick_direction(
+        &self,
+        size: [u32; 2],
+        camera: &Camera,
+        settings: &Settings,
+        pixel: [u32; 2],
+        kind: DirectionKind,
+    ) -> Result<Option<SurfaceDirection>, Error> {
+        let vector =
+            |values: &[u32]| Vec3::from_array(std::array::from_fn(|i| f32::from_bits(values[i])));
+        let (depth, direction, edge) = match kind {
+            DirectionKind::Normal => {
+                let [x, y, z] = [0, 1, 2].map(|i| OUTPUT_NORMAL + i);
+                let values = self
+                    .pick_values(size, camera, settings, pixel, 1.0, [OUTPUT_DEPTH, x, y, z])
+                    .await?;
+                let Some(values) = values else {
+                    return Ok(None);
+                };
+                (values[0], vector(&values[1..]), None)
+            }
+            DirectionKind::Edge => {
+                let outputs = std::array::from_fn::<_, 7, _>(|i| match i {
+                    0 => OUTPUT_DEPTH,
+                    _ => OUTPUT_EDGE + i as u32 - 1,
+                });
+                let values = self
+                    .pick_values(size, camera, settings, pixel, 1.0, outputs)
+                    .await?;
+                let Some(values) = values else {
+                    return Ok(None);
+                };
+                let ends = [&values[1..4], &values[4..]].map(vector);
+                let edge = ends.map(|end| end - camera.origin());
+                (values[0], ends[1] - ends[0], Some(edge))
+            }
+        };
+        // It has no numbers if there is no edge. The normals of small triangles are very short
+        let Some(direction) = direction.as_dvec3().try_normalize() else {
+            return Ok(None);
+        };
+        let direction = direction.as_vec3();
+        let is_away = edge.is_some() && direction.dot(camera.toward()) < 0.0;
+        Ok(Some(SurfaceDirection {
+            position: camera.point_at(size, pixel, f32::from_bits(depth)),
+            direction: if is_away { -direction } else { direction },
+            edge,
         }))
     }
 

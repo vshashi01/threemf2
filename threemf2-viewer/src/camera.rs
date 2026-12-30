@@ -99,6 +99,37 @@ impl Camera {
         axes(self.yaw, self.pitch)[2]
     }
 
+    /// Returns the angles from which the camera looks at the scene against a direction, so that the direction points
+    /// to the camera, or `None` if it has no length. The yaw is the one with the shortest way from the current one,
+    /// so it can be outside of a full turn.
+    pub fn angles_toward(&self, direction: Vec3) -> Option<[f32; 2]> {
+        let direction = direction.as_dvec3().try_normalize()?;
+        let across = direction.truncate().length();
+        let pitch = direction.z.atan2(across).to_degrees() as f32;
+        // Every yaw looks straight up or down
+        if across < 1e-6 {
+            return Some([self.yaw, pitch]);
+        }
+        let yaw = (-direction.y).atan2(-direction.x).to_degrees() as f32;
+        let turns = ((self.yaw - yaw) / 360.0).round();
+        Some([yaw + 360.0 * turns, pitch])
+    }
+
+    /// Moves the point that the camera turns around to the depth of a point in the coordinates of the file, without
+    /// changing the image. The point then stays in the image when the camera turns.
+    pub fn turn_around(&mut self, point: Vec3) {
+        let toward = self.toward();
+        let moved = (point - self.bounds.center() - self.target).dot(toward);
+        if self.perspective {
+            let distance = 0.5 * self.height / TAN_HALF_FOV;
+            if moved >= distance {
+                return;
+            }
+            self.height *= 1.0 - moved / distance;
+        }
+        self.target += toward * moved;
+    }
+
     /// Turns the camera around its target, by angles in degrees.
     pub fn orbit(&mut self, yaw: f32, pitch: f32) {
         self.set_angles(self.yaw + yaw, self.pitch + pitch);

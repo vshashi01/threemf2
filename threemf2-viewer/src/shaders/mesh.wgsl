@@ -66,8 +66,7 @@ fn find_corner(in: MeshOut) {
         if clip.w <= 0.0 || is_cut_off(corner) {
             continue;
         }
-        let place = (vec2f(0.5, -0.5) * clip.xy / clip.w + 0.5) * globals.settings.size;
-        let distance = distance(place, in.position.xy);
+        let distance = distance(image_place(clip), in.position.xy);
         if distance <= nearest {
             nearest = distance;
             near_corner = bitcast<vec3u>(corner);
@@ -103,7 +102,15 @@ fn fragment_mesh(in: MeshOut) -> MeshPoint {
         normal = -normal;
     }
     let t = dot(in.world - globals.camera.eye.xyz, globals.camera.forward.xyz);
-    if globals.settings.output >= OUTPUT_CORNER {
+    if globals.settings.output >= OUTPUT_EDGE {
+        let m = in.object + OUTWARD;
+        let corners = array<vec3f, 3>(
+            transform_point(m, corner_position(in.object, in.triangle, 0u)),
+            transform_point(m, corner_position(in.object, in.triangle, 1u)),
+            transform_point(m, corner_position(in.object, in.triangle, 2u)),
+        );
+        find_edge(corners, in.position.xy);
+    } else if globals.settings.output >= OUTPUT_CORNER {
         find_corner(in);
     }
     let drawn = draw_point(node, color, normal, view, t);

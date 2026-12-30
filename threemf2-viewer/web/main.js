@@ -1,4 +1,5 @@
 import init, { Viewer } from "./pkg/threemf2_viewer.js";
+import { createIndicator } from "./indicator.js";
 import { createRuler } from "./ruler.js";
 import { createScaleRuler } from "./scale-ruler.js";
 import { createViewCube } from "./view-cube.js";
@@ -91,6 +92,7 @@ async function draw() {
         viewer.render();
       }
       ruler.update(viewer);
+      indicator.update(viewer);
       const isPerspective = element("perspective").checked;
       scaleRuler.update(viewer.visibleHeight(), canvas.clientHeight, viewer.unit(), isPerspective);
       await finished();
@@ -145,7 +147,8 @@ async function show(name, load, isNew = true) {
   showLayers();
   // The points were on something else
   ruler.clear();
-  if (layerHeights.length > 0) setMeasuring(false);
+  indicator.clear();
+  if (layerHeights.length > 0) setTool(undefined);
   // The tree leaves less space than there was before
   resize(1);
   viewer.fit();
@@ -594,42 +597,66 @@ element("scale").addEventListener("change", ({ target }) => {
   element("scale-ruler").hidden = !target.checked;
 });
 
-// ---- The ruler
+// ---- The ruler, and the tool that turns the view along a vector
 
 const ruler = createRuler(element("ruler"));
-let isMeasuring = false;
+const indicator = createIndicator(element("indicator"));
+// The tool that clicks are for: `measure`, `indicate`, or nothing to select objects
+let tool;
 // Where the pointer is, until the point there was found
 let hover;
 let isFinding = false;
 
-function setMeasuring(enable) {
-  isMeasuring = enable;
+const overlay = () => (tool === "measure" ? ruler : indicator);
+
+function setTool(name) {
+  tool = name;
   hover = undefined;
   ruler.clear();
-  element("ruler").hidden = !enable;
-  element("measure").setAttribute("aria-pressed", String(enable));
-  canvas.classList.toggle("measures", enable);
-  change(() => {});
+  indicator.clear();
+  element("ruler").hidden = tool !== "measure";
+  element("indicator").hidden = tool !== "indicate";
+  element("indicate-settings").hidden = tool !== "indicate";
+  for (const id of ["measure", "indicate"]) {
+    element(id).setAttribute("aria-pressed", String(tool === id));
+  }
+  canvas.classList.toggle("measures", tool !== undefined);
+  change((viewer) => {
+    // To start from the current view
+    if (tool === "indicate") showVector(viewer.towardCamera());
+  });
 }
 
-/// Returns the point of the model at a point of the window, if there is one.
+const toggleTool = (name) => setTool(tool === name ? undefined : name);
+
+/// Returns what the tool needs at a point of the window: a point of the model, or a direction there.
 async function findPoint(x, y) {
   const box = canvas.getBoundingClientRect();
   while (busy) await new Promise(requestAnimationFrame);
   busy = true;
   try {
-    return await viewer.pickPoint((x - box.left) / box.width, (y - box.top) / box.height);
+    const place = [(x - box.left) / box.width, (y - box.top) / box.height];
+    if (tool !== "indicate") return await viewer.pickPoint(...place);
+    const isEdge = element("indicate-settings").elements.kind.value === "edge";
+    return await (isEdge ? viewer.pickEdge(...place) : viewer.pickNormal(...place));
   } catch (error) {
-    showMessage(`Measuring failed: ${error.message ?? error}`, true);
+    showMessage(`Picking failed: ${error.message ?? error}`, true);
   } finally {
     busy = false;
   }
 }
 
-async function measureAt(x, y) {
+async function useToolAt(x, y) {
   hover = undefined;
+  const used = tool;
   const point = await findPoint(x, y);
-  if (!point || !isMeasuring) return;
+  if (!point || tool !== used) return;
+  if (tool === "indicate") {
+    indicator.clear();
+    showVector(point.direction);
+    lookAlong(point.direction, point.position);
+    return;
+  }
   ruler.add(point);
   ruler.update(viewer);
 }
@@ -641,19 +668,59 @@ async function hoverAt(x, y) {
   isFinding = true;
   while (hover) {
     const current = hover;
+    const used = tool;
     const point = await findPoint(current.x, current.y);
     // It has moved on, or a click came first
     if (hover === current) hover = undefined;
     else if (!hover) break;
-    if (isMeasuring && !busy) {
-      ruler.hover(point);
-      ruler.update(viewer);
+    if (tool && tool === used && !busy) {
+      overlay().hover(point);
+      overlay().update(viewer);
     }
   }
   isFinding = false;
 }
 
-element("measure").addEventListener("click", () => setMeasuring(!isMeasuring));
+for (const id of ["measure", "indicate"]) {
+  element(id).addEventListener("click", () => toggleTool(id));
+}
+
+const vectorInputs = ["x", "y", "z"].map((axis) => element(`indicate-${axis}`));
+
+function showVector(vector) {
+  // Adding 0 leaves no -0
+  vectorInputs.forEach((input, i) => (input.value = Number(vector[i].toFixed(4)) + 0));
+  checkVector();
+}
+
+/// Returns the vector that was entered. One without a length is marked as wrong.
+function checkVector() {
+  const vector = vectorInputs.map((input) => Number(input.value));
+  const isZero = vector.every((value) => value === 0);
+  vectorInputs[0].setCustomValidity(isZero ? "The vector needs a length" : "");
+  return vector;
+}
+
+/// Turns the camera so that a vector points to it. With a point, that stays in view.
+function lookAlong(vector, point) {
+  change((viewer) => {
+    if (point) viewer.turnAround(...point);
+    const angles = viewer.anglesToward(...vector);
+    if (angles) turnTo(...angles);
+  });
+}
+
+vectorInputs.forEach((input) => input.addEventListener("input", checkVector));
+element("indicate-settings").addEventListener("submit", (event) => {
+  event.preventDefault();
+  lookAlong(checkVector());
+});
+element("indicate-reverse").addEventListener("click", () => {
+  if (!element("indicate-settings").reportValidity()) return;
+  const vector = checkVector().map((value) => -value);
+  showVector(vector);
+  lookAlong(vector);
+});
 
 // ---- The view cube
 
@@ -873,8 +940,8 @@ canvas.addEventListener("pointerdown", (event) => {
 for (const type of ["pointerup", "pointercancel"]) {
   canvas.addEventListener(type, (event) => {
     pointers.delete(event.pointerId);
-    if (type === "pointerup" && click && isMeasuring) {
-      measureAt(click.x, click.y);
+    if (type === "pointerup" && click && tool) {
+      useToolAt(click.x, click.y);
     } else if (type === "pointerup" && click && nodes.length > 0) {
       selectAt(click.x, click.y, event.ctrlKey || event.metaKey);
     }
@@ -882,7 +949,7 @@ for (const type of ["pointerup", "pointercancel"]) {
   });
 }
 canvas.addEventListener("pointermove", (event) => {
-  if (isMeasuring && pointers.size === 0) hoverAt(event.clientX, event.clientY);
+  if (tool && pointers.size === 0) hoverAt(event.clientX, event.clientY);
   if (!pointers.has(event.pointerId)) return;
   if (click && Math.hypot(event.clientX - click.x, event.clientY - click.y) < 4) return;
   click = undefined;
@@ -913,11 +980,12 @@ canvas.addEventListener("wheel", (event) => {
 }, { passive: false });
 canvas.addEventListener("pointerleave", () => {
   hover = undefined;
-  ruler.hover(undefined);
-  if (isMeasuring && !busy) ruler.update(viewer);
+  if (!tool) return;
+  overlay().hover(undefined);
+  if (!busy) overlay().update(viewer);
 });
 canvas.addEventListener("dblclick", async () => {
-  if (isMeasuring) return;
+  if (tool) return;
   // The clicks select something first
   while (busy) await new Promise(requestAnimationFrame);
   change((viewer) => viewer.fitSelection());
@@ -940,14 +1008,15 @@ canvas.addEventListener("keydown", (event) => {
     moveLayer(layerStep);
     return;
   }
-  if (event.key === "Escape" && isMeasuring) {
+  if (event.key === "Escape" && tool) {
     // First the points, then the ruler itself
-    setMeasuring(ruler.hasPoints());
+    setTool(ruler.hasPoints() ? tool : undefined);
     return;
   }
   if (event.key === "Escape") select(undefined, false);
-  if (event.key === "r" && !event.ctrlKey && !event.metaKey && layerHeights.length === 0) {
-    setMeasuring(!isMeasuring);
+  const toolKey = { r: "measure", v: "indicate" }[event.key];
+  if (toolKey && !event.ctrlKey && !event.metaKey && layerHeights.length === 0) {
+    toggleTool(toolKey);
     return;
   }
   const action = event.ctrlKey || event.metaKey ? undefined : actions[event.key];

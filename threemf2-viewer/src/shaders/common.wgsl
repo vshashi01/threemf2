@@ -84,6 +84,10 @@ const OUTPUT_SELECTION: u32 = 2u;
 const OUTPUT_DEPTH: u32 = 3u;
 // The bits of X of `near_corner`. Y and Z follow
 const OUTPUT_CORNER: u32 = 4u;
+// The bits of X of the normal, which does not have a length of 1. Y and Z follow
+const OUTPUT_NORMAL: u32 = 7u;
+// The bits of the 6 numbers of `near_edge`
+const OUTPUT_EDGE: u32 = 10u;
 
 // Which surfaces to draw. 0 stands for all of them
 const LAYER_OPAQUE: u32 = 1u;
@@ -347,6 +351,41 @@ struct Drawn {
 // The corner of a triangle near the pixel, if there is one.
 var<private> near_corner: vec3u = vec3u(NONE);
 
+// The ends of the edge of a triangle that is nearest to the pixel, if there is one.
+var<private> near_edge: array<u32, 6> = array<u32, 6>(NONE, NONE, NONE, NONE, NONE, NONE);
+
+// Finds the edge of a triangle that is nearest to a pixel in the image.
+fn find_edge(triangle: array<vec3f, 3>, pixel: vec2f) {
+    var corners = triangle;
+    var nearest = 1e30;
+    for (var i = 0u; i < 3u; i++) {
+        let start = corners[i];
+        let end = corners[(i + 1u) % 3u];
+        let a = globals.camera.clip_from_world * vec4f(start, 1.0);
+        let b = globals.camera.clip_from_world * vec4f(end, 1.0);
+        if a.w <= 0.0 || b.w <= 0.0 {
+            continue;
+        }
+        let along = image_place(b) - image_place(a);
+        let offset = pixel - image_place(a);
+        let part = clamp(dot(offset, along) / max(dot(along, along), 1e-12), 0.0, 1.0);
+        let distance = length(offset - along * part);
+        if distance < nearest {
+            nearest = distance;
+            let from_bits = bitcast<vec3u>(start);
+            let to_bits = bitcast<vec3u>(end);
+            near_edge = array<u32, 6>(
+                from_bits.x, from_bits.y, from_bits.z, to_bits.x, to_bits.y, to_bits.z,
+            );
+        }
+    }
+}
+
+// Returns where a point in front of the camera is in the image, in pixels.
+fn image_place(clip: vec4f) -> vec2f {
+    return (vec2f(0.5, -0.5) * clip.xy / clip.w + 0.5) * globals.settings.size;
+}
+
 // Returns what to draw for a point of an object at a depth.
 fn draw_point(node: u32, color: vec4f, normal: vec3f, view: vec3f, t: f32) -> Drawn {
     let opacity = surface_opacity(node, color.a);
@@ -359,6 +398,13 @@ fn draw_point(node: u32, color: vec4f, normal: vec3f, view: vec3f, t: f32) -> Dr
     }
     if globals.settings.output == OUTPUT_DEPTH {
         return Drawn(unpack4x8unorm(bitcast<u32>(t)), vec4f(1.0));
+    }
+    if globals.settings.output >= OUTPUT_EDGE {
+        return Drawn(unpack4x8unorm(near_edge[globals.settings.output - OUTPUT_EDGE]), vec4f(1.0));
+    }
+    if globals.settings.output >= OUTPUT_NORMAL {
+        let value = normal[globals.settings.output - OUTPUT_NORMAL];
+        return Drawn(unpack4x8unorm(bitcast<u32>(value)), vec4f(1.0));
     }
     if globals.settings.output >= OUTPUT_CORNER {
         return Drawn(unpack4x8unorm(near_corner[globals.settings.output - OUTPUT_CORNER]), vec4f(1.0));

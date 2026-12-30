@@ -8,6 +8,7 @@ use std::f32::consts::TAU;
 use std::io::Cursor;
 use std::sync::{Mutex, OnceLock};
 
+use glam::Vec3;
 use pretty_assertions::assert_eq;
 use threemf2::model::builder::{BeamLatticeBuilder, ModelBuilder, ObjectId};
 use threemf2::model::domain::beamlattice::{BallMode, CapMode, ClippingMode};
@@ -21,8 +22,8 @@ use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2_thumbnail::{Bounds, Scene, ThumbnailConfig, ThumbnailGenerator, from_fn};
 use threemf2_viewer::{
-    Camera, Error, Platform, PlatformOrigin, PlatformShape, Renderer, SceneData, Section,
-    Selection, Settings, ShaderSurface, request_device,
+    Camera, DirectionKind, Error, Platform, PlatformOrigin, PlatformShape, Renderer, SceneData,
+    Section, Selection, Settings, ShaderSurface, request_device,
 };
 
 const SIZE: u32 = 256;
@@ -1579,6 +1580,147 @@ fn test_platforms() {
         });
         assert!(wrong == plain);
     });
+}
+
+/// Normals and edges are right for turned meshes and boolean shapes, and normals for implicit surfaces
+#[test]
+fn test_directions_on_surfaces() {
+    let (sin, cos) = 20.0_f64.to_radians().sin_cos();
+    let turn = [
+        cos, sin, 0.0, -sin, cos, 0.0, 0.0, 0.0, 1.0, 100.0, 0.0, 0.0,
+    ];
+    let turned = |[x, y, z]: [f64; 3]| {
+        Vec3::new(
+            (x * cos - y * sin + 100.0) as f32,
+            (x * sin + y * cos) as f32,
+            z as f32,
+        )
+    };
+    let cube = || cuboid([-5.0; 3], [5.0; 3]);
+    let mesh = package(Some(&turn), |model| add_mesh(model, cube()));
+    // The cut is on the other side
+    let shape = package(Some(&turn), |model| {
+        let base = add_mesh(model, cube());
+        let operand = add_mesh(model, cuboid([-1.0; 3], [1.0; 3]));
+        let place = translation(-5.0, 5.0, 0.0);
+        add_boolean(
+            model,
+            base,
+            BooleanOperation::Difference,
+            &[(operand, place)],
+        )
+    });
+    let ball = ShaderSurface::new(
+        "fn surface_value(p: vec3f) -> f32 { return length(p - vec3f(100.0, 0.0, 0.0)) - 5.0; }",
+        [95.0, -5.0, -5.0],
+        [105.0, 5.0, 5.0],
+    )
+    .with_max_slope(1.0);
+    let scenes = [&mesh, &shape].map(|package| Scene::from_package(package).unwrap());
+    let [mesh, shape] = scenes.map(|scene| SceneData::new(&scene, &[]).unwrap());
+    let ball = SceneData::new(&Scene::new(), &[ball]).unwrap();
+    let center = Vec3::new(100.0, 0.0, 0.0);
+    let settings = Settings::default();
+
+    with_renderer(|renderer| {
+        for (data, is_ball) in [(&mesh, false), (&shape, false), (&ball, true)] {
+            pollster::block_on(renderer.set_scene(data)).unwrap();
+            for perspective in [false, true] {
+                let mut camera = Camera::new(data);
+                camera.set_perspective(perspective);
+                camera.set_angles(150.0, 30.0);
+                camera.fit(1.0);
+                let pick = |place: Vec3, offset: [i32; 2], kind| {
+                    let pixel = camera.project(place, 1.0).unwrap() * SIZE as f32;
+                    let pixel = [pixel.x as i32 + offset[0], pixel.y as i32 + offset[1]];
+                    let pixel = pixel.map(|x| x as u32);
+                    let picked =
+                        renderer.pick_direction([SIZE; 2], &camera, &settings, pixel, kind);
+                    pollster::block_on(picked).unwrap()
+                };
+
+                let sides = [[5.0, 1.0, 2.0], [1.0, -5.0, 2.0], [1.0, 2.0, 5.0]];
+                for (i, side) in sides.into_iter().enumerate() {
+                    let place = if is_ball {
+                        center + Vec3::from(side.map(|x| x as f32)).normalize() * 5.0
+                    } else {
+                        turned(side)
+                    };
+                    let picked = pick(place, [0, 0], DirectionKind::Normal).unwrap();
+                    let mut normal = [0.0; 3];
+                    normal[i] = side[i].signum();
+                    let (normal, tolerance) = if is_ball {
+                        ((picked.position - center).normalize(), 2e-3)
+                    } else {
+                        (turned(normal) - center, 1e-5)
+                    };
+                    assert!(
+                        picked.direction.abs_diff_eq(normal, tolerance),
+                        "{picked:?}, {normal}"
+                    );
+                    assert!(
+                        picked.position.abs_diff_eq(place, 0.15),
+                        "{picked:?}, {place}"
+                    );
+                    assert_eq!(picked.edge, None);
+                }
+                assert_eq!(pick(center, [-126, -126], DirectionKind::Normal), None);
+
+                // The upright edge at the front, from both sides of it
+                let ends = [turned([5.0, -5.0, -5.0]), turned([5.0, -5.0, 5.0])];
+                for offset in [-4, 4] {
+                    let picked = pick(turned([5.0, -5.0, 0.0]), [offset, 0], DirectionKind::Edge);
+                    if is_ball {
+                        assert_eq!(picked, None);
+                        continue;
+                    }
+                    let picked = picked.unwrap();
+                    // Up, as the camera looks down
+                    assert!(picked.direction.abs_diff_eq(Vec3::Z, 1e-5), "{picked:?}");
+                    let mut edge = picked.edge.unwrap();
+                    edge.sort_by(|a, b| a.z.total_cmp(&b.z));
+                    for (a, b) in edge.into_iter().zip(ends) {
+                        assert!(a.abs_diff_eq(b, 1e-4), "{a}, {b}");
+                    }
+                }
+            }
+        }
+    });
+
+    // The camera looks against the direction, with the shortest turn
+    let mut camera = Camera::new(&mesh);
+    camera.set_angles(350.0, 10.0);
+    for direction in [
+        Vec3::new(-1.0, -0.2, 0.5),
+        Vec3::X,
+        Vec3::Y,
+        Vec3::new(0.1, -3.0, -2.0),
+    ] {
+        let [yaw, pitch] = camera.angles_toward(direction).unwrap();
+        assert!((yaw - 350.0).abs() <= 180.0, "{yaw}");
+        let mut turned = camera;
+        turned.set_angles(yaw, pitch);
+        assert!(turned.toward().abs_diff_eq(direction.normalize(), 1e-5));
+    }
+    assert_eq!(camera.angles_toward(Vec3::Z), Some([350.0, 90.0]));
+    assert_eq!(camera.angles_toward(-Vec3::Z), Some([350.0, -90.0]));
+    assert_eq!(camera.angles_toward(Vec3::ZERO), None);
+
+    // Turning around a point changes nothing in the image until the camera turns
+    let point = turned([5.0, -4.0, 3.0]);
+    for perspective in [false, true] {
+        let mut camera = Camera::new(&mesh);
+        camera.set_perspective(perspective);
+        camera.fit(1.0);
+        camera.zoom(3.0, Default::default());
+        let points = [point, center, turned([1.0, 2.0, 5.0])];
+        let before = points.map(|point| camera.project(point, 1.0).unwrap());
+        camera.turn_around(point);
+        for (point, before) in points.into_iter().zip(before) {
+            let place = camera.project(point, 1.0).unwrap();
+            assert!(place.abs_diff_eq(before, 1e-4), "{place}, {before}");
+        }
+    }
 }
 
 /// Points for measuring are on the surface behind the pixel, or exactly on a corner of a mesh next to it
