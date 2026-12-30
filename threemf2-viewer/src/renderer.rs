@@ -77,7 +77,7 @@ pub struct Settings {
     /// objects, as thumbnails do.
     pub support_color: Option<[u8; 3]>,
     /// Color of the edges of meshes that do not join exactly two triangles, which a manifold mesh does not have.
-    /// They are dashed where something is in front of them. `None` does not draw them, as in thumbnails.
+    /// They show through whatever is in front of them. `None` does not draw them, as in thumbnails.
     pub open_edge_color: Option<[u8; 3]>,
     /// Draws arrows along the axes at the origin of the file, with this length in pixels: X in red, Y in green
     /// and Z in blue. They are faint where something is in front of them.
@@ -370,8 +370,7 @@ struct Pipelines {
     layout: wgpu::PipelineLayout,
     module: wgpu::ShaderModule,
     wireframe: OnceCell<wgpu::RenderPipeline>,
-    /// For the visible and the hidden ones.
-    open_edges: [OnceCell<wgpu::RenderPipeline>; 2],
+    open_edges: OnceCell<wgpu::RenderPipeline>,
     guides: OnceCell<GuidePipelines>,
     /// For every [`SurfaceKind`], for solid and see-through surfaces.
     surfaces: [[OnceCell<wgpu::RenderPipeline>; 2]; 5],
@@ -1376,10 +1375,7 @@ impl GpuScene {
             draw_with(&|| pipelines.wireframe(), &self.meshes, 18);
         }
         if settings.open_edge_color.is_some() && !is_second {
-            // The visible ones cover the dashes
-            for is_covered in [true, false] {
-                draw_with(&|| pipelines.open_edges(is_covered), &self.open_edges, 6);
-            }
+            draw_with(&|| pipelines.open_edges(), &self.open_edges, 6);
         }
     }
 }
@@ -1493,21 +1489,17 @@ impl Pipelines {
             .get_or_init(|| self.create(&self.module, entries, false))
     }
 
-    fn open_edges(&self, is_covered: bool) -> &wgpu::RenderPipeline {
-        let (fragment, depth) = if is_covered {
-            ("fragment_covered_edge", wgpu::CompareFunction::Always)
-        } else {
-            ("fragment_open_edge", wgpu::CompareFunction::Less)
-        };
-        let entries = ["vertex_open_edge", fragment];
-        self.open_edges[is_covered as usize].get_or_init(|| {
+    fn open_edges(&self) -> &wgpu::RenderPipeline {
+        let entries = ["vertex_open_edge", "fragment_open_edge"];
+        self.open_edges.get_or_init(|| {
             scene_pipeline(
                 &self.device,
                 &self.layout,
                 &self.module,
                 entries,
                 Blending::Solid,
-                depth,
+                // They also show behind something else
+                wgpu::CompareFunction::Always,
             )
         })
     }

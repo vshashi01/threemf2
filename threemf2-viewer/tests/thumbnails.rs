@@ -1322,7 +1322,7 @@ fn test_open_edges() {
         let image = draw(renderer, &data, top, &Settings::default());
         assert_eq!(count(&image), 0);
 
-        // Dashed behind the closed box
+        // They show through the closed box
         let image = draw(renderer, &data, top, &settings);
         save("open-edges-covered", &image);
         let covered = count(&image);
@@ -1341,10 +1341,7 @@ fn test_open_edges() {
         save("open-edges", &image);
         let visible = count(&image);
         assert!(visible > 1000, "{visible}");
-        assert!(
-            (visible / 3..visible * 2 / 3).contains(&covered),
-            "{covered} of {visible}"
-        );
+        assert_eq!(covered, visible);
 
         assert_eq!(count(&draw_without(&[1, 2], &settings)), 0);
         // Cuts off the open side

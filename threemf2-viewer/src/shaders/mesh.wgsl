@@ -163,11 +163,9 @@ fn fragment_mesh_section(in: BoxOut) -> RayOut {
 struct LineOut {
     @builtin(position) position: vec4f,
     @location(0) world: vec3f,
-    // The distance from the start in pixels
-    @location(1) @interpolate(linear) along: f32,
 }
 
-const NO_LINE: LineOut = LineOut(NOWHERE, vec3f(0.0), 0.0);
+const NO_LINE: LineOut = LineOut(NOWHERE, vec3f(0.0));
 
 // Draws the edges of the triangles as thin rectangles, 18 vertices for every triangle.
 @vertex
@@ -208,7 +206,7 @@ fn line_vertex(vertex: u32, start: vec3f, end: vec3f, width: f32) -> LineOut {
     var position = mix(a, b, corner.x);
     let offset = across * corner.y * width / size;
     position = vec4f(position.xy + offset * position.w, position.zw);
-    return LineOut(position, mix(start, end, corner.x), corner.x * 0.5 * length);
+    return LineOut(position, mix(start, end, corner.x));
 }
 
 // Moves a point of a line twice its width closer to the camera. A line reaches beyond the edge it stands
@@ -227,7 +225,6 @@ fn fragment_wireframe(in: LineOut) -> @location(0) vec4f {
 }
 
 const OPEN_EDGE_WIDTH: f32 = 3.0;
-const DASH_LENGTH: f32 = 5.0;
 
 // Draws the edges that do not join exactly two triangles, also those of see-through objects.
 @vertex
@@ -248,15 +245,6 @@ fn vertex_open_edge(
 @fragment
 fn fragment_open_edge(in: LineOut) -> @location(0) vec4f {
     if is_cut_off(in.world) {
-        discard;
-    }
-    return vec4f(globals.settings.open_edge_color.rgb, 1.0);
-}
-
-// The edges behind something else, as dashed lines.
-@fragment
-fn fragment_covered_edge(in: LineOut) -> @location(0) vec4f {
-    if is_cut_off(in.world) || fract(in.along / (2.0 * DASH_LENGTH * globals.settings.line_width)) > 0.5 {
         discard;
     }
     return vec4f(globals.settings.open_edge_color.rgb, 1.0);

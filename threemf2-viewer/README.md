@@ -129,8 +129,8 @@ default.
 
 ## Open edges
 
-In a manifold mesh, every edge joins exactly two triangles. All other edges are drawn as thick yellow lines, dashed where
-something is in front of them, and the tree shows how many there are. Triangles with vertices of their own at exactly
+In a manifold mesh, every edge joins exactly two triangles. All other edges are drawn as thick yellow lines, which show
+through whatever is in front of them, and the tree shows how many there are. Triangles with vertices of their own at exactly
 the same place count as joined. Objects of the types `support` and `surface` can be open, so theirs are not shown, and
 neither are those of the parts of finished boolean shapes.
 
