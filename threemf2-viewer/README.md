@@ -203,8 +203,8 @@ What is used but missing is red, and so are links that lead in a circle. In Java
 
 ## Save as 3MF
 
-The button next to "Open", or `Ctrl+S`, downloads the file with all changes under a new name. The opened file stays as it
-is. Content of unknown extensions and other files in the archive, such as the settings of slicers, are kept.
+The disk icon, or `Ctrl+S`, saves the file with all changes. A window asks for the name and the folder. Firefox and Safari
+do not offer that window to pages, so the page only asks for the name there, and the file is saved like a download. Content of unknown extensions and other files in the archive, such as the settings of slicers, are kept.
 
 If something cannot be kept, the page lists it and asks first. That can be:
 

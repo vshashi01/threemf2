@@ -2,6 +2,7 @@
 
 /// The error of requests that did not finish because of `stop`.
 export const STOPPED = "it was stopped";
+
 const CRASH = "it cannot be read. It may be too large for the memory of the browser";
 
 /// A file, and the worker that has read it. The worker only runs once it is needed, and starts again after a stop.
@@ -19,6 +20,8 @@ export class FileLoader {
   #undone = [];
   /// The last change that is in a saved file.
   #saved;
+  /// The name of the saved file.
+  savedName;
   /// Settles once the last change is done, but never fails.
   #lastEdit = Promise.resolve();
 
@@ -89,14 +92,17 @@ export class FileLoader {
   /// Returns the bytes, or nothing if it was not accepted. Call `markSaved` with the same `last` once they are stored.
   save(accept) {
     return this.#inOrder(async () => {
+      // The user may replace the opened file, which cannot be read again then
+      this.#file = new Blob([await this.#file.arrayBuffer()]);
       const losses = await this.call("losses");
       if (losses.length > 0 && !(await accept(losses))) return undefined;
       return { bytes: await this.call("save"), last: this.#edits.at(-1) };
     });
   }
 
-  markSaved(last) {
+  markSaved(last, name) {
     this.#saved = last;
+    this.savedName = name;
   }
 
   /// Whether there are changes that are not in a saved file.

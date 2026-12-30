@@ -454,12 +454,8 @@ function updateHistory() {
 // Whether a file is being written
 let isSaving = false;
 
-/// Asks whether to save a file without some of its content.
-function acceptLosses(losses) {
-  const dialog = element("losses");
-  element("losses-list").replaceChildren(
-    ...losses.map((text) => Object.assign(document.createElement("li"), { textContent: text })),
-  );
+/// Shows a dialog, and returns whether it was closed with "Save".
+function ask(dialog) {
   dialog.returnValue = "";
   dialog.showModal();
   return new Promise((resolve) => {
@@ -467,7 +463,51 @@ function acceptLosses(losses) {
   });
 }
 
-/// Downloads the file with all changes under a new name.
+/// Asks whether to save a file without some of its content.
+function acceptLosses(losses) {
+  element("losses-list").replaceChildren(
+    ...losses.map((text) => Object.assign(document.createElement("li"), { textContent: text })),
+  );
+  return ask(element("losses"));
+}
+
+element("save-as-cancel").addEventListener("click", () => element("save-as").close());
+
+/// Lets the user choose where to save a file, and stores it there. Returns its name, or nothing if the user cancels.
+async function store(bytes, name) {
+  const hasWindow = "showSaveFilePicker" in window;
+  // Browsers only open the window right after a click, but writing a large file takes longer
+  if (!hasWindow || !navigator.userActivation.isActive) {
+    const input = element("save-as-name");
+    element("save-as-place").hidden = hasWindow;
+    input.value = name;
+    const answer = ask(element("save-as"));
+    input.focus();
+    input.setSelectionRange(0, name.replace(/\.3mf$/i, "").length);
+    if (!(await answer)) return undefined;
+    name = `${input.value.trim().replace(/\.3mf$/i, "").replace(/[\\/:*?"<>|]/g, "_") || "model"}.3mf`;
+  }
+  if (!hasWindow) {
+    download(new Blob([bytes], { type: "model/3mf" }), name);
+    return name;
+  }
+  let target;
+  try {
+    target = await showSaveFilePicker({
+      suggestedName: name,
+      types: [{ description: "3MF file", accept: { "model/3mf": [".3mf"] } }],
+    });
+  } catch (error) {
+    if (error.name === "AbortError") return undefined;
+    throw error;
+  }
+  const writer = await target.createWritable();
+  await writer.write(bytes);
+  await writer.close();
+  return target.name;
+}
+
+/// Saves the file with all changes where the user wants.
 async function saveFile() {
   const from = source;
   // The last change may not have arrived yet
@@ -475,7 +515,8 @@ async function saveFile() {
   if (isSaving || source !== from || !from?.isUnsaved) return;
   isSaving = true;
   updateHistory();
-  const name = `${shownName.replace(/\.3mf$/i, "")}-edited.3mf`;
+  // Not the name of the opened file, so that it is not replaced by accident
+  const name = from.savedName ?? `${shownName.replace(/\.3mf$/i, "")}-edited.3mf`;
   const start = performance.now();
   let isWriting = true;
   let notice;
@@ -494,11 +535,13 @@ async function saveFile() {
       isWriting = true;
       return isAccepted;
     });
-    if (file) {
-      download(new Blob([file.bytes], { type: "model/3mf" }), name);
-      from.markSaved(file.last);
-    }
+    isWriting = false;
     if (messageText() === notice) showMessage("");
+    const savedName = file && (await store(file.bytes, name));
+    if (savedName) {
+      from.markSaved(file.last, savedName);
+      if (source === from) shownName = savedName;
+    }
   } catch (error) {
     // Nothing to say if the user has stopped it, or has opened another file
     const isStopped = error.message === STOPPED;

@@ -173,11 +173,14 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
   border-radius: 10px;
   box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
 }
-#losses { box-sizing: border-box; width: min(480px, calc(100vw - 32px)); padding: 18px 22px; color: inherit; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
-#losses h2 { margin: 0; font-size: 17px; }
+.question { box-sizing: border-box; width: min(480px, calc(100vw - 32px)); padding: 18px 22px; color: inherit; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.question h2 { margin: 0; font-size: 17px; }
 #losses ul { margin: 10px 0 18px; padding-left: 20px; overflow-wrap: anywhere; }
-#losses .actions { display: flex; justify-content: flex-end; gap: 8px; }
-:is(#about, #losses)::backdrop { background: rgb(0 0 0 / 0.45); }
+#save-as label { display: grid; gap: 6px; margin-top: 14px; }
+#save-as input { font: inherit; color: inherit; padding: 6px 8px; border: 1px solid var(--control-line); border-radius: 5px; background: var(--background); }
+#save-as p { color: var(--muted); }
+.question .actions { display: flex; justify-content: flex-end; gap: 8px; }
+:is(#about, .question)::backdrop { background: rgb(0 0 0 / 0.45); }
 #about form { float: right; }
 #about h1 { margin: 0; font-size: 22px; }
 #about h2 { margin: 18px 0 6px; font-size: 15px; }
