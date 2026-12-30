@@ -648,7 +648,7 @@ function updateHistory() {
 function showSteps(id, notes, name, keys) {
   const menu = element(`${id}-menu`);
   element(id).disabled = element(`${id}-list`).disabled = notes.length === 0;
-  element(id).title = notes.length > 0 ? `${name} "${notes[0].text}" (${keys})` : `Nothing to ${id}`;
+  element(id).title = `${name} (${keys})\n${notes.length > 0 ? notes[0].text : `Nothing to ${id}`}`;
   if (notes.length === 0 && menu.matches(":popover-open")) menu.hidePopover();
   const rows = notes.slice(0, MAX_STEPS).map(({ text, place }, index) => {
     const row = document.createElement("button");
@@ -1131,6 +1131,7 @@ function createRow(node) {
   if (node.end > node.index + 1) {
     open.textContent = "▸";
     open.setAttribute("aria-label", "Show what is inside");
+    open.title = "Show what is inside";
     open.setAttribute("aria-expanded", "false");
     open.addEventListener("click", () => toggleNode(node));
   } else {
@@ -1162,6 +1163,7 @@ function createRow(node) {
     visible.type = "checkbox";
     visible.checked = !hidden.has(node.index);
     visible.setAttribute("aria-label", `Show ${node.name}`);
+    visible.title = "Shows or hides it in the 3D view";
     visible.addEventListener("change", () => {
       if (visible.checked) hidden.delete(node.index);
       else hidden.add(node.index);
@@ -1185,6 +1187,7 @@ function toggleNode(node, open = !node.list || node.list.hidden) {
   const button = node.row.querySelector(".open");
   button.textContent = open ? "▾" : "▸";
   button.setAttribute("aria-expanded", String(open));
+  button.title = open ? "Hide what is inside" : "Show what is inside";
 }
 
 /// Returns whether a set has a node or something around it.
@@ -2139,6 +2142,16 @@ canvas.addEventListener("dblclick", async () => {
   // The clicks select something first
   while (busy) await new Promise(requestAnimationFrame);
   change((viewer) => viewer.fitSelection());
+});
+
+/// Keys that also work from the toolbar and the layer slider, where the focus is after a click.
+document.addEventListener("keydown", (event) => {
+  const isLayerKey = ["PageUp", "PageDown"].includes(event.key) && layerHeights.length > 0;
+  if (!isLayerKey && !["f", "r", "v"].includes(event.key)) return;
+  if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector("dialog[open]")) return;
+  if (event.target !== document.body && !event.target.closest("header button, #layer-bar")) return;
+  event.preventDefault();
+  canvas.dispatchEvent(new KeyboardEvent("keydown", { key: event.key }));
 });
 
 canvas.addEventListener("keydown", (event) => {

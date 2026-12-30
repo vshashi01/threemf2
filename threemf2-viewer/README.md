@@ -46,6 +46,9 @@ of the repository.
 | Turn the ruler on or off | "Ruler" in the toolbar | "Ruler" in the toolbar | `r` |
 | Indicate the view orientation | "Indicate view orientation" in the toolbar | The same | `v` |
 
+Point at a button or option to see what it does and its key. The keys for the ruler, the view orientation, looking at the
+selection and changing the layer also work right after a click in the toolbar.
+
 The toolbar has what changes the view: where to look from, what to display, the selection, see-through, the section and
 the ruler. The gear opens the settings: the theme, axes, grid, scale, highlights and build platform. The browser
 remembers whether they are open. The icon next to it shows the version of the viewer and which 3MF specifications it

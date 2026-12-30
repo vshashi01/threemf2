@@ -36,84 +36,84 @@
   <symbol id="icon-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M10.3 3h3.4l.5 2.6 1.9 1.1 2.5-.9 1.7 2.9-2 1.7v2.2l2 1.7-1.7 2.9-2.5-.9-1.9 1.1-.5 2.6h-3.4l-.5-2.6-1.9-1.1-2.5.9-1.7-2.9 2-1.7v-2.2l-2-1.7 1.7-2.9 2.5.9 1.9-1.1z"/></symbol>
 </svg>
 <header>
-  <label class="button" title="Open a 3MF file"><svg class="icon"><use href="#icon-open"/></svg>Open<input id="file" type="file" accept=".3mf"></label>
-  <button id="demos" class="tool menu-button" popovertarget="demos-menu" title="Open a demo file" aria-label="Open a demo file" hidden><svg class="icon"><use href="#icon-demos"/></svg></button>
-  <button id="save-file" class="tool" disabled title="Save as… (Ctrl+S)" aria-label="Save as"><svg class="icon"><use href="#icon-save-file"/></svg></button>
-  <button id="clear" class="tool" disabled title="Clear: close the file and start again" aria-label="Clear"><svg class="icon"><use href="#icon-clear"/></svg></button>
+  <label class="button" title="Open&#10;Opens a 3MF file from your computer. You can also drop one on the page"><svg class="icon"><use href="#icon-open"/></svg>Open<input id="file" type="file" accept=".3mf"></label>
+  <button id="demos" class="tool menu-button" popovertarget="demos-menu" aria-label="Open a demo file" hidden title="Demo files&#10;Opens one of the example files"><svg class="icon"><use href="#icon-demos"/></svg></button>
+  <button id="save-file" class="tool" disabled aria-label="Save as" title="Save as (Ctrl+S)&#10;Saves the file with your changes as 3MF" aria-keyshortcuts="Control+S"><svg class="icon"><use href="#icon-save-file"/></svg></button>
+  <button id="clear" class="tool" disabled aria-label="Clear" title="Clear&#10;Closes the file and starts again. The settings stay"><svg class="icon"><use href="#icon-clear"/></svg></button>
   <button id="example" class="tool" hidden title="Example of an implicit surface" aria-label="Example of an implicit surface"><svg class="icon"><use href="#icon-example"/></svg></button>
   <span class="divider"></span>
-  <select id="mode" aria-label="What to show" title="What to show" disabled>
+  <select id="mode" aria-label="What to show" disabled title="What to show&#10;The finished build, a single object as it is stored, slices or toolpaths">
     <option value="build">Build: final result</option>
     <option value="objects">Objects: as stored</option>
     <option value="slices">Slices</option>
     <option value="toolpaths">Toolpaths</option>
   </select>
-  <select id="object" aria-label="Object" hidden></select>
+  <select id="object" aria-label="Object" hidden title="Object&#10;The object to show as it is stored"></select>
   <span class="divider"></span>
-  <button id="fit" class="tool" title="Fit everything into the view" aria-label="Fit everything into the view"><svg class="icon"><use href="#icon-fit"/></svg></button>
-  <button class="tool menu-button" popovertarget="view-menu" title="Look from" aria-label="Look from"><svg class="icon"><use href="#icon-view"/></svg></button>
-  <button id="indicate" class="tool scene-only" aria-pressed="false" title="Indicate view orientation (v): look along a vector that you enter, or pick from the model" aria-label="Indicate view orientation"><svg class="icon"><use href="#icon-indicate"/></svg></button>
-  <button class="tool menu-button scene-only" popovertarget="display-menu" title="Display" aria-label="Display"><svg class="icon"><use href="#icon-display"/></svg></button>
+  <button id="fit" class="tool" aria-label="Fit everything into the view" title="Fit&#10;Shows everything. F zooms to the selection instead, if there is one" aria-keyshortcuts="F"><svg class="icon"><use href="#icon-fit"/></svg></button>
+  <button class="tool menu-button" popovertarget="view-menu" aria-label="Look from" title="Look from&#10;Turns the view to a side. The cube in the corner does the same"><svg class="icon"><use href="#icon-view"/></svg></button>
+  <button id="indicate" class="tool scene-only" aria-pressed="false" aria-label="Indicate view orientation" title="View orientation (V)&#10;Looks along a vector that you enter, or that you pick from the model" aria-keyshortcuts="V"><svg class="icon"><use href="#icon-indicate"/></svg></button>
+  <button class="tool menu-button scene-only" popovertarget="display-menu" aria-label="Display" title="Display&#10;Shows or hides surfaces, wireframe and model colors"><svg class="icon"><use href="#icon-display"/></svg></button>
   <span class="divider scene-only"></span>
-  <button class="tool menu-button scene-only" popovertarget="selection-menu" title="Selection" aria-label="Selection"><svg class="icon"><use href="#icon-select"/></svg></button>
-  <button id="see-through" class="tool scene-only" title="See-through, for the selection or everything if nothing is selected" aria-label="See-through"><svg class="icon"><use href="#icon-see-through"/></svg></button>
-  <button id="section-button" class="tool menu-button scene-only" popovertarget="section-menu" title="Section" aria-label="Section"><svg class="icon"><use href="#icon-section"/></svg></button>
-  <button id="measure" class="tool scene-only" aria-pressed="false" aria-label="Ruler" title="Ruler (r): click two points to see their distance. Points next to a corner of a mesh are exactly on it"><svg class="icon"><use href="#icon-ruler"/></svg></button>
+  <button class="tool menu-button scene-only" popovertarget="selection-menu" aria-label="Selection" title="Selection&#10;Chooses if a click selects items, objects or parts, and can hide everything else"><svg class="icon"><use href="#icon-select"/></svg></button>
+  <button id="see-through" class="tool scene-only" aria-label="See-through" title="See-through&#10;Makes the selection see-through, or everything if nothing is selected"><svg class="icon"><use href="#icon-see-through"/></svg></button>
+  <button id="section-button" class="tool menu-button scene-only" popovertarget="section-menu" aria-label="Section" title="Section&#10;Cuts the model open to look inside"><svg class="icon"><use href="#icon-section"/></svg></button>
+  <button id="measure" class="tool scene-only" aria-pressed="false" aria-label="Ruler" title="Ruler (R)&#10;Click two points to see their distance. Points next to a corner of a mesh are exactly on it" aria-keyshortcuts="R"><svg class="icon"><use href="#icon-ruler"/></svg></button>
   <span class="divider"></span>
-  <button id="save" class="tool menu-button" popovertarget="save-menu" title="Save as image" aria-label="Save as image" disabled><svg class="icon"><use href="#icon-save"/></svg></button>
-  <button id="graph-toggle" class="tool" aria-controls="graph" aria-expanded="false" title="Nodes: what the file is made of, and what uses what" aria-label="Nodes"><svg class="icon"><use href="#icon-graph"/></svg></button>
-  <button id="settings-toggle" class="tool" aria-controls="settings" aria-expanded="false" aria-label="Settings" title="Settings"><svg class="icon"><use href="#icon-settings"/></svg></button>
-  <button id="about-button" class="tool" aria-haspopup="dialog" aria-label="About" title="About"><svg class="icon"><use href="#icon-about"/></svg></button>
+  <button id="save" class="tool menu-button" popovertarget="save-menu" aria-label="Save as image" disabled title="Save as image&#10;Saves the 3D view as a PNG image"><svg class="icon"><use href="#icon-save"/></svg></button>
+  <button id="graph-toggle" class="tool" aria-controls="graph" aria-expanded="false" aria-label="Nodes" title="Nodes&#10;Shows what the file is made of and what uses what, and lets you change it"><svg class="icon"><use href="#icon-graph"/></svg></button>
+  <button id="settings-toggle" class="tool" aria-controls="settings" aria-expanded="false" aria-label="Settings" title="Settings&#10;Theme, axes, grid, scale, highlights and build platform"><svg class="icon"><use href="#icon-settings"/></svg></button>
+  <button id="about-button" class="tool" aria-haspopup="dialog" aria-label="About" title="About&#10;The version, and which 3MF specifications are supported"><svg class="icon"><use href="#icon-about"/></svg></button>
 </header>
 <form id="demos-menu" class="menu steps" popover aria-label="Demo files"><b>Demo files</b></form>
 <form id="view-menu" class="menu" popover aria-label="Look from">
-  <button type="button" value="120,30">Default</button>
-  <button type="button" value="90,0">Front</button>
-  <button type="button" value="270,0">Back</button>
-  <button type="button" value="0,0">Left</button>
-  <button type="button" value="180,0">Right</button>
-  <button type="button" value="90,90">Top</button>
-  <button type="button" value="90,-90">Bottom</button>
+  <button type="button" value="120,30" title="Looks from the front right, a bit from above">Default</button>
+  <button type="button" value="90,0" title="Looks at the front, along Y">Front</button>
+  <button type="button" value="270,0" title="Looks at the back, against Y">Back</button>
+  <button type="button" value="0,0" title="Looks at the left side, along X">Left</button>
+  <button type="button" value="180,0" title="Looks at the right side, against X">Right</button>
+  <button type="button" value="90,90" title="Looks from above, against Z">Top</button>
+  <button type="button" value="90,-90" title="Looks from below, along Z">Bottom</button>
   <hr>
-  <label><input id="perspective" type="checkbox"> Perspective</label>
+  <label title="Makes what is further away smaller. Without it, sizes stay comparable"><input id="perspective" type="checkbox"> Perspective</label>
 </form>
 <form id="display-menu" class="menu" popover aria-label="Display">
-  <label><input id="surface" type="checkbox" checked> Surface</label>
-  <label><input id="wireframe" type="checkbox"> Wireframe</label>
-  <label><input id="colors" type="checkbox" checked> Model colors</label>
+  <label title="Shows the surfaces of the model"><input id="surface" type="checkbox" checked> Surface</label>
+  <label title="Shows the edges of all triangles"><input id="wireframe" type="checkbox"> Wireframe</label>
+  <label title="Shows the colors and textures of the file. Without them, everything has a default color"><input id="colors" type="checkbox" checked> Model colors</label>
 </form>
 <form id="selection-menu" class="menu" popover aria-label="Selection">
   <b>A click selects</b>
-  <label><input name="unit" type="radio" value="item"> Item</label>
-  <label><input name="unit" type="radio" value="object" checked> Object</label>
-  <label><input name="unit" type="radio" value="part"> Part</label>
+  <label title="A click selects the whole build item, with everything in it"><input name="unit" type="radio" value="item"> Item</label>
+  <label title="A click selects a single mesh, beam lattice or boolean shape"><input name="unit" type="radio" value="object" checked> Object</label>
+  <label title="A click selects the part of a boolean shape that the surface comes from"><input name="unit" type="radio" value="part"> Part</label>
   <hr>
-  <label><input id="only-selected" type="checkbox"> Only show selection</label>
+  <label title="Hides everything that is not selected"><input id="only-selected" type="checkbox"> Only show selection</label>
 </form>
 <form id="section-menu" class="menu" popover aria-label="Section">
-  <label><input name="plane" type="radio" value="" checked> Off</label>
-  <label><input name="plane" type="radio" value="1,0,0"> Across X</label>
-  <label><input name="plane" type="radio" value="0,-1,0"> Across Y</label>
-  <label><input name="plane" type="radio" value="0,0,1"> Across Z</label>
-  <label><input name="plane" type="radio" value="view"> Across the view</label>
-  <label><input name="plane" type="radio" value="any"> Any direction…</label>
+  <label title="No section"><input name="plane" type="radio" value="" checked> Off</label>
+  <label title="Cuts across the X axis"><input name="plane" type="radio" value="1,0,0"> Across X</label>
+  <label title="Cuts across the Y axis"><input name="plane" type="radio" value="0,-1,0"> Across Y</label>
+  <label title="Cuts across the Z axis"><input name="plane" type="radio" value="0,0,1"> Across Z</label>
+  <label title="Cuts across the direction that you look in now"><input name="plane" type="radio" value="view"> Across the view</label>
+  <label title="Cuts across a vector that you enter, or that you pick from the model"><input name="plane" type="radio" value="any"> Any direction…</label>
 </form>
 <form id="graph-new-menu" class="menu steps" popover aria-label="Add a node">
-  <button type="button" value="material"><span>Material</span><span>Drag it to a mesh to use its color</span></button>
-  <button type="button" value="assembly"><span>Assembly</span><span></span></button>
-  <button type="button" value="boolean"><span>Boolean shape</span><span></span></button>
+  <button type="button" value="material" title="Adds a material with one color"><span>Material</span><span>Drag it to a mesh to use its color</span></button>
+  <button type="button" value="assembly" title="Adds an assembly that contains the chosen object"><span>Assembly</span><span></span></button>
+  <button type="button" value="boolean" title="Adds a boolean shape with the chosen mesh as its base and operand"><span>Boolean shape</span><span></span></button>
 </form>
 <form id="undo-menu" class="menu steps history" popover aria-label="Changes to undo"></form>
 <form id="redo-menu" class="menu steps history" popover aria-label="Changes to redo"></form>
 <form id="save-menu" class="menu" popover aria-label="Save as image">
   <b>Save as PNG image</b>
-  <button type="button" value="1"></button>
-  <button type="button" value="2"></button>
-  <button type="button" value="4"></button>
+  <button type="button" value="1" title="As large as the 3D view"></button>
+  <button type="button" value="2" title="Twice as wide and high as the 3D view"></button>
+  <button type="button" value="4" title="Four times as wide and high as the 3D view"></button>
 </form>
 <main>
   <aside id="tree-panel">
-    <button id="tree-toggle" aria-controls="tree" aria-expanded="true"><span aria-hidden="true"></span><b>Objects</b></button>
+    <button id="tree-toggle" aria-controls="tree" aria-expanded="true" title="Hide the objects"><span aria-hidden="true"></span><b>Objects</b></button>
     <nav id="tree" aria-label="Objects"></nav>
   </aside>
   <div id="content">
@@ -137,12 +137,12 @@
       <label>Z <input id="indicate-z" type="number" step="any" required></label>
     </div>
     <div>
-      <button>Look</button>
-      <button id="indicate-reverse" type="button" title="Look from the other side">Reverse</button>
+      <button title="Looks along the vector (Enter)">Look</button>
+      <button id="indicate-reverse" type="button" title="Reverse&#10;Looks from the other side">Reverse</button>
     </div>
     <div role="radiogroup" aria-label="What to pick">Pick
-      <label><input name="kind" type="radio" value="normal" checked> Face normal</label>
-      <label><input name="kind" type="radio" value="edge"> Triangle edge</label>
+      <label title="Click a surface to use the direction that it faces"><input name="kind" type="radio" value="normal" checked> Face normal</label>
+      <label title="Click near an edge of a triangle to use its direction"><input name="kind" type="radio" value="edge"> Triangle edge</label>
     </div>
     <small>Enter a vector, or click the model</small>
   </form>
@@ -155,14 +155,14 @@
         <label>Z <input id="section-z" type="number" step="any" required></label>
       </div>
       <div class="vector">
-        <button id="section-pick" type="button" class="tool" aria-pressed="false" title="Click the model to cut there">Pick</button>
-        <label><input name="kind" type="radio" value="normal" checked> Face normal</label>
-        <label><input name="kind" type="radio" value="edge"> Triangle edge</label>
+        <button id="section-pick" type="button" class="tool" aria-pressed="false" title="Pick&#10;Click the model to cut there. Esc stops picking">Pick</button>
+        <label title="Click a surface to use the direction that it faces"><input name="kind" type="radio" value="normal" checked> Face normal</label>
+        <label title="Click near an edge of a triangle to use its direction"><input name="kind" type="radio" value="edge"> Triangle edge</label>
       </div>
       <small id="section-hint"></small>
     </div>
-    <input id="section-position" type="range" min="0" max="1" step="0.001" value="0.5" aria-label="Position of the section">
-    <label><input id="section-flip" type="checkbox"> Other side</label>
+    <input id="section-position" type="range" min="0" max="1" step="0.001" value="0.5" aria-label="Position of the section" title="Moves the cut through the model">
+    <label title="Cuts off the other side"><input id="section-flip" type="checkbox"> Other side</label>
     <label title="Closes the cut with a flat face. Turn it off to look at the inside"><input id="section-filled" type="checkbox" checked> Filled</label>
   </form>
   </div>
@@ -171,8 +171,8 @@
     <summary></summary>
     <dl></dl>
     <div id="item-actions">
-      <button id="copy-items" title="Add a copy to the build, next to everything else (Ctrl+D)">Duplicate</button>
-      <button id="remove-items" title="Remove from the build (Del)">Delete</button>
+      <button id="copy-items" title="Duplicate (Ctrl+D)&#10;Adds a copy to the build, next to everything else" aria-keyshortcuts="Control+D">Duplicate</button>
+      <button id="remove-items" title="Delete (Del)&#10;Removes the selection from the build. The object stays in the file" aria-keyshortcuts="Delete">Delete</button>
     </div>
   </details>
   <div id="message" role="status"><span id="message-text">Open a 3MF file or a demo file, or drop one here.</span> <button id="message-action" hidden></button></div>
@@ -180,16 +180,16 @@
   <div id="scale-ruler" role="img" aria-label="Scale"></div>
   </div>
   <div id="layer-bar" role="group" aria-label="Highest layer" hidden>
-    <button id="layer-up" aria-label="One layer up">+</button>
-    <input id="layer" type="range" min="0" step="1" aria-label="Highest layer">
-    <button id="layer-down" aria-label="One layer down">−</button>
+    <button id="layer-up" aria-label="One layer up" title="One layer up (Page Up)" aria-keyshortcuts="PageUp">+</button>
+    <input id="layer" type="range" min="0" step="1" aria-label="Highest layer" title="The highest layer that is shown (Page Up, Page Down)">
+    <button id="layer-down" aria-label="One layer down" title="One layer down (Page Down)" aria-keyshortcuts="PageDown">−</button>
   </div>
   </div>
   <section id="layers" aria-label="Layers" hidden>
     <div class="layer-row">
       <output id="layer-text"></output>
-      <label><input id="only-layer" type="checkbox"> Only this layer</label>
-      <label id="line-colors-label">Colors
+      <label title="Hides the layers below the chosen one"><input id="only-layer" type="checkbox"> Only this layer</label>
+      <label id="line-colors-label" title="What the colors of the toolpaths stand for">Colors
         <select id="line-colors">
           <option value="profile" selected>Profile</option>
           <option value="laser">Laser</option>
@@ -201,26 +201,26 @@
     </div>
   </section>
   <section id="graph" aria-label="Nodes" hidden>
-    <div id="graph-resize" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Height of the nodes"></div>
+    <div id="graph-resize" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Height of the nodes" title="Drag to change the height (Arrow Up, Arrow Down)"></div>
     <div id="graph-bar">
       <b>Nodes</b>
-      <input id="graph-search" type="search" placeholder="Find" aria-label="Find nodes" title="Enter goes to the next one">
+      <input id="graph-search" type="search" placeholder="Find" aria-label="Find nodes" title="Find&#10;Highlights nodes by name, kind, id or details. Enter goes to the next one">
       <output id="graph-count"></output>
       <span class="split">
-        <button id="undo" title="Nothing to undo" disabled>Undo</button>
-        <button id="undo-list" popovertarget="undo-menu" title="Changes to undo" aria-label="Changes to undo" disabled>▾</button>
+        <button id="undo" disabled title="Undo (Ctrl+Z)&#10;Nothing to undo" aria-keyshortcuts="Control+Z">Undo</button>
+        <button id="undo-list" popovertarget="undo-menu" aria-label="Changes to undo" disabled title="Lists the changes, to undo several at once">▾</button>
       </span>
       <span class="split">
-        <button id="redo" title="Nothing to redo" disabled>Redo</button>
-        <button id="redo-list" popovertarget="redo-menu" title="Changes to redo" aria-label="Changes to redo" disabled>▾</button>
+        <button id="redo" disabled title="Redo (Ctrl+Y)&#10;Nothing to redo" aria-keyshortcuts="Control+Y">Redo</button>
+        <button id="redo-list" popovertarget="redo-menu" aria-label="Changes to redo" disabled title="Lists the undone changes, to redo several at once">▾</button>
       </span>
-      <button id="graph-new" class="menu-button" popovertarget="graph-new-menu" title="Add a node" disabled>New</button>
-      <button id="graph-delete" title="Delete the chosen node or link (Del)" disabled>Delete</button>
-      <button id="graph-out" aria-label="Zoom out" title="Zoom out">−</button>
-      <button id="graph-in" aria-label="Zoom in" title="Zoom in">+</button>
-      <button id="graph-fit">Fit</button>
-      <button id="graph-fold">Fold all</button>
-      <button id="graph-unfold">Unfold all</button>
+      <button id="graph-new" class="menu-button" popovertarget="graph-new-menu" disabled title="New&#10;Adds a material, assembly or boolean shape">New</button>
+      <button id="graph-delete" disabled title="Delete (Del)&#10;Deletes the chosen node or link" aria-keyshortcuts="Delete">Delete</button>
+      <button id="graph-out" aria-label="Zoom out" title="Zoom out (mouse wheel)">−</button>
+      <button id="graph-in" aria-label="Zoom in" title="Zoom in (mouse wheel)">+</button>
+      <button id="graph-fit" title="Shows all nodes">Fit</button>
+      <button id="graph-fold" title="Shows only the build and what is directly in it">Fold all</button>
+      <button id="graph-unfold" title="Shows all nodes that are hidden">Unfold all</button>
     </div>
     <div id="graph-body">
       <div id="graph-area"></div>
@@ -234,7 +234,7 @@
     <h2>Settings</h2>
     <section>
       <h3>Appearance</h3>
-      <label class="wide">Theme
+      <label class="wide" title="Light or dark colors for the page. System follows your computer">Theme
         <select id="theme">
           <option value="auto" selected>System</option>
           <option value="light">Light</option>
@@ -248,7 +248,7 @@
     <section class="scene-only">
       <h3>Highlights</h3>
       <label id="open-edges-label" title="Edges that do not join exactly two triangles" hidden><input id="open-edges" type="checkbox" checked> Open edges</label>
-      <label id="supports-label" hidden><input id="supports" type="checkbox" checked> Supports in blue</label>
+      <label id="supports-label" title="Shows supports in one blue, whatever colors the file gives them" hidden><input id="supports" type="checkbox" checked> Supports in blue</label>
     </section>
     <section class="platform" title="Sizes are in millimeters">
       <h3>Build platform</h3>
@@ -271,7 +271,7 @@
             <option value="center">Center</option>
           </select>
         </label>
-        <button id="platform-fit" type="button">Fit platform into the view</button>
+        <button id="platform-fit" type="button" title="Shows the whole build platform">Fit platform into the view</button>
       </form>
     </section>
   </aside>
