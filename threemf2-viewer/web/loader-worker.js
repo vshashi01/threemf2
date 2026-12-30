@@ -11,6 +11,7 @@ async function read({ module, file }) {
     hasSlices: loader.hasSlices(),
     hasToolpaths: loader.hasToolpaths(),
     problems: loader.problems(),
+    graph: loader.graph(),
   };
 }
 

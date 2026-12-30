@@ -7,16 +7,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use glam::{Vec2, Vec3};
 use threemf2::model::domain::boolean::BooleanOperation;
 use threemf2::model::domain::model::Unit;
+use threemf2::model::domain::types::Color;
 use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::Scene;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
 use crate::{
-    Camera, Content, DirectionKind, Error, LayerKind, LineColors, NodeDetails, NodeRole,
-    ObjectInfo, ObjectTree, Platform, PlatformOrigin, PlatformShape, Renderer, SceneBounds,
-    SceneBox, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface, Shown,
-    has_slices, has_toolpaths, list_objects, list_problems, request_device,
+    Camera, Content, DirectionKind, Error, Graph, GraphNodeKind, LayerKind, LineColors,
+    NodeDetails, NodeRole, ObjectInfo, ObjectTree, Platform, PlatformOrigin, PlatformShape,
+    Renderer, SceneBounds, SceneBox, SceneData, Section, Selection, SelectionMode, Settings,
+    ShaderSurface, Shown, has_slices, has_toolpaths, list_objects, list_problems, request_device,
 };
 
 /// A strong blue, which is easy to tell from the default color of meshes.
@@ -247,7 +248,8 @@ impl Viewer {
         .await
     }
 
-    /// Returns the tree of the objects that are shown, as an array of `{ name, kind, description, role, depth, openEdges }`.
+    /// Returns the tree of the objects that are shown, as an array of
+    /// `{ name, kind, description, role, depth, openEdges, id, part }`. `id` and `part` are those of the graph.
     ///
     /// Every node is followed by the ones inside of it, whose `depth` is larger. The `role` is `item`,
     /// `component`, `base` or `operand`. Other functions take the position in this array for a node.
@@ -271,6 +273,8 @@ impl Viewer {
                 ("role", role.into()),
                 ("depth", (node.depth as u32).into()),
                 ("openEdges", (node.open_edges as u32).into()),
+                ("id", object.id.into()),
+                ("part", object.part.as_ref().map(ToString::to_string).into()),
             ])
         };
         self.tree.nodes().iter().map(node).collect()
@@ -863,6 +867,58 @@ impl Loader {
     /// Returns what is ignored or shown differently than the file intends, as texts for the user.
     pub fn problems(&self) -> Vec<String> {
         list_problems(&self.package)
+    }
+
+    /// Returns everything in the file as `{ nodes, links }`, where links are the references between nodes.
+    ///
+    /// Nodes are `{ kind, name, description, details, colors, id, part, object }`. The `kind` is `build` for the first
+    /// one, or `object`, `colors`, `image`, `slices`, `toolpath`, `file` or `missing`. `object` is the position in
+    /// `objects`. Links are `{ source, user, role, count, places, isCircular }`, where `source` and `user` are the
+    /// positions of the nodes.
+    pub fn graph(&self) -> js_sys::Object {
+        let graph = Graph::new(&self.package);
+        let texts =
+            |values: Vec<String>| js_sys::Array::from_iter(values.iter().map(JsValue::from));
+        let nodes = graph.nodes.into_iter().map(|node| {
+            let kind = match node.kind {
+                GraphNodeKind::Build => "build",
+                GraphNodeKind::Object => "object",
+                GraphNodeKind::Colors => "colors",
+                GraphNodeKind::Image => "image",
+                GraphNodeKind::Slices => "slices",
+                GraphNodeKind::Toolpath => "toolpath",
+                GraphNodeKind::File => "file",
+                GraphNodeKind::Missing => "missing",
+            };
+            let details = node.details.into_iter();
+            let details = details.map(|(name, value)| texts(vec![name, value]));
+            js_object([
+                ("kind", kind.into()),
+                ("name", node.name.into()),
+                ("description", node.description.into()),
+                ("details", js_sys::Array::from_iter(details).into()),
+                (
+                    "colors",
+                    texts(node.colors.iter().map(Color::to_hex).collect()).into(),
+                ),
+                ("id", node.id.into()),
+                ("part", node.part.as_ref().map(ToString::to_string).into()),
+                ("object", node.object.map(|index| index as u32).into()),
+            ])
+        });
+        let nodes = js_sys::Array::from_iter(nodes);
+        let links = graph.links.into_iter().map(|link| {
+            js_object([
+                ("source", (link.source as u32).into()),
+                ("user", (link.user as u32).into()),
+                ("role", link.role.into()),
+                ("count", (link.count as u32).into()),
+                ("places", texts(link.places).into()),
+                ("isCircular", link.is_circular.into()),
+            ])
+        });
+        let links = js_sys::Array::from_iter(links);
+        js_object([("nodes", nodes.into()), ("links", links.into())])
     }
 
     /// Prepares the final result: everything in the build, placed, clipped and with boolean operations done.

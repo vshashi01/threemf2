@@ -170,6 +170,21 @@ the size of a box that contains them, which can be larger than the shape.
 In JavaScript, use `tree()`, `pick(x, y, mode)`, `select(nodes)`, `selectionDetails()`, `hide(nodes)`, `setOnlySelected(enable)` and
 `fitSelection()`. In Rust, use `SceneData::tree`, `ObjectTree::bounds`, `ObjectTree::counts`, `Selection`, `Renderer::select` and `Renderer::pick`.
 
+## Nodes
+
+The nodes icon in the toolbar opens a view below the model with everything in the file: the build, objects, colors,
+textures, displacements, slices, toolpaths, and the images they use. Each is one node, however often it is used. A link
+goes from what is used on the left to its user on the right, and says how often it is used, such as `× 3`.
+
+- **Click** a node to see more about it, and to select its objects in the 3D view. Colors and images select the objects
+  that use them. Selecting an object in the 3D view or the tree highlights its node as well.
+- **Double-click** an object to look at it as it is stored.
+- **Drag** to move and use the wheel to zoom. The round button of a node hides what only it uses.
+- **Find** highlights the nodes with a text in their name, kind, id, model file or details. `Enter` goes to the next one.
+
+What is used but missing is red, and so are links that lead in a circle. The view only shows the file, and cannot change
+it. In JavaScript, use `graph()` of the `Loader`, which returns `{ nodes, links }`. In Rust, use `Graph::new`.
+
 ## See inside
 
 - **Section** cuts everything open with a plane, across an axis, the current view or any direction. Cut solids have flat faces,

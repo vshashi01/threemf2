@@ -1,4 +1,5 @@
 import init, { Viewer } from "./pkg/threemf2_viewer.js";
+import { createGraphView } from "./graph-view.js";
 import { createIndicator } from "./indicator.js";
 import { FileLoader } from "./loader.js";
 import { createRuler } from "./ruler.js";
@@ -171,7 +172,7 @@ let shownName = "";
 // What the lists were set to for what is shown
 let shownChoice = ["build", ""];
 // What a file has besides the build
-const NO_FILE = { objects: [], hasSlices: false, hasToolpaths: false, problems: [] };
+const NO_FILE = { objects: [], hasSlices: false, hasToolpaths: false, problems: [], graph: { nodes: [], links: [] } };
 // Those of the whole file, while others belong to what is shown of it
 let fileProblems = [];
 
@@ -288,6 +289,7 @@ async function show(name, showContent, summary, problems = []) {
     document.title = `${name} – 3MF viewer`;
     fileProblems = summary.problems;
     listObjects(summary);
+    showGraph(summary.graph);
   }
   element("save").disabled = !hasScene();
   shownChoice = [element("mode").value, element("object").value];
@@ -320,6 +322,167 @@ function showProblems(problems) {
     return item;
   });
   list.querySelector("ul").replaceChildren(...items);
+}
+
+// ---- The graph of the file
+
+const graphView = createGraphView(element("graph-area"), { choose: chooseInGraph, open: openFromGraph });
+// The nodes of the graph for objects, by where they are in the file
+let graphObjects = new Map();
+// What was searched for, and which of the results is shown
+let search = { text: "", indices: [], next: 0 };
+
+const objectKey = ({ part, id }) => `${part ?? ""}#${id}`;
+
+function showGraph(graph) {
+  const objects = graph.nodes.flatMap((node, index) => (node.kind === "object" ? [[objectKey(node), index]] : []));
+  // The first one counts if an id is there twice
+  graphObjects = new Map(objects.reverse());
+  graphView.show(graph);
+  element("graph-search").value = "";
+  findInGraph();
+  showGraphInfo();
+}
+
+/// Highlights the nodes of the selected objects, and shows more about one. Without it, this is the only one selected.
+function markGraph(chosen) {
+  const objects = [...selected].map((index) => graphObjects.get(objectKey(nodes[index])));
+  const indices = new Set(objects.filter((index) => index !== undefined));
+  graphView.mark(indices, chosen ?? (indices.size === 1 ? [...indices][0] : undefined));
+  showGraphInfo();
+}
+
+/// Returns the object of a node, or the objects that use it.
+function objectsUsing(index) {
+  const found = new Set();
+  const open = [index];
+  const seen = new Set(open);
+  while (open.length > 0) {
+    const current = open.pop();
+    if (graphView.node(current).kind === "object") {
+      found.add(current);
+      continue;
+    }
+    for (const { user } of graphView.users(current)) {
+      if (!seen.has(user)) open.push(user);
+      seen.add(user);
+    }
+  }
+  return found;
+}
+
+/// Selects the objects of a node wherever they are in the 3D view, or nothing.
+function chooseInGraph(index) {
+  const objects = index === undefined ? new Set() : objectsUsing(index);
+  const isWanted = (node) => objects.has(graphObjects.get(objectKey(node)));
+  selected = new Set(nodes.filter(isWanted).map((node) => node.index));
+  markGraph(index);
+  updateSelection();
+  if (selected.size > 0) showRow([...selected][0]);
+}
+
+/// Shows the data of an object as it is stored.
+function openFromGraph(index) {
+  const { object } = graphView.node(index);
+  if (object === undefined || element("mode").disabled) return;
+  element("mode").value = "objects";
+  element("object").value = object;
+  showChoice();
+}
+
+/// Lists what is known about the chosen node.
+function showGraphInfo() {
+  const index = graphView.chosen();
+  const info = element("graph-info");
+  info.replaceChildren();
+  if (index === undefined) return;
+  const node = graphView.node(index);
+  const others = (links, side) => {
+    const texts = links.slice(0, 5).map((link) => {
+      const times = link.count > 1 ? ` × ${link.count.toLocaleString("en")}` : "";
+      const place = link.count === 1 && link.places.length > 0 ? `, ${link.places[0]}` : "";
+      return `${graphView.node(link[side]).name} (${link.role}${times}${place})`;
+    });
+    if (links.length > 5) texts.push(`and ${links.length - 5} more`);
+    return texts.join(", ");
+  };
+  const usedBy = others(graphView.users(index), "user");
+  const entries = [
+    [node.name, node.description],
+    ...node.details.map(([name, value]) => [
+      name,
+      name !== "Part number" && /^\d+$/.test(value) ? Number(value).toLocaleString("en") : value,
+    ]),
+    ["ID", node.id],
+    ["Model file", node.part],
+    ["Uses", others(graphView.inputs(index), "source")],
+    ["Used by", usedBy || (index > 0 ? "nothing" : "")],
+  ];
+  for (const [name, value] of entries) {
+    if (value === undefined || value === "") continue;
+    const entry = document.createElement("div");
+    const term = document.createElement("dt");
+    const text = document.createElement("dd");
+    term.textContent = name;
+    text.textContent = value;
+    entry.append(term, text);
+    info.append(entry);
+  }
+}
+
+function findInGraph() {
+  const text = element("graph-search").value;
+  search = { text, indices: graphView.find(text), next: 0 };
+  element("graph-count").textContent = text.trim() ? `${search.indices.length} found` : "";
+}
+
+element("graph-search").addEventListener("input", findInGraph);
+element("graph-search").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || search.indices.length === 0) return;
+  chooseInGraph(search.indices[search.next]);
+  search.next = (search.next + 1) % search.indices.length;
+  element("graph-count").textContent = `${search.next || search.indices.length} of ${search.indices.length}`;
+});
+element("graph-in").addEventListener("click", () => graphView.zoomBy(1.25));
+element("graph-out").addEventListener("click", () => graphView.zoomBy(0.8));
+element("graph-fit").addEventListener("click", () => graphView.fit());
+element("graph-fold").addEventListener("click", () => graphView.fold(true));
+element("graph-unfold").addEventListener("click", () => graphView.fold(false));
+
+/// Sets how much of the height the nodes take, in percent.
+function resizeGraph(height) {
+  element("graph").style.height = `${Math.min(85, Math.max(15, height))}%`;
+}
+element("graph-resize").addEventListener("pointerdown", ({ target, pointerId }) => target.setPointerCapture(pointerId));
+element("graph-resize").addEventListener("pointermove", (event) => {
+  if (!event.target.hasPointerCapture(event.pointerId)) return;
+  const box = element("content").getBoundingClientRect();
+  resizeGraph(((box.bottom - event.clientY) / box.height) * 100);
+});
+element("graph-resize").addEventListener("keydown", (event) => {
+  const step = { ArrowUp: 5, ArrowDown: -5 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  resizeGraph((element("graph").clientHeight / element("content").clientHeight) * 100 + step);
+});
+
+function openGraph(isShown) {
+  element("graph").hidden = !isShown;
+  element("graph-toggle").setAttribute("aria-expanded", String(isShown));
+}
+element("graph-toggle").addEventListener("click", () => {
+  const isShown = element("graph").hidden;
+  openGraph(isShown);
+  try {
+    localStorage.setItem("graph", isShown ? "shown" : "");
+  } catch {
+    // The browser does not let the page store anything
+  }
+});
+try {
+  openGraph(localStorage.getItem("graph") === "shown");
+} catch {
+  openGraph(false);
 }
 
 // ---- Slices and toolpaths
@@ -407,6 +570,7 @@ function showTree() {
   selected = new Set();
   hidden = new Set();
   seeThrough = new Set();
+  markGraph(graphView.chosen());
   element("details").hidden = true;
   const list = nodes.length > 0 ? [listNodes(0, nodes.length)] : [];
   element("tree").replaceChildren(...list);
@@ -522,6 +686,11 @@ function select(index, adds) {
     if (adds && wasSelected) selected.delete(index);
     else selected.add(index);
   }
+  markGraph();
+  updateSelection();
+}
+
+function updateSelection() {
   updateRows();
   const list = [...selected];
   change((viewer) => {
@@ -606,7 +775,11 @@ async function selectAt(x, y, adds) {
   busy = false;
   if (index === undefined && adds) return;
   select(index, adds);
-  if (index === undefined) return;
+  if (index !== undefined) showRow(index);
+}
+
+/// Moves the row of a node into view.
+function showRow(index) {
   // Opens everything around the node, from the outside
   const around = [];
   for (let other = nodes[index].parent; other; other = other.parent) around.unshift(other);
@@ -1353,7 +1526,7 @@ async function findGpuProblem() {
 
 /// Turns off everything that needs the viewer. Only the message can still be used.
 function disablePage() {
-  for (const part of document.querySelectorAll("header, #tree-panel, #settings, #canvas")) part.inert = true;
+  for (const part of document.querySelectorAll("header, #tree-panel, #settings, #graph, #canvas")) part.inert = true;
 }
 
 // First, as the rest does not have to be downloaded without it

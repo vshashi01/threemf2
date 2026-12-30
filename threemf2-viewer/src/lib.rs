@@ -9,6 +9,7 @@
 mod camera;
 mod content;
 mod error;
+mod graph;
 mod layers;
 mod objects;
 mod open_edges;
@@ -25,6 +26,7 @@ mod web;
 pub use camera::Camera;
 pub use content::{Content, NodeDetails, Shown};
 pub use error::Error;
+pub use graph::{Graph, GraphLink, GraphNode, GraphNodeKind};
 pub use layers::{
     LayerData, LayerKind, LayerView, LegendEntry, LineColors, has_slices, has_toolpaths,
 };

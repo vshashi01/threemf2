@@ -28,6 +28,7 @@
   <symbol id="icon-ruler" viewBox="0 0 24 24"><path d="M2 16L16 2l6 6L8 22zM6 12l2 2M9 9l3 3M12 6l2 2"/></symbol>
   <symbol id="icon-indicate" viewBox="0 0 24 24"><path d="M3 15l8-4 10 5-8 5z"/><path d="M12 15.5V3M8.5 6.5L12 3l3.5 3.5"/></symbol>
   <symbol id="icon-save" viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+  <symbol id="icon-graph" viewBox="0 0 24 24"><path d="M3 4h6v5H3zM3 15h6v5H3zM15 9.5h6v5h-6zM9 6.5c4 0 2 5.5 6 5.5M9 17.5c4 0 2-5.5 6-5.5"/></symbol>
   <symbol id="icon-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M10.3 3h3.4l.5 2.6 1.9 1.1 2.5-.9 1.7 2.9-2 1.7v2.2l2 1.7-1.7 2.9-2.5-.9-1.9 1.1-.5 2.6h-3.4l-.5-2.6-1.9-1.1-2.5.9-1.7-2.9 2-1.7v-2.2l-2-1.7 1.7-2.9 2.5.9 1.9-1.1z"/></symbol>
 </svg>
 <header>
@@ -53,6 +54,7 @@
   <button id="measure" class="tool scene-only" aria-pressed="false" aria-label="Ruler" title="Ruler (r): click two points to see their distance. Points next to a corner of a mesh are exactly on it"><svg class="icon"><use href="#icon-ruler"/></svg></button>
   <span class="divider"></span>
   <button id="save" class="tool menu-button" popovertarget="save-menu" title="Save as image" aria-label="Save as image" disabled><svg class="icon"><use href="#icon-save"/></svg></button>
+  <button id="graph-toggle" class="tool" aria-controls="graph" aria-expanded="false" title="Nodes: what the file is made of, and what uses what" aria-label="Nodes"><svg class="icon"><use href="#icon-graph"/></svg></button>
   <button id="settings-toggle" class="tool" aria-controls="settings" aria-expanded="false" aria-label="Settings" title="Settings"><svg class="icon"><use href="#icon-settings"/></svg></button>
 </header>
 <form id="view-menu" class="menu" popover aria-label="Look from">
@@ -177,6 +179,21 @@
       <ul id="legend"></ul>
       <small id="layer-notes"></small>
     </div>
+  </section>
+  <section id="graph" aria-label="Nodes" hidden>
+    <div id="graph-resize" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Height of the nodes"></div>
+    <div id="graph-bar">
+      <b>Nodes</b>
+      <input id="graph-search" type="search" placeholder="Find" aria-label="Find nodes" title="Enter goes to the next one">
+      <output id="graph-count"></output>
+      <button id="graph-out" aria-label="Zoom out" title="Zoom out">−</button>
+      <button id="graph-in" aria-label="Zoom in" title="Zoom in">+</button>
+      <button id="graph-fit">Fit</button>
+      <button id="graph-fold">Fold all</button>
+      <button id="graph-unfold">Unfold all</button>
+    </div>
+    <div id="graph-area"></div>
+    <dl id="graph-info"></dl>
   </section>
   </div>
   <aside id="settings" aria-label="Settings" hidden>
