@@ -28,7 +28,7 @@ pub struct Palette {
 }
 
 #[derive(Debug)]
-enum Group {
+pub enum Group {
     /// Colors in sRGB. An entry without a valid color is `None`.
     Colors {
         colors: Vec<Option<Vec4>>,
@@ -49,7 +49,7 @@ enum Group {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ColorKind {
+pub enum ColorKind {
     /// Base materials, which do not form gradients.
     BaseMaterials,
     CompositeMaterials,
@@ -58,10 +58,10 @@ enum ColorKind {
 
 /// The properties of a triangle, beam or ball: an entry of a group for each corner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Paint {
+pub struct Paint {
     /// Position of the group in the palette. `None` if there are no properties.
-    group: Option<u32>,
-    indices: [u32; 3],
+    pub group: Option<u32>,
+    pub indices: [u32; 3],
 }
 
 /// What applies to everything without properties of its own.
@@ -147,6 +147,10 @@ impl Palette {
         }
 
         (!palette.groups.is_empty()).then_some(palette)
+    }
+
+    pub fn groups(&self) -> &[Group] {
+        &self.groups
     }
 
     /// Returns true if there is a group with this id.
@@ -413,11 +417,20 @@ impl MeshPaint {
             .color(self.default, [1.0, 0.0, 0.0], f32::INFINITY)
     }
 
+    pub fn palette(&self) -> &Arc<Palette> {
+        &self.palette
+    }
+
+    /// Returns the properties of a triangle.
+    pub fn triangle(&self, triangle: usize) -> Paint {
+        *self.triangles.get(triangle).unwrap_or(&self.default)
+    }
+
     /// Returns the color at a point of a triangle, given by the weights of its corners.
     /// `pixel_area` is the area of the triangle on the screen, infinite if unknown.
     pub fn color(&self, triangle: usize, weights: [f32; 3], pixel_area: f32) -> Option<Rgba> {
-        let paint = self.triangles.get(triangle).unwrap_or(&self.default);
-        self.palette.color(*paint, weights, pixel_area)
+        self.palette
+            .color(self.triangle(triangle), weights, pixel_area)
     }
 }
 
@@ -430,7 +443,7 @@ pub struct LatticePalette {
 
 /// The color of a beam or ball.
 #[derive(Debug, Clone, Copy)]
-pub struct LatticePaint(Paint);
+pub struct LatticePaint(pub Paint);
 
 impl LatticePalette {
     pub fn new(palette: &Arc<Palette>, object: &Object, lattice: &BeamLattice) -> Self {
@@ -442,6 +455,10 @@ impl LatticePalette {
                 index: lattice.pindex.get().or(object.index),
             },
         }
+    }
+
+    pub fn palette(&self) -> &Arc<Palette> {
+        &self.palette
     }
 
     pub fn beam(&self, beam: &Beam) -> LatticePaint {

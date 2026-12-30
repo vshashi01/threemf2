@@ -8,6 +8,25 @@ pub use scene::Scene;
 pub use thumbnail_generator::{ThumbnailConfig, ThumbnailGenerator};
 pub use triangles::MeshDistance;
 
+/// The parts of a [`Scene`], for renderers other than the one of this crate.
+///
+/// Only meant for `threemf2-viewer`: this can change at any time.
+#[cfg(feature = "scene-parts")]
+pub mod parts {
+    pub use crate::bbox::BoundingBox;
+    pub use crate::beam_lattice::{Beam, Cap, Shape};
+    pub use crate::boolean::{Base, BooleanSolid, Operand};
+    pub use crate::bvh::{Aabb, Bvh, Node};
+    pub use crate::materials::{ColorKind, Group, MeshPaint, Paint, Palette};
+    pub use crate::scene::{
+        BooleanEntry, ImplicitEntry, Lattice, LatticeClip, MeshEntry, NodeRole, SceneMesh,
+        SceneNode,
+    };
+    pub use crate::scene::{is_root_part, to_mat4, vertex_position};
+    pub use crate::texture::Texture;
+    pub use crate::triangles::TriangleTree;
+}
+
 mod bbox;
 mod beam_lattice;
 mod boolean;

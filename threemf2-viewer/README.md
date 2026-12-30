@@ -1,0 +1,264 @@
+# threemf2-viewer
+
+An interactive 3D viewer for 3MF files that runs in the browser, on the GPU.
+
+It shows the same as [`threemf2-thumbnail`](../threemf2-thumbnail) and finds shapes the same way. Only plain
+meshes are drawn as triangles. For everything else, the GPU finds the surface along the ray of every pixel, so
+nothing is turned into a mesh first and curves stay round at every zoom:
+
+- **Beam lattices**: the exact shape of every beam, cap and ball, also when clipped by a mesh
+- **Boolean shapes**: all operations, nested up to 16 levels, also with beam lattices
+- **Implicit surfaces**: a function in WGSL, evaluated by stepping along the ray
+
+Colors, textures, split model files and displacement meshes (with their image as a texture) work as in thumbnails.
+
+## Run it
+
+This needs the WebAssembly target and `wasm-bindgen`, in the version that `Cargo.lock` has:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.131
+cargo run --release -p threemf2-viewer --example serve
+```
+
+Then open <http://localhost:8080>. With a folder as an argument (`-- path/to/models`), its files can be opened with
+a link such as `http://localhost:8080/?file=files/model.3mf`.
+
+The browser needs WebGPU, and only offers it to pages from `localhost` or over HTTPS. Without it, the page tells what is
+missing.
+
+The page is only files, without a server of its own. The workflow
+[`viewer-pages.yml`](../.github/workflows/viewer-pages.yml) builds it and publishes it to GitHub Pages when the viewer
+changes on `main`, or when it is started by hand. For this, choose "GitHub Actions" as the source under Settings > Pages
+of the repository.
+
+| Control | Mouse | Touch | Keyboard |
+|---|---|---|---|
+| Turn | Drag | One finger | Arrow keys |
+| Move | Drag with the right or middle button, or with Shift | Two fingers | |
+| Zoom | Wheel | Two fingers | `+` and `-` |
+| Select | Click, or Ctrl and click for several | Tap | `Esc` for nothing |
+| Look at the selection, or everything | Double click | Double tap | `f` |
+| Turn the ruler on or off | "Ruler" in the toolbar | "Ruler" in the toolbar | `r` |
+| Indicate the view orientation | "Indicate view orientation" in the toolbar | The same | `v` |
+
+The toolbar has what changes the view: where to look from, what to display, the selection, see-through, the section and
+the ruler. The gear opens the settings: the theme, axes, grid, scale, highlights and build platform. The browser
+remembers whether they are open. The icon next to it shows the version of the viewer and which 3MF specifications it
+supports.
+
+The cube in the corner shows from where the camera looks. Click a side, edge or corner of it to look from there, or
+drag it to turn the view. The zoom stays the same if you changed it. Otherwise, everything is fitted into the view.
+
+**Axes** shows arrows at the origin of the file: X in red, Y in green and Z in blue, as on the cube. They have the same
+size at every zoom, and are faint behind other things. **Grid** adds an endless grid on the XY plane through the origin.
+Its cells are 1, 10, 100 and so on units wide, depending on the zoom. In JavaScript, use `setAxes(enable)` and
+`setGrid(enable)`. In Rust, use `Settings::origin_axes` and `Settings::grid_color`, which are off by default.
+
+## Ruler
+
+**Ruler** shows the distance between two points on the model, in total and along each axis, in the unit of the file. Click
+both points; a third click starts again, and `Esc` removes them. A point next to a corner of a mesh is exactly on that
+corner, and is marked in magenta. Other points are where the center of the pixel meets the surface, so zoom in to place
+them more exactly. Points on see-through objects are on what is solid behind them.
+
+In JavaScript, use `pickPoint(x, y)`, `project(positions)` and `unit()`; [`web/ruler.js`](web/ruler.js) draws the ruler.
+In Rust, use `Renderer::pick_point` and `Camera::project`.
+
+## View orientation
+
+**Indicate view orientation** turns the view along a vector, which points from the model to the camera: `0, 0, 1` looks
+at the top. Enter it, or click the model to pick it:
+
+- **Face normal**: the normal of the triangle, or of the surface of a beam lattice or implicit surface. That of an implicit
+  surface is the gradient of its value, which is its first derivative.
+- **Triangle edge**: the direction of the nearest edge of the triangle. Only meshes, and boolean shapes of them, have edges.
+  Of the two directions, it is the one toward the camera.
+
+The Z axis always points up in the image, so a vector does not turn the image around the direction of the view.
+
+In JavaScript, use `pickNormal(x, y)`, `pickEdge(x, y)`, `anglesToward(x, y, z)` and `turnAround(x, y, z)`. In Rust, use
+`Renderer::pick_direction`, `Camera::angles_toward` and `Camera::turn_around`.
+
+## Scale
+
+The ruler along the bottom of the 3D view shows how long things on the screen are. It starts with 0 at the left, stays in
+place when the model moves, and its steps change with the zoom. With perspective, close things look larger, so it is only
+right at the depth of the point that the view turns around, and its numbers are marked with ≈. **Scale** turns it off.
+
+In JavaScript, use `visibleHeight()`; [`web/scale-ruler.js`](web/scale-ruler.js) draws the ruler. In Rust, use
+`Camera::visible_height`.
+
+## Build platform
+
+**Build platform** in the settings shows the space that a printer can fill: a cuboid, one with round upright edges, or a cylinder. Its floor is on
+the XY plane through the origin of the file, which is at the front left corner or in the center of the floor. The sizes
+are in millimeters, also for files in other units, and the browser remembers them. Objects as stored are shown without
+it, because they have no place on the platform.
+
+In JavaScript, use `setPlatform(shape, width, depth, height, cornerRadius, isCentered)` with `cuboid`, `rounded` or
+`cylinder` (whose diameter is the width), `clearPlatform()` and `fitPlatform()`. In Rust, use `Settings::platform`, whose
+sizes are in the unit of the file.
+
+The page is light or dark like the system, unless another theme is chosen in the settings.
+
+## Modes
+
+- **Build** shows the final result: every item of the build at its place, with beam lattices clipped and boolean
+  operations done.
+- **Slices** and **Toolpaths** show the layers of files that have them, see below.
+- **Objects** shows the data of one object as it is stored: in its own coordinates, with complete beam lattices,
+  and boolean shapes as their uncut base and operands. The list has every object in the file, also those that are
+  not in the build. Turn off the surface and turn on the wireframe to see parts inside of others.
+
+In JavaScript, a `Loader` prepares these with `build()`, `objects()` and `object(index)`. In Rust, use
+`Content::from_build`, or `list_objects` and `Content::from_object`.
+
+## Problems
+
+Files are shown as well as possible. If something in a file is ignored or shown differently than intended, a list in the
+corner of the view tells what: missing or unreadable images, colors that do not exist, triangles without an area, and
+extensions that are not supported. In JavaScript, use `problems()` of the `Loader` and of what it prepares. In Rust, use
+`list_problems` and `Content::problems`.
+
+If the graphics memory is full, the image gets fewer pixels, and the page says so.
+
+## Supports
+
+Objects of the types `support` and `solidsupport` are drawn in a single blue, whatever colors they have, together with
+everything inside of them. "Supports in blue" turns this off, and is only there for files with supports. Those of the
+type `support`, and `surface`, can be open walls. They are visible from both sides, and the section does not fill them.
+
+In JavaScript, use `hasSupports()` and `setMarkSupports(enable)`. In Rust, use `Settings::support_color`, which is off by
+default.
+
+## Open edges
+
+In a manifold mesh, every edge joins exactly two triangles. All other edges are drawn as thick yellow lines, which show
+through whatever is in front of them, and the tree shows how many there are. Triangles with vertices of their own at exactly
+the same place count as joined. Objects of the types `support` and `surface` can be open, so theirs are not shown, and
+neither are those of the parts of finished boolean shapes.
+
+In JavaScript, use `hasOpenEdges()` and `setOpenEdges(enable)`. In Rust, use `Settings::open_edge_color`, which is off by
+default, and `TreeNode::open_edges`.
+
+## Slices and toolpaths
+
+A slider on the right goes through the layers, and `Page Up` and `Page Down` move it by one. All layers up to the chosen one are
+shown, which stands out from the others, or only that one.
+
+- **Slices** are drawn as solids with straight sides, at the place of their object in the build. They are filled
+  where contours go around, except for holes in the other direction. Contours that are not closed only get sides.
+  Objects without slices are left out, as are tilted ones, whose slices do not fit anymore.
+- **Toolpaths** are drawn as lines, as wide as the bead or laser spot of their profile, but at least one pixel.
+  Their colors stand for the profile, the laser or the kind of line. Jumps between lines are not shown.
+
+There is no selection, section or see-through in these modes. In JavaScript, use `hasSlices()`, `slices()`,
+`hasToolpaths()` and `toolpaths()` of the `Loader`, and `layerHeights()`, `layerNotes()`, `setLayers(first, last)`,
+`setLineColors(colors)` and `legend()`. In Rust, use `LayerData`, `Renderer::set_layers` and `Settings::layers`.
+
+## Tree and selection
+
+The tree lists everything that is shown, with the components of assemblies and the parts of boolean shapes inside
+of them. Selected objects get an outline, which is also visible through other objects. The boxes hide objects, and "Only show selection" hides all others.
+
+What a click in the view selects is chosen in the selection menu:
+
+- **Item**: the whole item of the build
+- **Object**: a single mesh, beam lattice or boolean shape
+- **Part**: the base or operand of a boolean shape that the surface under the pointer comes from
+
+A panel in the corner shows the details of the selection, such as its size, number of triangles, part number and
+metadata. The size is that along the axes, as the object is placed. For cut beam lattices and boolean shapes it is
+the size of a box that contains them, which can be larger than the shape.
+
+In JavaScript, use `tree()`, `pick(x, y, mode)`, `select(nodes)`, `selectionDetails()`, `hide(nodes)`, `setOnlySelected(enable)` and
+`fitSelection()`. In Rust, use `SceneData::tree`, `ObjectTree::bounds`, `ObjectTree::counts`, `Selection`, `Renderer::select` and `Renderer::pick`.
+
+## Nodes
+
+The nodes icon in the toolbar opens a view below the model with everything in the file: the build, objects, colors,
+textures, displacements, slices, toolpaths, and the images they use. Each is one node, however often it is used. A link
+goes from what is used on the left to its user on the right, and says how often it is used, such as `× 3`.
+
+- **Click** a node to see more about it, and to select its objects in the 3D view. Colors and images select the objects
+  that use them. Selecting an object in the 3D view or the tree highlights its node as well.
+- **Double-click** an object to look at it as it is stored.
+- **Drag** to move and use the wheel to zoom. The round button of a node hides what only it uses.
+- **Find** highlights the nodes with a text in their name, kind, id, model file or details. `Enter` goes to the next one.
+
+What is used but missing is red, and so are links that lead in a circle. The view only shows the file, and cannot change
+it. In JavaScript, use `graph()` of the `Loader`, which returns `{ nodes, links }`. In Rust, use `Graph::new`.
+
+## See inside
+
+- **Section** cuts everything open with a plane, across an axis, the current view or any direction. Cut solids have flat faces,
+  in the color of the object if all of it has the same one. Only the section of open meshes can have gaps.
+  Turn off "Filled" to leave the cut open and look at the inside, which is red like the back faces of meshes.
+  For **Any direction**, enter a vector, which points to the side that is cut off. Or click the model to cut parallel
+  to a face or across an edge, right through that point. Faces on the very outside cut through the middle instead, as
+  nothing would be cut off there. "Pick" starts again.
+- **See-through** makes the selection transparent, or everything if nothing is selected. Clicks go through to what
+  is solid behind it.
+
+Colors of the model that are not opaque are see-through too, unlike in thumbnails. Every solid only shows its
+outside then. Where see-through surfaces of different colors are behind each other, the mixed color is approximate.
+
+In JavaScript, use `setSection(x, y, z, position)`, `sectionPositionAt(x, y, z, point)`, `setSectionFilled(enable)`, `clearSection()` and
+`setSeeThrough(nodes)`. In Rust, use `Settings::section`, `Settings::transparency` and `Selection::see_through`.
+
+## Save as image
+
+The camera in the toolbar saves the view as a PNG image, as large as on the screen, or 2 or 4 times that in both
+directions, up to 8192 pixels. It has the background of the page and everything that is drawn into the view, such as
+the outline of the selection, the axes, the grid and a finished ruler. The view cube, the scale and the panels are left out.
+
+## Use it in a page
+
+`examples/serve.rs` builds the module into `web/pkg`. [`web/main.js`](web/main.js) is a complete example.
+
+```js
+import init, { Loader, Viewer } from "./pkg/threemf2_viewer.js";
+
+await init();
+const viewer = await Viewer.create(canvas);
+const loader = new Loader(new Uint8Array(await file.arrayBuffer()));
+const content = loader.build();
+await viewer.show(content.description, content.words);
+viewer.orbit(20, 0);
+viewer.render();
+```
+
+`setSmoothing(3)` makes edges smooth, which takes 9 passes over the model. `render` does them all at once. To
+stay responsive, call `renderPass(0)`, `renderPass(1)` and so on in separate frames until it returns `false`, and
+start again with 0 when something changes. `finished()` tells when the GPU is done; call
+`checkFinished()` every few milliseconds while waiting for it, as Firefox otherwise only checks every 100 ms. In Rust, these are `Settings::smoothing` and `Renderer::render_pass`.
+
+Reading and preparing large files takes seconds, in which the page does not react. [`web/loader.js`](web/loader.js)
+does it in a web worker instead, and can be stopped at any time. The viewer keeps what it shows until `show` is called.
+Wait for `show` before calling anything else.
+
+If the graphics memory is not enough for an image, the browser shows an empty one. After `finished()`, `checkMemory()`
+tells whether that happened; draw with a smaller canvas then. `lostReason()` tells whether the browser stopped the GPU,
+which needs a new viewer.
+
+## Implicit surfaces
+
+A surface is WGSL code with a function that is negative inside the solid, and a box to search:
+
+```js
+const ball = "fn surface_value(p: vec3f) -> f32 { return length(p) - 20.0; }";
+await viewer.loadSurface(ball, [-20, -20, -20], [20, 20, 20], 1);
+```
+
+The last argument is the most that the value changes per unit of distance. With it, the steps are as long as the
+value allows and no detail is missed. Without it they have a fixed length, and thin parts can be skipped.
+
+In Rust, `ShaderSurface` also takes a transform, colors and gradients. The surfaces of `threemf2-thumbnail` that are
+Rust functions cannot run on the GPU, and `SceneData::new` returns an error for them.
+
+## Tests
+
+`cargo test -p threemf2-viewer` compares images with those of `threemf2-thumbnail`. Without a GPU, these tests are
+skipped. To look at the images, set `VIEWER_TEST_IMAGES` to a folder. `examples/compare.rs` does the same for files.

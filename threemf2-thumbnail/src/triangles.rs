@@ -82,6 +82,16 @@ impl TriangleTree {
         &self.triangles
     }
 
+    /// Returns the tree, whose items are the [`Self::triangles`].
+    pub fn tree(&self) -> &Bvh {
+        &self.tree
+    }
+
+    /// Returns the position in the mesh of each of the [`Self::triangles`].
+    pub fn order(&self) -> &[u32] {
+        &self.order
+    }
+
     /// Returns the outward normal of a triangle, not normalized.
     pub fn normal(&self, triangle: usize) -> DVec3 {
         let [a, b, c] = self.triangles[triangle].map(|corner| corner.as_dvec3());
@@ -267,6 +277,14 @@ impl MeshDistance {
     /// Fails if they refer to missing vertices or a vertex is not finite.
     pub fn new(mesh: &Mesh) -> Result<Self, Error> {
         Ok(Self::from_tree(Arc::new(TriangleTree::new(mesh)?), None))
+    }
+
+    pub fn tree(&self) -> &TriangleTree {
+        &self.tree
+    }
+
+    pub fn paint(&self) -> Option<&MeshPaint> {
+        self.paint.as_deref()
     }
 
     pub(crate) fn from_tree(tree: Arc<TriangleTree>, paint: Option<Arc<MeshPaint>>) -> Self {

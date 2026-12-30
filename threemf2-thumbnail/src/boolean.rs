@@ -11,6 +11,7 @@ use crate::march::Marcher;
 use crate::materials::MeshPaint;
 use crate::ray::{Hit, LocalView, ScreenRect, View};
 use crate::rgba::Rgba;
+use crate::scene::Lattice;
 use crate::triangles::{Crossing, TriangleTree};
 
 /// Stretches that are shorter than this, in depth, are the rounding of faces that touch exactly.
@@ -33,7 +34,7 @@ pub enum Base {
     Mesh {
         triangles: Arc<TriangleTree>,
         paint: Option<Arc<MeshPaint>>,
-        lattice: Option<Arc<dyn ImplicitSurface>>,
+        lattice: Option<Lattice>,
     },
     Boolean(Arc<BooleanSolid>),
 }
@@ -64,7 +65,7 @@ impl BooleanSolid {
             } => {
                 let mut bounds = mesh_bounds(triangles, &base_transform);
                 if let Some(lattice) = lattice {
-                    bounds.expand_to_include_bounds(&lattice.bounds(), &base_transform);
+                    bounds.expand_to_include_bounds(&lattice.surface.bounds(), &base_transform);
                 }
                 bounds
             }
@@ -173,7 +174,7 @@ impl<'s> BooleanTracer<'s> {
                 triangles: MeshTracer::new(triangles, paint.as_deref(), &base_transform, view),
                 lattice: lattice.as_ref().and_then(|lattice| {
                     Some(LatticeTracer {
-                        marcher: Marcher::new(lattice, steps)?,
+                        marcher: Marcher::new(&lattice.surface, steps)?,
                         local: view.local(&base_transform)?,
                     })
                 }),

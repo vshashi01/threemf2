@@ -1,0 +1,403 @@
+// The nodes and links of a file. What is used is on the left, and the build is on the right.
+
+import { layOut, NODE_HEIGHT, NODE_WIDTH } from "./graph-layout.js";
+import { svg } from "./ruler.js";
+
+const MIN_ZOOM = 0.05;
+const MAX_ZOOM = 2;
+// Text is too small to read below
+const READABLE_ZOOM = 0.45;
+// Larger graphs start with everything folded except the build
+const MAX_OPEN = 1500;
+// How far the pointer can move for a click
+const CLICK_DISTANCE = 4;
+
+const create = (name, className, text = "") => {
+  const element = document.createElement(name);
+  element.className = className;
+  element.textContent = text;
+  return element;
+};
+
+/// Returns the first detail of a node as text, such as `1 item`.
+function countText({ kind, details: [detail] }) {
+  if (!detail || kind === "file" || kind === "missing") return "";
+  const [name, value] = [detail[0].toLowerCase(), Number(detail[1])];
+  return `, ${value.toLocaleString("en")} ${value === 1 ? name.replace(/ies$/, "y").replace(/s$/, "") : name}`;
+}
+
+/// Returns what to write on a link, or nothing if it is clear.
+function linkText({ role, count, isCircular }) {
+  const text = ["item", "component", "operand", "colors", "image", "texture"].includes(role) ? "" : role;
+  const times = count > 1 ? `× ${count.toLocaleString("en")}` : "";
+  return [isCircular ? "leads in a circle" : "", text, times].filter(Boolean).join(" ");
+}
+
+/// Fills an element with the graph.
+///
+/// `choose` is called with the node that was clicked, or nothing for the background, and `open` with one that was
+/// clicked twice.
+export function createGraphView(area, { choose, open }) {
+  const scene = create("div", "graph-scene");
+  const drawing = svg("svg", "graph-links");
+  const list = create("div", "graph-nodes");
+  scene.append(drawing, list);
+  area.replaceChildren(scene);
+
+  let graph = { nodes: [], links: [] };
+  // The links of each node to what it uses, and to its users
+  let inputs = [];
+  let users = [];
+  let folded = new Set();
+  let places = new Map();
+  let lanes = new Map();
+  let view = { x: 0, y: 0, zoom: 1 };
+  let marked = new Set();
+  let chosen;
+  let found = new Set();
+  let isWaiting = false;
+  // Everything stays in view until the user moves it
+  let isFitted = true;
+  // Only what is in view has elements
+  const nodeElements = new Map();
+  const linkElements = new Map();
+
+  const update = () => {
+    if (isWaiting) return;
+    isWaiting = true;
+    requestAnimationFrame(() => {
+      isWaiting = false;
+      draw();
+    });
+  };
+
+  function createNode(index) {
+    const node = graph.nodes[index];
+    const element = create("div", `graph-node ${node.kind}`);
+    const place = places.get(index);
+    element.style.translate = `${place.x}px ${place.y}px`;
+    const main = create("button", "graph-main");
+    const partText = node.part ? [`in ${node.part}`] : [];
+    main.title = [node.name, node.description, ...partText, ...node.details.map((entry) => entry.join(": "))].join("\n");
+    main.append(create("b", "", node.name));
+    main.append(create("small", "", node.description + countText(node)));
+    if (node.colors.length > 0) {
+      const colors = create("span", "graph-colors");
+      colors.append(
+        ...node.colors.map((color) => {
+          const sample = create("i", "");
+          sample.style.background = color;
+          return sample;
+        }),
+      );
+      main.append(colors);
+    }
+    main.addEventListener("click", () => choose(index));
+    main.addEventListener("dblclick", () => open(index));
+    element.append(main);
+    if (inputs[index].length > 0) {
+      const fold = create("button", "graph-fold");
+      fold.addEventListener("click", () => toggle(index));
+      element.append(fold);
+    }
+    return element;
+  }
+
+  function createLink(index) {
+    const link = graph.links[index];
+    const group = svg("g", "");
+    const [from, to] = [places.get(link.source), places.get(link.user)];
+    const [x1, y1] = [from.x + NODE_WIDTH, from.y + NODE_HEIGHT / 2];
+    const [x2, y2] = [to.x, to.y + NODE_HEIGHT / 2];
+    let route = `M${x1} ${y1}`;
+    let [x, y] = [x1, y1];
+    const goTo = (nextX, nextY) => {
+      const bend = Math.max(45, Math.abs(nextX - x) / 2);
+      route += `C${x + bend} ${y} ${nextX - bend} ${nextY} ${nextX} ${nextY}`;
+      [x, y] = [nextX, nextY];
+    };
+    for (const lane of lanes.get(`${link.source}>${link.user}`) ?? []) {
+      goTo(lane.x, lane.y);
+      route += `H${lane.x + NODE_WIDTH}`;
+      x += NODE_WIDTH;
+    }
+    // The text is on the last part, next to what the link is for
+    const [textX, textY] = [(x + x2) / 2, (y + y2) / 2];
+    goTo(x2, y2);
+    const path = svg("path", "");
+    path.setAttribute("d", route);
+    const title = svg("title", "");
+    title.textContent = [`${graph.nodes[link.source].name} → ${graph.nodes[link.user].name}`, link.role, ...link.places].join("\n");
+    group.append(path, title);
+    const text = linkText(link);
+    if (text) {
+      const label = svg("text", "");
+      label.textContent = text;
+      label.setAttribute("x", textX);
+      label.setAttribute("y", textY - 5);
+      group.append(label);
+    }
+    return group;
+  }
+
+  /// Keeps the elements for the given indices, and creates the others.
+  function keep(elements, parent, indices, build) {
+    for (const [index, element] of elements) {
+      if (indices.has(index)) continue;
+      // The keyboard would lose its place
+      if (element.contains(document.activeElement)) continue;
+      element.remove();
+      elements.delete(index);
+    }
+    for (const index of indices) {
+      if (elements.has(index)) continue;
+      const element = build(index);
+      elements.set(index, element);
+      parent.append(element);
+    }
+  }
+
+  function draw() {
+    const { width, height } = area.getBoundingClientRect();
+    if (width === 0 || height === 0) return;
+    scene.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`;
+    area.classList.toggle("unreadable", view.zoom < READABLE_ZOOM);
+    const [left, top] = [-view.x / view.zoom, -view.y / view.zoom];
+    const [right, bottom] = [left + width / view.zoom, top + height / view.zoom];
+
+    const nodes = new Set();
+    for (const [index, { x, y }] of places) {
+      if (x < right && x + NODE_WIDTH > left && y < bottom && y + NODE_HEIGHT > top) nodes.add(index);
+    }
+    const links = new Set();
+    graph.links.forEach((link, index) => {
+      const [from, to] = [places.get(link.source), places.get(link.user)];
+      if (!from || !to || folded.has(link.user)) return;
+      const isBeside = Math.max(from.x + NODE_WIDTH, to.x) < left || Math.min(from.x, to.x) > right;
+      const heights = (lanes.get(`${link.source}>${link.user}`) ?? []).map((lane) => lane.y);
+      const isAbove =
+        Math.max(from.y, to.y, ...heights) + NODE_HEIGHT < top || Math.min(from.y, to.y, ...heights) > bottom;
+      if (!isBeside && !isAbove) links.add(index);
+    });
+    keep(linkElements, drawing, links, createLink);
+    keep(nodeElements, list, nodes, createNode);
+
+    for (const [index, element] of nodeElements) {
+      element.classList.toggle("chosen", index === chosen);
+      element.classList.toggle("marked", marked.has(index));
+      element.classList.toggle("found", found.has(index));
+      element.querySelector(".graph-main").setAttribute("aria-pressed", String(index === chosen || marked.has(index)));
+      const fold = element.querySelector(".graph-fold");
+      if (!fold) continue;
+      const isFolded = folded.has(index);
+      fold.textContent = isFolded ? `+${inputs[index].length}` : "−";
+      fold.title = isFolded ? "Show what it uses" : "Hide what only it uses";
+      fold.setAttribute("aria-label", fold.title);
+      fold.setAttribute("aria-expanded", String(!isFolded));
+    }
+    for (const [index, element] of linkElements) {
+      const link = graph.links[index];
+      element.classList.toggle("active", link.source === chosen || link.user === chosen);
+      element.classList.toggle("circular", link.isCircular);
+    }
+  }
+
+  /// Places all nodes again. One of them can stay where it is on the screen.
+  function place(fixed) {
+    const before = places.get(fixed);
+    const sources = inputs.map((links) => [
+      ...new Set(links.filter((link) => !link.isCircular).map((link) => link.source)),
+    ]);
+    ({ places, lanes } = layOut(sources, folded));
+    const after = places.get(fixed);
+    if (before && after) {
+      view.x += (before.x - after.x) * view.zoom;
+      view.y += (before.y - after.y) * view.zoom;
+    }
+    nodeElements.clear();
+    linkElements.clear();
+    list.replaceChildren();
+    drawing.replaceChildren();
+    update();
+  }
+
+  function toggle(index) {
+    if (!folded.delete(index)) folded.add(index);
+    isFitted = false;
+    place(index);
+    // The button was replaced
+    draw();
+    nodeElements.get(index)?.querySelector(".graph-fold")?.focus({ preventScroll: true });
+  }
+
+  /// Unfolds everything that hides a node, and moves it into view if it is not there.
+  function reveal(index) {
+    if (!places.has(index)) {
+      const open = [index];
+      const seen = new Set(open);
+      while (open.length > 0) {
+        for (const { user } of users[open.pop()]) {
+          folded.delete(user);
+          if (!seen.has(user)) open.push(user);
+          seen.add(user);
+        }
+      }
+      place(0);
+    }
+    const { x, y } = places.get(index);
+    const { width, height } = area.getBoundingClientRect();
+    const [screenX, screenY] = [view.x + x * view.zoom, view.y + y * view.zoom];
+    const isInView =
+      screenX >= 0 &&
+      screenY >= 0 &&
+      screenX + NODE_WIDTH * view.zoom <= width &&
+      screenY + NODE_HEIGHT * view.zoom <= height;
+    if (!isInView) {
+      isFitted = false;
+      view.zoom = Math.max(view.zoom, READABLE_ZOOM);
+      view.x = width / 2 - (x + NODE_WIDTH / 2) * view.zoom;
+      view.y = height / 2 - (y + NODE_HEIGHT / 2) * view.zoom;
+    }
+    update();
+  }
+
+  /// Shows everything, or what is around the build if the text could not be read then.
+  function fit() {
+    const { width, height } = area.getBoundingClientRect();
+    if (places.size === 0 || width === 0) return;
+    const all = [...places.values()];
+    const range = (values) => values.reduce(([min, max], v) => [Math.min(min, v), Math.max(max, v)], [Infinity, -Infinity]);
+    const [left, right] = range(all.map((place) => place.x));
+    const [top, bottom] = range(all.map((place) => place.y));
+    const [sceneWidth, sceneHeight] = [right - left + NODE_WIDTH + 80, bottom - top + NODE_HEIGHT + 40];
+    const whole = Math.min(width / sceneWidth, height / sceneHeight);
+    const zoom = Math.min(1, Math.max(READABLE_ZOOM, whole));
+    const center = (low, high, size) => (low + high + size) / 2;
+    const build = places.get(0);
+    const fitsAcross = sceneWidth * zoom <= width;
+    const x = fitsAcross ? center(left, right, NODE_WIDTH) : right + NODE_WIDTH + 40 - width / zoom / 2;
+    const y = sceneHeight * zoom <= height ? center(top, bottom, NODE_HEIGHT) : build.y + NODE_HEIGHT / 2;
+    view = { x: width / 2 - x * zoom, y: height / 2 - y * zoom, zoom };
+    isFitted = true;
+    update();
+  }
+
+  function zoomBy(factor, x = area.clientWidth / 2, y = area.clientHeight / 2) {
+    const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, view.zoom * factor));
+    const change = zoom / view.zoom;
+    isFitted = false;
+    view = { x: x - (x - view.x) * change, y: y - (y - view.y) * change, zoom };
+    update();
+  }
+
+  // Fingers or the mouse, by their id
+  const pointers = new Map();
+  let start;
+  const grip = () => {
+    const all = [...pointers.values()];
+    const middle = (axis) => all.reduce((sum, point) => sum + point[axis], 0) / all.length;
+    const spread = all.length > 1 ? Math.hypot(all[0].x - all[1].x, all[0].y - all[1].y) : 0;
+    return { x: middle("x"), y: middle("y"), spread };
+  };
+  const position = (event) => {
+    const box = area.getBoundingClientRect();
+    return { x: event.clientX - box.left, y: event.clientY - box.top };
+  };
+  area.addEventListener("pointerdown", (event) => {
+    pointers.set(event.pointerId, position(event));
+    start = pointers.size === 1 ? position(event) : undefined;
+  });
+  area.addEventListener("pointermove", (event) => {
+    if (!pointers.has(event.pointerId)) return;
+    const now = position(event);
+    if (start && Math.hypot(now.x - start.x, now.y - start.y) < CLICK_DISTANCE) return;
+    // From now on, a node does not get a click anymore
+    if (start) area.setPointerCapture(event.pointerId);
+    start = undefined;
+    const before = grip();
+    pointers.set(event.pointerId, now);
+    const after = grip();
+    isFitted = false;
+    view.x += after.x - before.x;
+    view.y += after.y - before.y;
+    if (before.spread > 0 && after.spread > 0) zoomBy(after.spread / before.spread, after.x, after.y);
+    update();
+  });
+  for (const type of ["pointerup", "pointercancel"]) {
+    addEventListener(type, (event) => {
+      if (!pointers.delete(event.pointerId)) return;
+      if (type === "pointerup" && start && !event.target.closest?.(".graph-node")) choose(undefined);
+      start = undefined;
+    });
+  }
+  area.addEventListener(
+    "wheel",
+    (event) => {
+      event.preventDefault();
+      const { x, y } = position(event);
+      zoomBy(Math.exp(-event.deltaY * (event.deltaMode === 1 ? 0.05 : 0.0015)), x, y);
+    },
+    { passive: false },
+  );
+  // The browser scrolls to what gets the focus
+  area.addEventListener("scroll", () => area.scrollTo(0, 0));
+  new ResizeObserver(() => {
+    if (isFitted) fit();
+    update();
+  }).observe(area);
+
+  return {
+    /// Shows another graph, as from `Loader.graph`.
+    show: (other) => {
+      graph = other;
+      inputs = graph.nodes.map(() => []);
+      users = graph.nodes.map(() => []);
+      for (const link of graph.links) {
+        inputs[link.user].push(link);
+        users[link.source].push(link);
+      }
+      marked = new Set();
+      chosen = undefined;
+      found = new Set();
+      folded = new Set();
+      if (graph.nodes.length > MAX_OPEN) {
+        inputs.forEach((links, index) => index > 0 && links.length > 0 && folded.add(index));
+      }
+      places = new Map();
+      isFitted = true;
+      place();
+      fit();
+    },
+    node: (index) => graph.nodes[index],
+    /// The links to what a node uses, and to its users.
+    inputs: (index) => inputs[index],
+    users: (index) => users[index],
+    chosen: () => chosen,
+    /// Highlights nodes, and one of them more than the others.
+    mark: (indices, one) => {
+      marked = new Set(indices);
+      chosen = one;
+      if (one !== undefined) reveal(one);
+      update();
+    },
+    /// Highlights the nodes with a text, and returns their indices.
+    find: (text) => {
+      const wanted = text.trim().toLowerCase();
+      const has = (node) =>
+        [node.name, node.description, node.part, node.id].join(" ").toLowerCase().includes(wanted) ||
+        node.details.some(([, value]) => value.toLowerCase().includes(wanted));
+      const indices = wanted ? graph.nodes.flatMap((node, index) => (has(node) ? [index] : [])) : [];
+      found = new Set(indices);
+      update();
+      return indices;
+    },
+    fold: (isFolded) => {
+      folded = new Set();
+      if (isFolded) inputs.forEach((links, index) => index > 0 && links.length > 0 && folded.add(index));
+      place(0);
+      fit();
+    },
+    fit,
+    zoomBy,
+  };
+}

@@ -1,0 +1,42 @@
+//! A 3D viewer for 3MF files that runs in the browser with WebGPU.
+//!
+//! It draws the same [`Scene`](threemf2_thumbnail::Scene) as the thumbnails of `threemf2-thumbnail`, with
+//! the same colors and lighting. Meshes are drawn as triangles. Beam lattices, boolean shapes and implicit
+//! surfaces are found by a ray for every pixel, and are never turned into meshes.
+//!
+//! [`LayerData`] shows the slices or toolpaths of a file instead, layer by layer.
+
+mod camera;
+mod content;
+mod error;
+mod graph;
+mod layers;
+mod objects;
+mod open_edges;
+mod platform;
+mod problems;
+mod renderer;
+mod scene_data;
+mod surface;
+mod transfer;
+mod tree;
+#[cfg(target_arch = "wasm32")]
+mod web;
+
+pub use camera::Camera;
+pub use content::{Content, NodeDetails, Shown};
+pub use error::Error;
+pub use graph::{Graph, GraphLink, GraphNode, GraphNodeKind};
+pub use layers::{
+    LayerData, LayerKind, LayerView, LegendEntry, LineColors, has_slices, has_toolpaths,
+};
+pub use objects::{Counts, ObjectInfo, ObjectKind, list_objects};
+pub use platform::{Platform, PlatformOrigin, PlatformShape};
+pub use problems::list_problems;
+pub use renderer::{
+    DirectionKind, Renderer, Section, Settings, SurfaceDirection, SurfacePoint, request_device,
+};
+pub use scene_data::{SceneBounds, SceneBox, SceneData};
+pub use surface::ShaderSurface;
+pub use threemf2_thumbnail::parts::NodeRole;
+pub use tree::{ObjectTree, Selection, SelectionMode, TreeNode};

@@ -1,0 +1,1571 @@
+import init, { Viewer, version } from "./pkg/threemf2_viewer.js";
+import { createGraphView } from "./graph-view.js";
+import { createIndicator } from "./indicator.js";
+import { FileLoader } from "./loader.js";
+import { createRuler } from "./ruler.js";
+import { createScaleRuler } from "./scale-ruler.js";
+import { createViewCube } from "./view-cube.js";
+
+const element = (id) => document.getElementById(id);
+const canvas = element("canvas");
+
+// How many samples smooth a pixel in both directions, once nothing moves anymore
+const SMOOTHING = 3;
+// While something moves, the image gets coarser until it can be drawn in this time
+const FRAME_TIME = 25;
+const SETTLE_TIME = 150;
+// How often to check whether the GPU is done, as Firefox does it too rarely
+const CHECK_TIME = 4;
+// How long the camera takes to turn to what was clicked on the cube
+const TURN_TIME = 300;
+// The browser prepares shaders when something is drawn with them for the first time. If an image takes
+// longer than this, the page says so
+const NOTICE_TIME = 700;
+const NOTICE = "Preparing the view…";
+// If the graphics memory is full, the image gets fewer pixels, down to this scale
+const MIN_LIMIT = 0.2;
+const START = "Open a 3MF file, or drop one here.";
+
+let viewer;
+// The viewer cannot be used while it loads or draws. Changes are kept until it is ready
+let busy = true;
+let changes = [];
+let scale = 1;
+// The largest scale that the graphics memory was enough for
+let limit = 1;
+let lastChange = 0;
+let isSmooth = true;
+// The next pass of the smooth image. Each makes it smoother, and movements can start in between
+let pass = 0;
+// How many of them to draw at once. It grows while they take less than `FRAME_TIME`
+let passCount = 1;
+// The first image of a scene takes longer, as the browser prepares the shaders for it
+let isFirst = true;
+// Nothing can be drawn anymore once the browser took the GPU away
+let isLost = false;
+
+/// Shows a text over the view, with a button if there is an `action` of `{ name, run }`.
+function showMessage(text, isError = false, action = undefined) {
+  const button = element("message-action");
+  // Only what changes is touched, as the button may be about to be clicked
+  if (messageText() !== text) element("message-text").textContent = text;
+  element("message").classList.toggle("error", isError);
+  button.hidden = !action;
+  if (action && button.textContent !== action.name) button.textContent = action.name;
+  button.onclick = action?.run;
+}
+
+const messageText = () => element("message-text").textContent;
+
+const RELOAD = { name: "Reload the page", run: () => location.reload() };
+const CLOSE = { name: "Close", run: () => showMessage("") };
+
+/// Changes something in the view, and draws it again.
+function change(apply) {
+  changes.push(apply);
+  lastChange = performance.now();
+  isSmooth = false;
+  pass = 0;
+  passCount = 1;
+}
+
+function resize(scale) {
+  const pixels = window.devicePixelRatio * scale;
+  const width = Math.max(1, Math.round(canvas.clientWidth * pixels));
+  const height = Math.max(1, Math.round(canvas.clientHeight * pixels));
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+}
+
+/// Fails if the browser took the GPU away, for example after a crash of its driver.
+function checkGpu() {
+  const reason = viewer.lostReason();
+  if (reason === undefined) return;
+  isLost = true;
+  throw new Error(reason || "the browser stopped the GPU");
+}
+
+/// Draws with fewer pixels if there was not enough graphics memory, as the image can be empty then.
+async function checkMemory() {
+  if (await viewer.checkMemory()) return;
+  if (limit <= MIN_LIMIT) {
+    isSmooth = true;
+    throw new Error("the graphics memory is full. Close other programs or tabs, or open a smaller file");
+  }
+  limit = Math.max(MIN_LIMIT, limit / 2);
+  isSmooth = false;
+  pass = 0;
+  passCount = 1;
+  showMessage("The graphics memory is full, so the image is less sharp.", false, CLOSE);
+}
+
+/// Waits until the GPU is done with everything drawn so far.
+async function finished() {
+  let isDone = false;
+  const done = viewer.finished().then(() => (isDone = true));
+  while (!isDone) {
+    await Promise.race([done, new Promise((resolve) => setTimeout(resolve, CHECK_TIME))]);
+    checkGpu();
+    if (!isDone) viewer.checkFinished();
+  }
+}
+
+async function draw() {
+  const settled = performance.now() - lastChange > SETTLE_TIME;
+  if (!busy && (changes.length > 0 || (settled && !isSmooth))) {
+    busy = true;
+    const notice = setTimeout(() => {
+      if (messageText() === "") showMessage(NOTICE);
+    }, NOTICE_TIME);
+    try {
+      const start = performance.now();
+      const smooth = settled && changes.length === 0;
+      changes.splice(0).forEach((apply) => apply(viewer));
+      updateCube(viewer.angles());
+      resize(Math.min(limit, smooth ? 1 : scale));
+      viewer.setSmoothing(smooth ? SMOOTHING : 1);
+      if (smooth) {
+        for (let i = 0; i < passCount && !isSmooth; i++) {
+          isSmooth = !viewer.renderPass(pass);
+          pass += 1;
+        }
+      } else {
+        viewer.render();
+      }
+      ruler.update(viewer);
+      indicator.update(viewer);
+      const isPerspective = element("perspective").checked;
+      scaleRuler.update(viewer.visibleHeight(), canvas.clientHeight, viewer.unit(), isPerspective);
+      await finished();
+      if (messageText() === NOTICE) showMessage("");
+      await checkMemory();
+      const time = performance.now() - start;
+      if (isFirst) {
+        isFirst = false;
+      } else if (smooth) {
+        passCount = time < FRAME_TIME ? 2 * passCount : 1;
+      } else {
+        // The time grows with the number of pixels
+        const factor = Math.sqrt(FRAME_TIME / Math.max(time, 1));
+        scale = Math.min(1, Math.max(0.2, scale * Math.min(1.1, factor)));
+      }
+    } catch (error) {
+      showMessage(`Drawing failed: ${error.message ?? error}`, true, isLost ? RELOAD : CLOSE);
+    }
+    clearTimeout(notice);
+    busy = false;
+  }
+  if (!isLost) requestAnimationFrame(draw);
+}
+
+// ---- Files
+
+let wasmModule;
+// The file that is shown. Its other modes are prepared from it
+let source;
+// What is prepared in the background, with a function to cancel it
+let loading;
+// The name of the file that is shown, for saved images
+let shownName = "";
+// What the lists were set to for what is shown
+let shownChoice = ["build", ""];
+// What a file has besides the build
+const NO_FILE = { objects: [], hasSlices: false, hasToolpaths: false, problems: [], graph: { nodes: [], links: [] } };
+// Those of the whole file, while others belong to what is shown of it
+let fileProblems = [];
+
+/// Prepares something of a file in the background, and shows it. The last one stays usable until then.
+async function load(name, from, method, ...values) {
+  const isNew = from !== source;
+  // Another file does not have to be read to its end, but this one is needed again
+  if (loading?.source === source) loading?.end();
+  else loading?.cancel();
+
+  const start = performance.now();
+  let step = isNew ? "Reading" : "Preparing";
+  const update = () => {
+    const seconds = Math.floor((performance.now() - start) / 1000);
+    const time = seconds > 1 ? ` ${seconds} s` : "";
+    showMessage(`${step} ${name}…${time}`, false, { name: "Cancel", run: task.cancel });
+  };
+  const task = {
+    source: from,
+    end() {
+      clearInterval(timer);
+      if (loading === task) loading = undefined;
+    },
+    cancel() {
+      task.end();
+      from.stop();
+      restoreChoice();
+      showMessage(hasScene() ? "" : START);
+    },
+  };
+  loading = task;
+  const timer = setInterval(update, 1000);
+  update();
+  if (isNew) element("mode").disabled = element("object").disabled = true;
+
+  let summary;
+  let content;
+  let failure;
+  try {
+    await from.idle();
+    if (loading !== task) return;
+    if (isNew) summary = await from.open();
+    step = "Preparing";
+    if (loading === task) update();
+    content = await from.prepare(method, ...values);
+  } catch (error) {
+    failure = error;
+  }
+  // Something else was chosen in the meantime
+  if (loading !== task) return;
+  task.end();
+
+  if (isNew && !summary) {
+    from.stop();
+    restoreChoice();
+    showMessage(`${name}: ${failure.message}`, true, hasScene() ? CLOSE : undefined);
+    return;
+  }
+  if (isNew) {
+    source?.stop();
+    source = from;
+  }
+  const showContent = () => {
+    // A file can have objects to look at even if its build cannot be shown
+    if (failure) throw failure;
+    return viewer.show(content.description, content.words);
+  };
+  await show(name, showContent, summary, content?.problems);
+}
+
+const hasScene = () => canvas.classList.contains("shown");
+
+/// Sets the lists back to what is shown.
+function restoreChoice() {
+  const list = element("object");
+  [element("mode").value, list.value] = shownChoice;
+  list.hidden = shownChoice[0] !== "objects";
+  list.disabled = false;
+  element("mode").disabled = list.options.length === 0;
+}
+
+/// Shows something with a function that returns a promise. `summary` tells what a new file has, and is left out for
+/// another look at the same one.
+async function show(name, showContent, summary, problems = []) {
+  while (busy) await new Promise(requestAnimationFrame);
+  if (isLost) return;
+  busy = true;
+  showMessage(`Showing ${name}…`);
+  // Lets the browser show the message first
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  limit = 1;
+  try {
+    resize(1);
+    await showContent();
+    // The first image can take a while. The message stays until then
+    if (summary) viewer.clearSection();
+    viewer.render();
+    await finished();
+    if (summary) resetSection();
+    scale = 1;
+    isFirst = true;
+    showMessage("");
+    canvas.classList.remove("outdated");
+    canvas.classList.add("shown");
+  } catch (error) {
+    // The canvas still has what was shown before
+    canvas.classList.add("outdated");
+    canvas.classList.remove("shown");
+    viewer.clear();
+    showMessage(`${name}: ${error.message ?? error}`, true, isLost ? RELOAD : undefined);
+  }
+  if (summary) {
+    shownName = name;
+    document.title = `${name} – 3MF viewer`;
+    fileProblems = summary.problems;
+    listObjects(summary);
+    showGraph(summary.graph);
+  }
+  element("save").disabled = !hasScene();
+  shownChoice = [element("mode").value, element("object").value];
+  restoreChoice();
+  document.body.classList.toggle("shows-object", element("mode").value === "objects");
+  showTree();
+  showLayers();
+  showProblems([...fileProblems, ...problems]);
+  // The points were on something else
+  ruler.clear();
+  indicator.clear();
+  if (layerHeights.length > 0) setTool(undefined);
+  // The tree leaves less space than there was before
+  resize(1);
+  viewer.fit();
+  busy = false;
+  change(() => {});
+}
+
+/// Lists what is ignored or shown differently than the file intends.
+function showProblems(problems) {
+  const list = element("problems");
+  list.hidden = problems.length === 0;
+  list.open = false;
+  const count = problems.length === 1 ? "1 problem" : `${problems.length} problems`;
+  list.querySelector("summary").textContent = `${count} in this file`;
+  const items = problems.map((text) => {
+    const item = document.createElement("li");
+    item.textContent = text;
+    return item;
+  });
+  list.querySelector("ul").replaceChildren(...items);
+}
+
+// ---- The graph of the file
+
+const graphView = createGraphView(element("graph-area"), { choose: chooseInGraph, open: openFromGraph });
+// The nodes of the graph for objects, by where they are in the file
+let graphObjects = new Map();
+// What was searched for, and which of the results is shown
+let search = { text: "", indices: [], next: 0 };
+
+const objectKey = ({ part, id }) => `${part ?? ""}#${id}`;
+
+function showGraph(graph) {
+  const objects = graph.nodes.flatMap((node, index) => (node.kind === "object" ? [[objectKey(node), index]] : []));
+  // The first one counts if an id is there twice
+  graphObjects = new Map(objects.reverse());
+  graphView.show(graph);
+  element("graph-search").value = "";
+  findInGraph();
+  showGraphInfo();
+}
+
+/// Highlights the nodes of the selected objects, and shows more about one. Without it, this is the only one selected.
+function markGraph(chosen) {
+  const objects = [...selected].map((index) => graphObjects.get(objectKey(nodes[index])));
+  const indices = new Set(objects.filter((index) => index !== undefined));
+  graphView.mark(indices, chosen ?? (indices.size === 1 ? [...indices][0] : undefined));
+  showGraphInfo();
+}
+
+/// Returns the object of a node, or the objects that use it.
+function objectsUsing(index) {
+  const found = new Set();
+  const open = [index];
+  const seen = new Set(open);
+  while (open.length > 0) {
+    const current = open.pop();
+    if (graphView.node(current).kind === "object") {
+      found.add(current);
+      continue;
+    }
+    for (const { user } of graphView.users(current)) {
+      if (!seen.has(user)) open.push(user);
+      seen.add(user);
+    }
+  }
+  return found;
+}
+
+/// Selects the objects of a node wherever they are in the 3D view, or nothing.
+function chooseInGraph(index) {
+  const objects = index === undefined ? new Set() : objectsUsing(index);
+  const isWanted = (node) => objects.has(graphObjects.get(objectKey(node)));
+  selected = new Set(nodes.filter(isWanted).map((node) => node.index));
+  markGraph(index);
+  updateSelection();
+  if (selected.size > 0) showRow([...selected][0]);
+}
+
+/// Shows the data of an object as it is stored.
+function openFromGraph(index) {
+  const { object } = graphView.node(index);
+  if (object === undefined || element("mode").disabled) return;
+  element("mode").value = "objects";
+  element("object").value = object;
+  showChoice();
+}
+
+/// Lists what is known about the chosen node.
+function showGraphInfo() {
+  const index = graphView.chosen();
+  const info = element("graph-info");
+  info.replaceChildren();
+  if (index === undefined) return;
+  const node = graphView.node(index);
+  const others = (links, side) => {
+    const texts = links.slice(0, 5).map((link) => {
+      const times = link.count > 1 ? ` × ${link.count.toLocaleString("en")}` : "";
+      const place = link.count === 1 && link.places.length > 0 ? `, ${link.places[0]}` : "";
+      return `${graphView.node(link[side]).name} (${link.role}${times}${place})`;
+    });
+    if (links.length > 5) texts.push(`and ${links.length - 5} more`);
+    return texts.join(", ");
+  };
+  const usedBy = others(graphView.users(index), "user");
+  const entries = [
+    [node.name, node.description],
+    ...node.details.map(([name, value]) => [
+      name,
+      name !== "Part number" && /^\d+$/.test(value) ? Number(value).toLocaleString("en") : value,
+    ]),
+    ["ID", node.id],
+    ["Model file", node.part],
+    ["Uses", others(graphView.inputs(index), "source")],
+    ["Used by", usedBy || (index > 0 ? "nothing" : "")],
+  ];
+  for (const [name, value] of entries) {
+    if (value === undefined || value === "") continue;
+    const entry = document.createElement("div");
+    const term = document.createElement("dt");
+    const text = document.createElement("dd");
+    term.textContent = name;
+    text.textContent = value;
+    entry.append(term, text);
+    info.append(entry);
+  }
+}
+
+function findInGraph() {
+  const text = element("graph-search").value;
+  search = { text, indices: graphView.find(text), next: 0 };
+  element("graph-count").textContent = text.trim() ? `${search.indices.length} found` : "";
+}
+
+element("graph-search").addEventListener("input", findInGraph);
+element("graph-search").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || search.indices.length === 0) return;
+  chooseInGraph(search.indices[search.next]);
+  search.next = (search.next + 1) % search.indices.length;
+  element("graph-count").textContent = `${search.next || search.indices.length} of ${search.indices.length}`;
+});
+element("graph-in").addEventListener("click", () => graphView.zoomBy(1.25));
+element("graph-out").addEventListener("click", () => graphView.zoomBy(0.8));
+element("graph-fit").addEventListener("click", () => graphView.fit());
+element("graph-fold").addEventListener("click", () => graphView.fold(true));
+element("graph-unfold").addEventListener("click", () => graphView.fold(false));
+
+/// Sets how much of the height the nodes take, in percent.
+function resizeGraph(height) {
+  element("graph").style.height = `${Math.min(85, Math.max(15, height))}%`;
+}
+element("graph-resize").addEventListener("pointerdown", ({ target, pointerId }) => target.setPointerCapture(pointerId));
+element("graph-resize").addEventListener("pointermove", (event) => {
+  if (!event.target.hasPointerCapture(event.pointerId)) return;
+  const box = element("content").getBoundingClientRect();
+  resizeGraph(((box.bottom - event.clientY) / box.height) * 100);
+});
+element("graph-resize").addEventListener("keydown", (event) => {
+  const step = { ArrowUp: 5, ArrowDown: -5 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  resizeGraph((element("graph").clientHeight / element("content").clientHeight) * 100 + step);
+});
+
+function openGraph(isShown) {
+  element("graph").hidden = !isShown;
+  element("graph-toggle").setAttribute("aria-expanded", String(isShown));
+}
+element("graph-toggle").addEventListener("click", () => {
+  const isShown = element("graph").hidden;
+  openGraph(isShown);
+  try {
+    localStorage.setItem("graph", isShown ? "shown" : "");
+  } catch {
+    // The browser does not let the page store anything
+  }
+});
+try {
+  openGraph(localStorage.getItem("graph") === "shown");
+} catch {
+  openGraph(false);
+}
+
+// ---- Slices and toolpaths
+
+let layerHeights = [];
+
+/// Shows the controls for the layers, if there are any, or those for objects.
+function showLayers() {
+  layerHeights = viewer.layerHeights();
+  const hasLayers = layerHeights.length > 0;
+  document.body.classList.toggle("shows-layers", hasLayers);
+  element("layers").hidden = !hasLayers;
+  element("layer-bar").hidden = !hasLayers;
+  if (!hasLayers) return;
+  element("layer").max = layerHeights.length - 1;
+  element("layer").value = layerHeights.length - 1;
+  element("only-layer").checked = false;
+  element("layer-notes").textContent = viewer.layerNotes().join(". ");
+  showLegend(viewer);
+  updateLayers();
+}
+
+function updateLayers() {
+  const last = Number(element("layer").value);
+  const first = element("only-layer").checked ? last : 0;
+  const height = Number(layerHeights[last].toFixed(4));
+  element("layer-text").textContent = `Layer ${last + 1} of ${layerHeights.length}, top at ${height}`;
+  change((viewer) => viewer.setLayers(first, last));
+}
+
+function moveLayer(step) {
+  // The slider keeps it in its range
+  element("layer").value = Number(element("layer").value) + step;
+  updateLayers();
+}
+
+function showLegend(viewer) {
+  const entries = viewer.legend().map(({ name, color }) => {
+    const entry = document.createElement("li");
+    const sample = document.createElement("span");
+    sample.style.background = color;
+    entry.append(sample, name);
+    return entry;
+  });
+  element("legend").replaceChildren(...entries);
+  element("line-colors-label").hidden = entries.length === 0;
+}
+
+element("layer").addEventListener("input", updateLayers);
+element("only-layer").addEventListener("change", updateLayers);
+element("layer-down").addEventListener("click", () => moveLayer(-1));
+element("layer-up").addEventListener("click", () => moveLayer(1));
+element("line-colors").addEventListener("change", ({ target }) =>
+  change((viewer) => {
+    viewer.setLineColors(target.value);
+    showLegend(viewer);
+  }),
+);
+
+// ---- The tree of objects
+
+// The nodes in the order of the viewer, each with the elements of its row once it was opened
+let nodes = [];
+let selected = new Set();
+let hidden = new Set();
+let seeThrough = new Set();
+
+function showTree() {
+  element("supports-label").hidden = !viewer.hasSupports();
+  element("open-edges-label").hidden = !viewer.hasOpenEdges();
+  nodes = viewer.tree();
+  // Where the nodes inside of each one end
+  const open = [];
+  const close = (depth, end) => {
+    while (open.length > 0 && open.at(-1).depth >= depth) open.pop().end = end;
+  };
+  nodes.forEach((node, index) => {
+    close(node.depth, index);
+    node.parent = open.at(-1);
+    node.index = index;
+    open.push(node);
+  });
+  close(0, nodes.length);
+
+  selected = new Set();
+  hidden = new Set();
+  seeThrough = new Set();
+  markGraph(graphView.chosen());
+  element("details").hidden = true;
+  const list = nodes.length > 0 ? [listNodes(0, nodes.length)] : [];
+  element("tree").replaceChildren(...list);
+  // A single item is only a wrapper
+  if (nodes.length > 0 && nodes[0].end === nodes.length) toggleNode(nodes[0], true);
+}
+
+/// Creates the rows for the nodes next to each other in a range. Those inside of them follow when they are
+/// opened, as there can be very many.
+function listNodes(start, end) {
+  const list = document.createElement("ul");
+  for (let index = start; index < end; index = nodes[index].end) {
+    list.append(createRow(nodes[index]));
+  }
+  return list;
+}
+
+function createRow(node) {
+  const entry = document.createElement("li");
+  const row = document.createElement("div");
+  row.className = "row";
+  node.entry = entry;
+  node.row = row;
+
+  const open = document.createElement("button");
+  open.className = "open";
+  if (node.end > node.index + 1) {
+    open.textContent = "▸";
+    open.setAttribute("aria-label", "Show what is inside");
+    open.setAttribute("aria-expanded", "false");
+    open.addEventListener("click", () => toggleNode(node));
+  } else {
+    open.style.visibility = "hidden";
+  }
+
+  const name = document.createElement("button");
+  name.className = "name";
+  name.title = node.description;
+  const role = { base: "base, ", operand: "operand, " }[node.role] ?? "";
+  const kind = document.createElement("small");
+  kind.textContent = ` ${role}${node.kind}`;
+  name.append(node.name, kind);
+  if (node.openEdges > 0) {
+    const mark = document.createElement("small");
+    mark.className = "open-edges";
+    mark.textContent = ` ${node.openEdges} open edge${node.openEdges === 1 ? "" : "s"}`;
+    name.append(mark);
+    name.title += ", not manifold";
+  }
+  name.addEventListener("click", (event) => select(node.index, event.ctrlKey || event.metaKey));
+  name.addEventListener("dblclick", () => change((viewer) => viewer.fitSelection()));
+  row.append(open, name);
+
+  // The parts of a finished boolean shape are not drawn on their own
+  const isPart = node.role === "base" || node.role === "operand";
+  if (!isPart || element("mode").value === "objects") {
+    const visible = document.createElement("input");
+    visible.type = "checkbox";
+    visible.checked = !hidden.has(node.index);
+    visible.setAttribute("aria-label", `Show ${node.name}`);
+    visible.addEventListener("change", () => {
+      if (visible.checked) hidden.delete(node.index);
+      else hidden.add(node.index);
+      updateRows();
+      const list = [...hidden];
+      change((viewer) => viewer.hide(list));
+    });
+    row.append(visible);
+  }
+  entry.append(row);
+  updateRow(node);
+  return entry;
+}
+
+function toggleNode(node, open = !node.list || node.list.hidden) {
+  if (!node.list) {
+    node.list = listNodes(node.index + 1, node.end);
+    node.entry.append(node.list);
+  }
+  node.list.hidden = !open;
+  const button = node.row.querySelector(".open");
+  button.textContent = open ? "▾" : "▸";
+  button.setAttribute("aria-expanded", String(open));
+}
+
+/// Returns whether a set has a node or something around it.
+function isInside(set, node) {
+  for (let other = node; other; other = other.parent) {
+    if (set.has(other.index)) return true;
+  }
+  return false;
+}
+
+function updateRow(node) {
+  const isOff = isInside(hidden, node);
+  const isSelected = selected.has(node.index);
+  node.row.classList.toggle("off", isOff);
+  node.row.classList.toggle("see-through", isInside(seeThrough, node));
+  node.row.classList.toggle("selected", isSelected);
+  node.row.querySelector(".name").setAttribute("aria-pressed", String(isSelected));
+}
+
+function updateRows() {
+  nodes.filter((node) => node.row).forEach(updateRow);
+}
+
+/// Selects a node, or nothing for `undefined`. With `adds`, the others stay selected, and a node that is
+/// selected already is not anymore.
+function select(index, adds) {
+  const wasSelected = selected.has(index);
+  if (!adds) selected.clear();
+  if (index !== undefined) {
+    if (adds && wasSelected) selected.delete(index);
+    else selected.add(index);
+  }
+  markGraph();
+  updateSelection();
+}
+
+function updateSelection() {
+  updateRows();
+  const list = [...selected];
+  change((viewer) => {
+    viewer.select(list);
+    showDetails(viewer);
+  });
+}
+
+/// Shows what is known about the selection in the corner of the view.
+function showDetails(viewer) {
+  const details = viewer.selectionDetails();
+  element("details").hidden = !details;
+  if (!details) return;
+  const [first] = selected;
+  const isSingle = selected.size === 1;
+  const node = nodes[first];
+  const count = (value) => (value > 0 ? value.toLocaleString("en") : undefined);
+  const length = (value) => value.toLocaleString("en", { maximumFractionDigits: 3 });
+  const roles = { item: "build item", component: "component", base: "base", operand: "operand" };
+  // An object on its own is not in the build
+  const role = element("mode").value === "objects" && !node.parent ? undefined : roles[node.role];
+  const entries = [
+    ["Kind", isSingle ? node.kind : undefined],
+    ["Used as", isSingle ? role : undefined],
+    ["Operation", details.operation],
+    ["Size", details.size && `${details.size.map(length).join(" × ")} ${viewer.unit()}`],
+    ["Triangles", count(details.triangles)],
+    ["Vertices", count(details.vertices)],
+    ["Beams", count(details.beams)],
+    ["Balls", count(details.balls)],
+    ["Open edges", count(details.openEdges)],
+    ["Material", details.material],
+    ["Part number", details.partNumber],
+    ["Object ID", details.id],
+    ["Model file", details.part],
+    ["UUID", details.uuid],
+    ...(details.metadata ?? []),
+  ];
+  element("details").querySelector("summary").textContent = isSingle ? node.name : `${selected.size} selected`;
+  const list = element("details").querySelector("dl");
+  list.replaceChildren();
+  for (const [name, value] of entries) {
+    if (value === undefined || value === "") continue;
+    const term = document.createElement("dt");
+    const text = document.createElement("dd");
+    term.textContent = name;
+    text.textContent = value;
+    list.append(term, text);
+  }
+}
+
+/// Makes the selection see-through, or solid if it is see-through already. Without a selection, this
+/// applies to everything.
+function toggleSeeThrough() {
+  const items = nodes.filter((node) => !node.parent).map((node) => node.index);
+  const targets = selected.size > 0 ? [...selected] : items;
+  if (targets.every((index) => isInside(seeThrough, nodes[index]))) {
+    for (const index of targets) {
+      for (let other = nodes[index]; other; other = other.parent) seeThrough.delete(other.index);
+      for (let inside = index; inside < nodes[index].end; inside++) seeThrough.delete(inside);
+    }
+  } else {
+    targets.forEach((index) => seeThrough.add(index));
+  }
+  updateRows();
+  const list = [...seeThrough];
+  change((viewer) => viewer.setSeeThrough(list));
+}
+
+/// Selects what is at a point of the window.
+async function selectAt(x, y, adds) {
+  const box = canvas.getBoundingClientRect();
+  const point = [(x - box.left) / box.width, (y - box.top) / box.height];
+  while (busy) await new Promise(requestAnimationFrame);
+  busy = true;
+  let index;
+  try {
+    index = await viewer.pick(...point, element("selection-menu").elements.unit.value);
+  } catch (error) {
+    showMessage(`Selecting failed: ${error.message ?? error}`, true);
+  }
+  busy = false;
+  if (index === undefined && adds) return;
+  select(index, adds);
+  if (index !== undefined) showRow(index);
+}
+
+/// Moves the row of a node into view.
+function showRow(index) {
+  // Opens everything around the node, from the outside
+  const around = [];
+  for (let other = nodes[index].parent; other; other = other.parent) around.unshift(other);
+  around.forEach((other) => toggleNode(other, true));
+  nodes[index].row.scrollIntoView({ block: "nearest" });
+}
+
+/// Starts in the build mode, and offers the others that the file has something for.
+function listObjects(summary) {
+  const { objects } = summary;
+  element("object").replaceChildren(...objects.map((name, index) => new Option(name, index)));
+  element("object").hidden = true;
+  element("mode").value = "build";
+  element("mode").disabled = objects.length === 0;
+  const isMissing = { slices: !summary.hasSlices, toolpaths: !summary.hasToolpaths };
+  for (const option of element("mode").options) option.disabled = isMissing[option.value] ?? false;
+}
+
+/// Shows what is chosen in the toolbar.
+function showChoice() {
+  const list = element("object");
+  const mode = element("mode").value;
+  list.hidden = mode !== "objects";
+  const [name, ...request] = {
+    build: ["the build", "build"],
+    objects: [list.selectedOptions[0].text, "object", Number(list.value)],
+    slices: ["the slices", "slices"],
+    toolpaths: ["the toolpaths", "toolpaths"],
+  }[mode];
+  load(name, source, ...request);
+}
+
+function openFile(file) {
+  if (viewer) load(file.name, new FileLoader(file, wasmModule), "build");
+}
+
+// ---- The toolbar
+
+for (const button of document.querySelectorAll("[popovertarget]")) {
+  const menu = element(button.getAttribute("popovertarget"));
+  menu.addEventListener("beforetoggle", ({ newState }) => {
+    if (newState !== "open") return;
+    const box = button.getBoundingClientRect();
+    menu.style.top = `${box.bottom + 4}px`;
+    // All menus have a width of 200 pixels
+    menu.style.left = `${Math.max(4, Math.min(box.left, innerWidth - 204))}px`;
+  });
+  menu.addEventListener("submit", (event) => event.preventDefault());
+  // Boxes and choices leave it open, so that several can be changed
+  menu.addEventListener("click", ({ target }) => {
+    if (target.matches("button")) menu.hidePopover();
+  });
+}
+
+element("file").addEventListener("change", ({ target }) => {
+  if (target.files[0]) openFile(target.files[0]);
+  // The same file can be opened again
+  target.value = "";
+});
+
+// A ball of a gyroid whose walls get thicker to the top. The GPU evaluates it for every pixel.
+// The value never changes by more than 1 per unit, which lets it find even the thinnest edges
+const GYROID = `
+fn surface_value(p: vec3f) -> f32 {
+    let q = p * (6.283185307 / 12.5);
+    let wall = 0.15 + 0.6 * p.z / 50.0;
+    return max(abs(dot(sin(q), cos(q.yzx))) - wall, length(p - 25.0) - 25.0);
+}`;
+element("example").addEventListener("click", () =>
+{
+  loading?.cancel();
+  source?.stop();
+  source = undefined;
+  show("Gyroid", () => viewer.loadSurface(GYROID, [0, 0, 0], [50, 50, 50], 1), NO_FILE);
+});
+
+element("mode").addEventListener("change", showChoice);
+element("object").addEventListener("change", showChoice);
+
+element("view-menu").addEventListener("click", ({ target }) => {
+  if (!target.matches("button")) return;
+  const [yaw, pitch] = target.value.split(",").map(Number);
+  turn = undefined;
+  change((viewer) => viewer.setView(yaw, pitch));
+});
+element("only-selected").addEventListener("change", ({ target }) =>
+  change((viewer) => viewer.setOnlySelected(target.checked)),
+);
+
+function showSettings(isShown) {
+  element("settings").hidden = !isShown;
+  element("settings-toggle").setAttribute("aria-expanded", String(isShown));
+}
+element("settings-toggle").addEventListener("click", () => {
+  const isShown = element("settings").hidden;
+  showSettings(isShown);
+  try {
+    localStorage.setItem("settings", isShown ? "shown" : "");
+  } catch {
+    // The browser does not let the page store anything
+  }
+});
+try {
+  showSettings(localStorage.getItem("settings") === "shown");
+} catch {
+  showSettings(false);
+}
+
+function collapseTree(isCollapsed) {
+  element("tree-panel").classList.toggle("collapsed", isCollapsed);
+  element("tree-toggle").setAttribute("aria-expanded", String(!isCollapsed));
+  element("tree-toggle").title = isCollapsed ? "Show the objects" : "Hide the objects";
+}
+element("tree-toggle").addEventListener("click", () => {
+  const isCollapsed = !element("tree-panel").classList.contains("collapsed");
+  collapseTree(isCollapsed);
+  try {
+    localStorage.setItem("tree", isCollapsed ? "collapsed" : "");
+  } catch {
+    // The browser does not let the page store anything
+  }
+});
+try {
+  collapseTree(localStorage.getItem("tree") === "collapsed");
+} catch {
+  collapseTree(false);
+}
+
+element("fit").addEventListener("click", () => change((viewer) => viewer.fit()));
+
+for (const [id, set] of [
+  ["perspective", "setPerspective"],
+  ["axes", "setAxes"],
+  ["grid", "setGrid"],
+  ["colors", "setModelColors"],
+  ["supports", "setMarkSupports"],
+  ["open-edges", "setOpenEdges"],
+  ["surface", "setSurface"],
+  ["wireframe", "setWireframe"],
+]) {
+  element(id).addEventListener("change", ({ target }) =>
+    change((viewer) => viewer[set](target.checked)),
+  );
+}
+
+element("see-through").addEventListener("click", toggleSeeThrough);
+
+// ---- The scale
+
+const scaleRuler = createScaleRuler(element("scale-ruler"));
+element("scale").addEventListener("change", ({ target }) => {
+  element("scale-ruler").hidden = !target.checked;
+});
+
+// ---- The ruler, and the tool that turns the view along a vector
+
+const ruler = createRuler(element("ruler"));
+const indicator = createIndicator(element("indicator"));
+// The tool that clicks are for: `measure`, `indicate`, `cut` for the direction of the section, or nothing to select
+// objects
+let tool;
+// Where the pointer is, until the point there was found
+let hover;
+let isFinding = false;
+
+const TOOL_BUTTONS = { measure: "measure", indicate: "indicate", cut: "section-pick" };
+
+const overlay = () => (tool === "measure" ? ruler : indicator);
+
+function setTool(name) {
+  tool = name;
+  hover = undefined;
+  ruler.clear();
+  indicator.clear();
+  element("ruler").hidden = tool !== "measure";
+  element("indicator").hidden = tool !== "indicate" && tool !== "cut";
+  element("indicate-settings").hidden = tool !== "indicate";
+  for (const [name, id] of Object.entries(TOOL_BUTTONS)) {
+    element(id).setAttribute("aria-pressed", String(tool === name));
+  }
+  element("section-hint").textContent = tool === "cut" ? "Click the model, or enter a direction" : "";
+  canvas.classList.toggle("measures", tool !== undefined);
+  change((viewer) => {
+    // To start from the current view
+    if (tool === "indicate") showVector(viewer.towardCamera());
+  });
+}
+
+const toggleTool = (name) => setTool(tool === name ? undefined : name);
+
+/// Returns what the tool needs at a point of the window: a point of the model, or a direction there.
+async function findPoint(x, y) {
+  const box = canvas.getBoundingClientRect();
+  while (busy) await new Promise(requestAnimationFrame);
+  busy = true;
+  try {
+    const place = [(x - box.left) / box.width, (y - box.top) / box.height];
+    if (tool === "measure") return await viewer.pickPoint(...place);
+    const settings = element(tool === "cut" ? "section-settings" : "indicate-settings");
+    const isEdge = settings.elements.kind.value === "edge";
+    return await (isEdge ? viewer.pickEdge(...place) : viewer.pickNormal(...place));
+  } catch (error) {
+    showMessage(`Picking failed: ${error.message ?? error}`, true);
+  } finally {
+    busy = false;
+  }
+}
+
+async function useToolAt(x, y) {
+  hover = undefined;
+  const used = tool;
+  const point = await findPoint(x, y);
+  if (!point || tool !== used) return;
+  if (tool === "cut") {
+    setTool(undefined);
+    cutAt([...point.direction], [...point.position]);
+    return;
+  }
+  if (tool === "indicate") {
+    indicator.clear();
+    showVector(point.direction);
+    lookAlong(point.direction, point.position);
+    return;
+  }
+  ruler.add(point);
+  ruler.update(viewer);
+}
+
+/// Shows the point below the pointer. Only the last one counts if it moves faster than they are found.
+async function hoverAt(x, y) {
+  hover = { x, y };
+  if (isFinding) return;
+  isFinding = true;
+  while (hover) {
+    const current = hover;
+    const used = tool;
+    const point = await findPoint(current.x, current.y);
+    // It has moved on, or a click came first
+    if (hover === current) hover = undefined;
+    else if (!hover) break;
+    if (tool && tool === used && !busy) {
+      overlay().hover(point);
+      overlay().update(viewer);
+    }
+  }
+  isFinding = false;
+}
+
+for (const [name, id] of Object.entries(TOOL_BUTTONS)) {
+  element(id).addEventListener("click", () => toggleTool(name));
+}
+
+const vectorInputs = ["x", "y", "z"].map((axis) => element(`indicate-${axis}`));
+
+function showVector(vector) {
+  // Adding 0 leaves no -0
+  vectorInputs.forEach((input, i) => (input.value = Number(vector[i].toFixed(4)) + 0));
+  checkVector();
+}
+
+/// Returns the vector that was entered. One without a length is marked as wrong.
+function checkVector() {
+  const vector = vectorInputs.map((input) => Number(input.value));
+  const isZero = vector.every((value) => value === 0);
+  vectorInputs[0].setCustomValidity(isZero ? "The vector needs a length" : "");
+  return vector;
+}
+
+/// Turns the camera so that a vector points to it. With a point, that stays in view.
+function lookAlong(vector, point) {
+  change((viewer) => {
+    if (point) viewer.turnAround(...point);
+    const angles = viewer.anglesToward(...vector);
+    if (angles) turnTo(...angles);
+  });
+}
+
+vectorInputs.forEach((input) => input.addEventListener("input", checkVector));
+element("indicate-settings").addEventListener("submit", (event) => {
+  event.preventDefault();
+  lookAlong(checkVector());
+});
+element("indicate-reverse").addEventListener("click", () => {
+  if (!element("indicate-settings").reportValidity()) return;
+  const vector = checkVector().map((value) => -value);
+  showVector(vector);
+  lookAlong(vector);
+});
+
+// ---- Saving an image
+
+// Larger images are not possible on every graphics card
+const MAX_IMAGE = 8192;
+
+/// Returns the size of an image that is larger than the view by a factor, as far as possible.
+function imageSize(factor) {
+  const pixels = window.devicePixelRatio * factor;
+  const [width, height] = [canvas.clientWidth * pixels, canvas.clientHeight * pixels];
+  const fit = Math.min(1, MAX_IMAGE / Math.max(width, height));
+  return [width, height].map((size) => Math.max(1, Math.round(size * fit)));
+}
+
+/// Draws the view in the given size and returns it as a PNG file, with the ruler over it.
+async function drawImage([width, height]) {
+  changes.splice(0).forEach((apply) => apply(viewer));
+  const image = document.createElement("canvas");
+  [image.width, image.height] = [width, height];
+  const context = image.getContext("2d");
+  [canvas.width, canvas.height] = [width, height];
+  viewer.setSmoothing(SMOOTHING);
+  let hasMore = true;
+  for (let pass = 0; hasMore; pass++) {
+    hasMore = viewer.renderPass(pass);
+    // The canvas only keeps its image until the browser shows it
+    if (!hasMore) context.drawImage(canvas, 0, 0);
+    await finished();
+  }
+  if (!(await viewer.checkMemory())) {
+    throw new Error("the graphics memory is not enough for this size. Choose a smaller one");
+  }
+  ruler.paint(context, viewer);
+  const file = await new Promise((resolve) => image.toBlob(resolve, "image/png"));
+  if (!file) throw new Error("the browser cannot create an image of this size. Choose a smaller one");
+  return file;
+}
+
+async function saveImage(factor) {
+  while (busy) await new Promise(requestAnimationFrame);
+  if (isLost || !hasScene()) return;
+  busy = true;
+  const notice = "Saving the image…";
+  showMessage(notice);
+  try {
+    const url = URL.createObjectURL(await drawImage(imageSize(factor)));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${shownName.replace(/\.3mf$/i, "")}.png`;
+    link.click();
+    // The browser may still be reading it
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    if (messageText() === notice) showMessage("");
+  } catch (error) {
+    showMessage(`Saving the image failed: ${error.message ?? error}`, true, isLost ? RELOAD : CLOSE);
+  }
+  busy = false;
+  // Freeing the large image takes time, which says nothing about the next ones
+  isFirst = true;
+  // Back to the size of the view
+  change(() => {});
+}
+
+element("save-menu").addEventListener("beforetoggle", () => {
+  for (const button of element("save-menu").querySelectorAll("button")) {
+    button.textContent = imageSize(Number(button.value)).join(" × ");
+  }
+});
+element("save-menu").addEventListener("click", ({ target }) => {
+  if (target.matches("button")) saveImage(Number(target.value));
+});
+
+// ---- The view cube
+
+// The turn that is going on, until it is done or something else moves the camera
+let turn;
+
+/// Turns the camera to the given angles over a short time.
+function turnTo(yaw, pitch) {
+  const current = {};
+  turn = current;
+  const time = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : TURN_TIME;
+  const start = performance.now();
+  let from;
+  const step = (viewer) => {
+    if (turn !== current) return;
+    from ??= viewer.angles();
+    if (!from) return;
+    const done = time > 0 ? Math.min(1, (performance.now() - start) / time) : 1;
+    // Slower at the start and the end
+    const part = done * done * (3 - 2 * done);
+    viewer.setAngles(from[0] + (yaw - from[0]) * part, from[1] + (pitch - from[1]) * part);
+    if (done < 1) change(step);
+    else turn = undefined;
+  };
+  change(step);
+}
+
+const updateCube = createViewCube(element("view-cube"), {
+  turnTo,
+  orbit: (dx, dy) => {
+    turn = undefined;
+    change((viewer) => viewer.orbit(-dx, dy));
+  },
+});
+
+// ---- The section view
+
+// Points to the side that is cut off, unless the other side is chosen
+let sectionNormal;
+// More exact than the slider, so that the plane can go right through a point
+let sectionPosition = 0.5;
+const sectionPlane = element("section-menu").elements.plane;
+const sectionInputs = ["x", "y", "z"].map((axis) => element(`section-${axis}`));
+// A plane through a face on the outside cuts nothing off
+const OUTERMOST = 0.995;
+
+/// Shows the controls for the section only while there is one.
+function showSection() {
+  const isOn = sectionPlane.value !== "";
+  element("section-settings").hidden = !isOn;
+  element("section-direction").hidden = sectionPlane.value !== "any";
+  element("section-button").classList.toggle("active", isOn);
+}
+
+function updateSection() {
+  for (const id of ["section-position", "section-flip"]) element(id).disabled = !sectionNormal;
+  if (!sectionNormal) {
+    change((viewer) => viewer.clearSection());
+    return;
+  }
+  // The plane stays where it is when the sides are swapped
+  const isFlipped = element("section-flip").checked;
+  const position = sectionPosition;
+  const normal = sectionNormal.map((value) => (isFlipped ? -value : value));
+  change((viewer) => viewer.setSection(...normal, isFlipped ? 1 - position : position));
+}
+
+function setSectionPosition(position) {
+  sectionPosition = position;
+  element("section-position").value = position;
+}
+
+/// Shows the direction in the fields, or leaves them empty without one.
+function showSectionNormal() {
+  // Adding 0 leaves no -0
+  sectionInputs.forEach((input, i) => (input.value = sectionNormal ? Number(sectionNormal[i].toFixed(4)) + 0 : ""));
+  sectionInputs[0].setCustomValidity("");
+}
+
+/// Cuts across a direction, through a point of the model.
+function cutAt(direction, point) {
+  change((viewer) => {
+    sectionNormal = direction;
+    showSectionNormal();
+    element("section-flip").checked = false;
+    const position = viewer.sectionPositionAt(...direction, point) ?? 0.5;
+    setSectionPosition(position > OUTERMOST ? 0.5 : position);
+    updateSection();
+  });
+}
+
+function resetSection() {
+  if (tool === "cut") setTool(undefined);
+  setSectionPosition(0.5);
+  sectionPlane.value = "";
+  showSection();
+  sectionNormal = undefined;
+  // After those that were chosen while the file was loading
+  updateSection();
+}
+
+element("section-menu").addEventListener("change", ({ target }) => {
+  showSection();
+  if (target.value === "any") {
+    // The current section stays until there is another direction
+    showSectionNormal();
+    updateSection();
+    element("section-menu").hidePopover();
+    setTool("cut");
+    return;
+  }
+  if (tool === "cut") setTool(undefined);
+  setSectionPosition(0.5);
+  element("section-flip").checked = false;
+  if (target.value === "view") {
+    change((viewer) => {
+      sectionNormal = [...viewer.towardCamera()];
+      updateSection();
+    });
+    return;
+  }
+  sectionNormal = target.value ? target.value.split(",").map(Number) : undefined;
+  updateSection();
+});
+for (const input of sectionInputs) {
+  input.addEventListener("input", () => {
+    const vector = sectionInputs.map((input) => Number(input.value));
+    const isZero = vector.every((value) => value === 0);
+    sectionInputs[0].setCustomValidity(isZero ? "The direction needs a length" : "");
+    if (!sectionInputs.every((input) => input.validity.valid)) return;
+    sectionNormal = vector;
+    updateSection();
+  });
+}
+element("section-settings").addEventListener("submit", (event) => event.preventDefault());
+element("section-position").addEventListener("input", ({ target }) => {
+  sectionPosition = Number(target.value);
+  updateSection();
+});
+element("section-flip").addEventListener("change", updateSection);
+element("section-filled").addEventListener("change", ({ target }) => {
+  change((viewer) => viewer.setSectionFilled(target.checked));
+});
+
+// ---- The build platform
+
+const platformInputs = ["width", "depth", "height", "radius", "origin"];
+const platformInput = (name) => element(`platform-${name}`);
+
+/// Shows the platform with the sizes that were entered. Wrong ones are marked, and change nothing.
+function updatePlatform() {
+  const shape = element("platform").value;
+  element("platform-settings").hidden = !shape;
+  element("platform-width-name").textContent = shape === "cylinder" ? "Diameter" : "Width";
+  // What is hidden must not be checked
+  for (const [name, isUsed] of [["depth", shape !== "cylinder"], ["radius", shape === "rounded"]]) {
+    element(`platform-${name}-label`).hidden = !isUsed;
+    platformInput(name).disabled = !isUsed;
+  }
+  if (!shape) {
+    change((viewer) => viewer.clearPlatform());
+  } else if (element("platform-settings").checkValidity()) {
+    const [width, depth, height, radius] = platformInputs.map((name) => Number(platformInput(name).value));
+    const isCentered = platformInput("origin").value === "center";
+    change((viewer) => viewer.setPlatform(shape, width, depth, height, radius, isCentered));
+  } else {
+    return;
+  }
+  const values = platformInputs.map((name) => [name, platformInput(name).value]);
+  try {
+    localStorage.setItem("platform", JSON.stringify({ shape, ...Object.fromEntries(values) }));
+  } catch {
+    // It is only used until the page is closed then
+  }
+}
+
+try {
+  const stored = JSON.parse(localStorage.getItem("platform")) ?? {};
+  for (const name of platformInputs) {
+    if (stored[name]) platformInput(name).value = stored[name];
+  }
+  element("platform").value = stored.shape ?? "";
+} catch {
+  // Nothing useful was stored
+}
+// Lists have no choice for something else that was stored
+for (const list of [element("platform"), platformInput("origin")]) {
+  if (list.selectedIndex < 0) list.selectedIndex = 0;
+}
+let isCylinder = element("platform").value === "cylinder";
+updatePlatform();
+
+element("platform").addEventListener("change", ({ target }) => {
+  if (target.value && isCylinder !== (target.value === "cylinder")) {
+    // Where the origin usually is
+    isCylinder = !isCylinder;
+    platformInput("origin").value = isCylinder ? "center" : "corner";
+  }
+  updatePlatform();
+  // It can be much larger than the model
+  if (target.value) change((viewer) => viewer.fitPlatform());
+});
+platformInputs.forEach((name) => platformInput(name).addEventListener("input", updatePlatform));
+element("platform-fit").addEventListener("click", () => change((viewer) => viewer.fitPlatform()));
+element("platform-settings").addEventListener("submit", (event) => event.preventDefault());
+
+// ---- Light and dark
+
+const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+
+/// Gives the 3D view the colors of the page.
+function applyTheme() {
+  const theme = element("theme").value;
+  document.documentElement.dataset.theme = theme;
+  const isDark = theme === "dark" || (theme === "auto" && systemTheme.matches);
+  const background = getComputedStyle(document.body).backgroundColor.match(/\d+/g).map(Number);
+  // On surfaces, black lines are easy to see in both
+  const lines = isDark && !element("surface").checked ? [210, 210, 215] : [0, 0, 0];
+  change((viewer) => {
+    viewer.setBackground(...background.slice(0, 3));
+    viewer.setWireframeColor(...lines);
+  });
+}
+
+element("theme").value = document.documentElement.dataset.theme ?? "auto";
+// Something else may have been stored
+if (element("theme").selectedIndex < 0) element("theme").value = "auto";
+element("theme").addEventListener("change", ({ target }) => {
+  applyTheme();
+  try {
+    localStorage.setItem("theme", target.value);
+  } catch {
+    // It is only used until the page is closed then
+  }
+});
+systemTheme.addEventListener("change", applyTheme);
+element("surface").addEventListener("change", applyTheme);
+applyTheme();
+
+// ---- The canvas
+
+const pointers = new Map();
+// Where the pointer went down, until it moves too far for a click
+let click;
+
+/// Returns the middle of all fingers and how far they are apart.
+function grip() {
+  const points = [...pointers.values()];
+  const x = points.reduce((sum, p) => sum + p.x, 0) / points.length;
+  const y = points.reduce((sum, p) => sum + p.y, 0) / points.length;
+  const spread = points.length > 1
+    ? Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y)
+    : 0;
+  return { x, y, spread };
+}
+
+/// Returns a point as fractions of the height of the canvas, from its middle.
+function fromMiddle(x, y) {
+  const box = canvas.getBoundingClientRect();
+  return [
+    (x - box.left - box.width / 2) / box.height,
+    (box.top + box.height / 2 - y) / box.height,
+  ];
+}
+
+canvas.addEventListener("pointerdown", (event) => {
+  turn = undefined;
+  canvas.setPointerCapture(event.pointerId);
+  const isClick = pointers.size === 0 && event.button === 0;
+  click = isClick ? { x: event.clientX, y: event.clientY } : undefined;
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+});
+for (const type of ["pointerup", "pointercancel"]) {
+  canvas.addEventListener(type, (event) => {
+    pointers.delete(event.pointerId);
+    if (type === "pointerup" && click && tool) {
+      useToolAt(click.x, click.y);
+    } else if (type === "pointerup" && click && nodes.length > 0) {
+      selectAt(click.x, click.y, event.ctrlKey || event.metaKey);
+    }
+    click = undefined;
+  });
+}
+canvas.addEventListener("pointermove", (event) => {
+  if (tool && pointers.size === 0) hoverAt(event.clientX, event.clientY);
+  if (!pointers.has(event.pointerId)) return;
+  if (click && Math.hypot(event.clientX - click.x, event.clientY - click.y) < 4) return;
+  click = undefined;
+  const before = grip();
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  const after = grip();
+  const [dx, dy] = [after.x - before.x, after.y - before.y];
+
+  const moves = pointers.size > 1 || event.shiftKey || (event.buttons & 6) !== 0;
+  if (!moves) {
+    change((viewer) => viewer.orbit(-dx * 0.4, dy * 0.4));
+    return;
+  }
+  const height = canvas.clientHeight;
+  change((viewer) => viewer.pan(dx / height, -dy / height));
+  if (before.spread > 0 && after.spread > 0) {
+    const factor = after.spread / before.spread;
+    change((viewer) => viewer.zoom(factor, ...fromMiddle(after.x, after.y)));
+  }
+});
+canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+canvas.addEventListener("wheel", (event) => {
+  event.preventDefault();
+  const lines = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 30;
+  const factor = Math.exp(-event.deltaY * lines * 0.0015);
+  const point = fromMiddle(event.clientX, event.clientY);
+  change((viewer) => viewer.zoom(factor, ...point));
+}, { passive: false });
+canvas.addEventListener("pointerleave", () => {
+  hover = undefined;
+  if (!tool) return;
+  overlay().hover(undefined);
+  if (!busy) overlay().update(viewer);
+});
+canvas.addEventListener("dblclick", async () => {
+  if (tool) return;
+  // The clicks select something first
+  while (busy) await new Promise(requestAnimationFrame);
+  change((viewer) => viewer.fitSelection());
+});
+
+canvas.addEventListener("keydown", (event) => {
+  const step = 10;
+  const actions = {
+    ArrowLeft: (viewer) => viewer.orbit(step, 0),
+    ArrowRight: (viewer) => viewer.orbit(-step, 0),
+    ArrowUp: (viewer) => viewer.orbit(0, -step),
+    ArrowDown: (viewer) => viewer.orbit(0, step),
+    "+": (viewer) => viewer.zoom(1.25, 0, 0),
+    "-": (viewer) => viewer.zoom(0.8, 0, 0),
+    f: (viewer) => viewer.fitSelection(),
+  };
+  const layerStep = { PageUp: 1, PageDown: -1 }[event.key];
+  if (layerStep && layerHeights.length > 0) {
+    event.preventDefault();
+    moveLayer(layerStep);
+    return;
+  }
+  if (event.key === "Escape" && tool) {
+    // First the points, then the ruler itself
+    setTool(ruler.hasPoints() ? tool : undefined);
+    return;
+  }
+  if (event.key === "Escape") select(undefined, false);
+  const toolKey = { r: "measure", v: "indicate" }[event.key];
+  if (toolKey && !event.ctrlKey && !event.metaKey && layerHeights.length === 0) {
+    toggleTool(toolKey);
+    return;
+  }
+  const action = event.ctrlKey || event.metaKey ? undefined : actions[event.key];
+  if (action) {
+    event.preventDefault();
+    turn = undefined;
+    change(action);
+  }
+});
+
+document.addEventListener("dragover", (event) => event.preventDefault());
+document.addEventListener("drop", (event) => {
+  event.preventDefault();
+  if (event.dataTransfer.files[0]) openFile(event.dataTransfer.files[0]);
+});
+new ResizeObserver(() => change(() => {})).observe(canvas);
+
+// ---- About
+
+const about = element("about");
+element("about-button").addEventListener("click", () => about.showModal());
+about.addEventListener("click", (event) => {
+  // The backdrop belongs to the dialog, but is outside of its box
+  const box = about.getBoundingClientRect();
+  const isInside =
+    event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+  if (event.target === about && !isInside) about.close();
+});
+
+// ---- Start
+
+/// Tells why nothing can be drawn in this browser, or nothing if it can.
+async function findGpuProblem() {
+  if (!window.isSecureContext) {
+    return "Browsers only allow WebGPU on pages opened over HTTPS or from localhost. Open this page that way to use the viewer.";
+  }
+  if (!navigator.gpu) {
+    return "This browser does not support WebGPU, which the viewer needs. Use a current version of Chrome, Edge, Firefox or Safari.";
+  }
+  if (!(await navigator.gpu.requestAdapter().catch(() => null))) {
+    return "This browser supports WebGPU, but found no graphics card it can use. Check that hardware acceleration is on in its settings, and that the graphics driver is up to date.";
+  }
+  return undefined;
+}
+
+/// Turns off everything that needs the viewer. Only the message can still be used.
+function disablePage() {
+  for (const part of document.querySelectorAll("header > :not(#about-button), #tree-panel, #settings, #graph, #canvas")) part.inert = true;
+}
+
+// First, as the rest does not have to be downloaded without it
+const gpuProblem = await findGpuProblem();
+try {
+  if (gpuProblem) throw new Error(gpuProblem);
+  wasmModule = await WebAssembly.compileStreaming(fetch(new URL("pkg/threemf2_viewer_bg.wasm", import.meta.url)));
+  await init({ module_or_path: wasmModule });
+  element("about-version").textContent = `Version ${version()}`;
+  element("about-version").hidden = false;
+  resize(1);
+  viewer = await Viewer.create(canvas);
+  busy = false;
+  requestAnimationFrame(draw);
+
+  // For links to a file on the same server: ?file=path/to/model.3mf
+  const link = new URLSearchParams(location.search).get("file");
+  if (link) {
+    const url = new URL(link, location.href);
+    if (url.origin !== location.origin) throw new Error("only files of this server can be linked");
+    showMessage(`Downloading ${link}…`);
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`${link} cannot be loaded (${response.status})`);
+    const name = url.pathname.split("/").pop();
+    openFile(new File([await response.blob()], name));
+  }
+} catch (error) {
+  if (!viewer) disablePage();
+  showMessage(`The viewer cannot start. ${error.message ?? error}`, true, viewer || gpuProblem ? undefined : RELOAD);
+}

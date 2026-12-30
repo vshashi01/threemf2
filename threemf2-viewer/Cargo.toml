@@ -1,0 +1,41 @@
+[package]
+name = "threemf2-viewer"
+version = "0.1.0"
+rust-version = "1.89"
+edition = "2024"
+license = "MIT or Apache-2.0"
+publish = false
+
+description = "3D viewer for 3MF files that runs in the browser, as an add-on to the threemf2 library"
+keywords = ["3MF", "CAD", "viewer", "webgpu", "wasm"]
+categories = ["graphics", "rendering", "wasm"]
+
+repository = "https://github.com/vshashi01/threemf2"
+readme = "README.md"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+threemf2 = { path = "../threemf2", default-features = false, features = ["package-read"] }
+threemf2-thumbnail = { path = "../threemf2-thumbnail", features = ["scene-parts"] }
+bytemuck = { version = "1.24.0", features = ["derive"] }
+glam = { version = "0.34.3", features = ["bytemuck"] }
+lyon_tessellation = { version = "1.0.20" }
+thiserror = { version = "2.0.21" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "webgpu"] }
+wasm-bindgen = { version = "0.2.131" }
+js-sys = { version = "0.3" }
+wasm-bindgen-futures = { version = "0.4" }
+web-sys = { version = "0.3.108", features = ["HtmlCanvasElement", "console"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan"] }
+
+[dev-dependencies]
+threemf2 = { path = "../threemf2", features = ["package-write"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+pollster = { version = "0.4.0" }
+pretty_assertions = { version = "1.4.1" }

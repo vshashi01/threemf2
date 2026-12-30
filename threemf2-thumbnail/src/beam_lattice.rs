@@ -29,7 +29,7 @@ pub struct BeamLatticeSurface {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Shape {
+pub enum Shape {
     Ball {
         center: Vec3,
         radius: f32,
@@ -45,17 +45,17 @@ enum Shape {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Beam {
-    start: Vec3,
+pub struct Beam {
+    pub start: Vec3,
     /// Direction from the start to the end, normalized.
-    axis: Vec3,
-    length: f32,
-    radii: [f32; 2],
-    caps: [Cap; 2],
+    pub axis: Vec3,
+    pub length: f32,
+    pub radii: [f32; 2],
+    pub caps: [Cap; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cap {
+pub enum Cap {
     Butt,
     Sphere,
     Hemisphere,
@@ -72,9 +72,27 @@ impl From<&CapMode> for Cap {
 }
 
 impl BeamLatticeSurface {
+    /// Returns the beams and balls, which are the items of the [`Self::tree`].
+    #[doc(hidden)]
+    pub fn shapes(&self) -> &[Shape] {
+        &self.shapes
+    }
+
+    #[doc(hidden)]
+    pub fn tree(&self) -> &Bvh {
+        &self.tree
+    }
+
+    /// Returns the palette and the properties of each of the shapes, if the lattice has colors.
+    #[doc(hidden)]
+    pub fn paints(&self) -> Option<(&LatticePalette, &[LatticePaint])> {
+        Some((self.palette.as_ref()?, &self.paints))
+    }
+
     /// Returns a box around the lattice, placed with `transform`. It is tighter than the box around
     /// the transformed [`bounds`](ImplicitSurface::bounds).
-    pub(crate) fn bounding_box(&self, transform: &Mat4) -> BoundingBox {
+    #[doc(hidden)]
+    pub fn bounding_box(&self, transform: &Mat4) -> BoundingBox {
         // How far a ball with a radius of 1 reaches along each axis
         let reach = Vec3::from_array([0, 1, 2].map(|i| transform.row(i).truncate().length()));
         let mut bounds = BoundingBox::default();

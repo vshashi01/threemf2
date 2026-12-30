@@ -49,12 +49,12 @@ impl Aabb {
 }
 
 #[derive(Debug, Clone)]
-struct Node {
-    bounds: Aabb,
+pub struct Node {
+    pub bounds: Aabb,
     /// First item of a leaf, or first of the two children, which are next to each other.
-    first: u32,
+    pub first: u32,
     /// Number of items of a leaf, 0 for a node with children.
-    count: u32,
+    pub count: u32,
 }
 
 /// The tree. It refers to items by their position after sorting, see [`Bvh::build`].
@@ -69,18 +69,16 @@ impl Bvh {
     /// Also returns the order the items have to be stored in: the item at position `i` is the one
     /// with the original index `order[i]`.
     pub fn build(boxes: &[Aabb]) -> (Self, Vec<u32>) {
-        let mut order: Vec<u32> = (0..boxes.len() as u32).collect();
-        let bounds_of = |items: &[u32]| {
-            items.iter().fold(Aabb::EMPTY, |bounds, &item| {
-                bounds.union(&boxes[item as usize])
-            })
+        // The centers are next to their items, as looking them up in the boxes is slow for many items
+        let mut items: Vec<(Vec3, u32)> = boxes.iter().map(Aabb::center).zip(0..).collect();
+        // The bounds follow at the end
+        let node = |first, count| Node {
+            bounds: Aabb::EMPTY,
+            first,
+            count,
         };
 
-        let mut nodes = vec![Node {
-            bounds: bounds_of(&order),
-            first: 0,
-            count: order.len() as u32,
-        }];
+        let mut nodes = vec![node(0, items.len() as u32)];
         let mut open = vec![0];
         while let Some(index) = open.pop() {
             let Node { first, count, .. } = nodes[index];
@@ -88,39 +86,45 @@ impl Bvh {
                 continue;
             }
 
-            let items = &mut order[first as usize..(first + count) as usize];
+            let items = &mut items[first as usize..(first + count) as usize];
             let mut centers = Aabb::EMPTY;
-            for &item in items.iter() {
-                centers.include(boxes[item as usize].center());
+            for (center, _) in items.iter() {
+                centers.include(*center);
             }
             let axis = (centers.max - centers.min).max_position();
             let half = items.len() / 2;
-            items.select_nth_unstable_by(half, |&a, &b| {
-                let key = |item: u32| boxes[item as usize].center()[axis];
-                key(a).total_cmp(&key(b))
-            });
+            items.select_nth_unstable_by(half, |(a, _), (b, _)| a[axis].total_cmp(&b[axis]));
 
-            let (left, right) = items.split_at(half);
             let child = nodes.len() as u32;
-            let children = [
-                Node {
-                    bounds: bounds_of(left),
-                    first,
-                    count: half as u32,
-                },
-                Node {
-                    bounds: bounds_of(right),
-                    first: first + half as u32,
-                    count: count - half as u32,
-                },
-            ];
-            nodes.extend(children);
+            let half = half as u32;
+            nodes.extend([node(first, half), node(first + half, count - half)]);
             nodes[index].first = child;
             nodes[index].count = 0;
             open.extend([child as usize, child as usize + 1]);
         }
 
+        // Children come after their parents
+        for index in (0..nodes.len()).rev() {
+            let Node { first, count, .. } = nodes[index];
+            let first = first as usize;
+            nodes[index].bounds = if count == 0 && !items.is_empty() {
+                nodes[first].bounds.union(&nodes[first + 1].bounds)
+            } else {
+                items[first..first + count as usize]
+                    .iter()
+                    .fold(Aabb::EMPTY, |bounds, (_, item)| {
+                        bounds.union(&boxes[*item as usize])
+                    })
+            };
+        }
+
+        let order = items.into_iter().map(|(_, item)| item).collect();
         (Self { nodes }, order)
+    }
+
+    /// Returns all nodes, starting with the root.
+    pub fn nodes(&self) -> &[Node] {
+        &self.nodes
     }
 
     /// Returns the box around all items.

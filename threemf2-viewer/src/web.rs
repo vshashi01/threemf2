@@ -1,0 +1,1113 @@
+//! The viewer as a JavaScript class, see `web/main.js` for a page that uses it.
+
+use std::io::Cursor;
+use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use glam::{Vec2, Vec3};
+use threemf2::model::domain::boolean::BooleanOperation;
+use threemf2::model::domain::model::Unit;
+use threemf2::model::domain::types::Color;
+use threemf2::package::ThreemfPackage;
+use threemf2_thumbnail::Scene;
+use wasm_bindgen::prelude::*;
+use web_sys::HtmlCanvasElement;
+
+use crate::{
+    Camera, Content, DirectionKind, Error, Graph, GraphNodeKind, LayerKind, LineColors,
+    NodeDetails, NodeRole, ObjectInfo, ObjectTree, Platform, PlatformOrigin, PlatformShape,
+    Renderer, SceneBounds, SceneBox, SceneData, Section, Selection, SelectionMode, Settings,
+    ShaderSurface, Shown, has_slices, has_toolpaths, list_objects, list_problems, request_device,
+};
+
+/// A strong blue, which is easy to tell from the default color of meshes.
+const SUPPORT_COLOR: [u8; 3] = [0, 60, 255];
+
+const OPEN_EDGE_COLOR: [u8; 3] = [255, 225, 0];
+
+/// Red, as it is common in software for 3D printing. Thumbnails use gray.
+const BACK_FACE_COLOR: [u8; 3] = [220, 30, 30];
+
+/// Returns the version of this crate.
+#[wasm_bindgen]
+pub fn version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// How long the axes at the origin are on the page.
+const AXES_LENGTH: f32 = 70.0;
+
+/// How near a corner has to be to measure from there, in pixels of the page.
+const SNAP_DISTANCE: f32 = 10.0;
+
+/// Easy to see on light and dark backgrounds.
+const GRID_COLOR: [u8; 3] = [128, 128, 128];
+
+/// Shows 3MF files in a canvas. Nothing is drawn until `render` is called.
+#[wasm_bindgen]
+pub struct Viewer {
+    canvas: HtmlCanvasElement,
+    surface: wgpu::Surface<'static>,
+    configuration: wgpu::SurfaceConfiguration,
+    renderer: Renderer,
+    camera: Option<Camera>,
+    /// The last angles, to look at the next thing from there.
+    angles: Option<Vec<f32>>,
+    /// Why the browser took the GPU away, once it did.
+    lost: Arc<Mutex<Option<String>>>,
+    unit: Unit,
+    tree: ObjectTree,
+    /// More about the nodes of the tree.
+    details: Vec<NodeDetails>,
+    selection: Selection,
+    /// Boxes around the nodes of the tree, to look at them.
+    boxes: Vec<SceneBox>,
+    bounds: Option<SceneBounds>,
+    /// The slices or toolpaths, if they are shown.
+    layers: Option<Layers>,
+    /// The normal and position of the section view.
+    section: Option<([f32; 3], f32)>,
+    is_section_filled: bool,
+    /// The build platform in millimeters.
+    platform: Option<Platform>,
+    /// Whether a single object is shown, in its own coordinates.
+    shows_object: bool,
+    perspective: bool,
+    /// Whether everything was fitted into the view, and it was not moved or zoomed since.
+    is_fitted: bool,
+    settings: Settings,
+}
+
+/// What the page needs to know about the layers.
+struct Layers {
+    kind: LayerKind,
+    heights: Vec<f64>,
+    notes: Vec<String>,
+    legends: [Vec<crate::LegendEntry>; 3],
+}
+
+impl From<Error> for JsValue {
+    fn from(error: Error) -> Self {
+        JsError::new(&error.to_string()).into()
+    }
+}
+
+#[wasm_bindgen(start)]
+fn start() {
+    std::panic::set_hook(Box::new(|info| {
+        web_sys::console::error_1(&info.to_string().into());
+    }));
+}
+
+#[wasm_bindgen]
+impl Viewer {
+    /// Creates a viewer for a canvas. Fails if the browser has no WebGPU.
+    pub async fn create(canvas: HtmlCanvasElement) -> Result<Viewer, JsValue> {
+        let no_gpu = |error: &dyn std::fmt::Display| Error::NoGpu(error.to_string());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let surface = instance
+            .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+            .map_err(|error| no_gpu(&error))?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| no_gpu(&error))?;
+        let (device, queue) = request_device(&adapter).await?;
+
+        let lost = Arc::new(Mutex::new(None));
+        let set_lost = Arc::clone(&lost);
+        device.set_device_lost_callback(move |_, reason| {
+            *set_lost.lock().unwrap_or_else(PoisonError::into_inner) = Some(reason);
+        });
+
+        let (width, height) = (canvas.width().max(1), canvas.height().max(1));
+        let mut configuration = surface
+            .get_default_config(&adapter, width, height)
+            .ok_or_else(|| no_gpu(&"the canvas cannot be used"))?;
+        configuration.format = configuration.format.remove_srgb_suffix();
+        surface.configure(&device, &configuration);
+
+        Ok(Self {
+            canvas,
+            surface,
+            renderer: Renderer::new(device, queue, configuration.format),
+            configuration,
+            camera: None,
+            angles: None,
+            lost,
+            unit: Unit::default(),
+            tree: ObjectTree::default(),
+            details: Vec::new(),
+            selection: Selection::default(),
+            boxes: Vec::new(),
+            bounds: None,
+            layers: None,
+            section: None,
+            is_section_filled: true,
+            platform: None,
+            shows_object: false,
+            perspective: false,
+            is_fitted: true,
+            settings: Settings {
+                transparency: true,
+                back_face_color: BACK_FACE_COLOR,
+                support_color: Some(SUPPORT_COLOR),
+                open_edge_color: Some(OPEN_EDGE_COLOR),
+                origin_axes: Some(AXES_LENGTH),
+                ..Default::default()
+            },
+        })
+    }
+
+    /// Shows what a `Loader` prepared, given by the `description` and `words` of its result.
+    ///
+    /// Fails without changing anything if it is larger than the GPU allows. If the graphics memory is full, nothing
+    /// is shown anymore.
+    pub async fn show(&mut self, description: Vec<u8>, words: Vec<u32>) -> Result<(), JsValue> {
+        let content = Content::from_parts(&description, words)
+            .ok_or_else(|| JsError::new("the content is from another version of the viewer"))?;
+        self.show_content(content).await
+    }
+
+    /// Returns the top of every layer that is shown, from the bottom up. It is empty for other modes.
+    #[wasm_bindgen(js_name = layerHeights)]
+    pub fn layer_heights(&self) -> Vec<f64> {
+        let layers = self.layers.as_ref();
+        layers.map_or(vec![], |layers| layers.heights.clone())
+    }
+
+    /// Returns what is missing from the layers, as texts for the user.
+    #[wasm_bindgen(js_name = layerNotes)]
+    pub fn layer_notes(&self) -> Vec<String> {
+        let layers = self.layers.as_ref();
+        layers.map_or(vec![], |layers| layers.notes.clone())
+    }
+
+    /// Draws the layers from `first` to `last`, which stands out from the others.
+    #[wasm_bindgen(js_name = setLayers)]
+    pub fn set_layers(&mut self, first: usize, last: usize) {
+        self.settings.layers.first = first;
+        self.settings.layers.last = last;
+    }
+
+    /// Sets what the colors of toolpaths stand for: `profile`, `laser` or `kind`.
+    #[wasm_bindgen(js_name = setLineColors)]
+    pub fn set_line_colors(&mut self, colors: &str) -> Result<(), JsValue> {
+        self.settings.layers.line_colors = match colors {
+            "profile" => LineColors::Profile,
+            "laser" => LineColors::Laser,
+            "kind" => LineColors::Kind,
+            _ => return Err(JsError::new("the colors are not profile, laser or kind").into()),
+        };
+        Ok(())
+    }
+
+    /// Returns what the colors of the toolpaths stand for, as an array of `{ name, color }` with colors
+    /// for CSS. It is empty if there are none.
+    pub fn legend(&self) -> js_sys::Array {
+        let layers = self.layers.as_ref();
+        let layers = layers.filter(|layers| layers.kind == LayerKind::Toolpaths);
+        let legend =
+            layers.map(|layers| &layers.legends[self.settings.layers.line_colors as usize]);
+        let entry = |entry: &crate::LegendEntry| {
+            let [r, g, b] = entry.color;
+            js_object([
+                ("name", entry.name.as_str().into()),
+                ("color", format!("rgb({r}, {g}, {b})").into()),
+            ])
+        };
+        legend.into_iter().flatten().map(entry).collect()
+    }
+
+    /// Shows an implicit surface given by WGSL code with a function
+    /// `surface_value(p: vec3f) -> f32`, which is negative inside the solid.
+    ///
+    /// `min` and `max` are the corners of the box to search. `maxSlope` is the most the value can change
+    /// per unit of distance, if known.
+    #[wasm_bindgen(js_name = loadSurface)]
+    pub async fn load_surface(
+        &mut self,
+        wgsl: String,
+        min: Vec<f32>,
+        max: Vec<f32>,
+        max_slope: Option<f32>,
+    ) -> Result<(), JsValue> {
+        let corner = |corner: Vec<f32>| <[f32; 3]>::try_from(corner);
+        let (Ok(min), Ok(max)) = (corner(min), corner(max)) else {
+            return Err(Error::InvalidBounds.into());
+        };
+        let mut surface = ShaderSurface::new(wgsl, min, max);
+        if let Some(slope) = max_slope {
+            surface = surface.with_max_slope(slope);
+        }
+        let data = SceneData::new(&Scene::new(), &[surface])?;
+        self.show_content(Content {
+            shown: Shown::Scene(data),
+            unit: Unit::default(),
+            is_object: false,
+            details: Vec::new(),
+        })
+        .await
+    }
+
+    /// Returns the tree of the objects that are shown, as an array of
+    /// `{ name, kind, description, role, depth, openEdges, id, part }`. `id` and `part` are those of the graph.
+    ///
+    /// Every node is followed by the ones inside of it, whose `depth` is larger. The `role` is `item`,
+    /// `component`, `base` or `operand`. Other functions take the position in this array for a node.
+    pub fn tree(&self) -> js_sys::Array {
+        let node = |node: &crate::TreeNode| {
+            let object = &node.object;
+            let name = match &object.name {
+                Some(name) => name.clone(),
+                None => format!("Object {}", object.id),
+            };
+            let role = match node.role {
+                NodeRole::Item => "item",
+                NodeRole::Component => "component",
+                NodeRole::Base => "base",
+                NodeRole::Operand => "operand",
+            };
+            js_object([
+                ("name", name.into()),
+                ("kind", object.kind_text().into()),
+                ("description", object.to_string().into()),
+                ("role", role.into()),
+                ("depth", (node.depth as u32).into()),
+                ("openEdges", (node.open_edges as u32).into()),
+                ("id", object.id.into()),
+                ("part", object.part.as_ref().map(ToString::to_string).into()),
+            ])
+        };
+        self.tree.nodes().iter().map(node).collect()
+    }
+
+    /// Outlines nodes of the tree with everything inside of them, instead of those before.
+    pub fn select(&mut self, nodes: Vec<usize>) {
+        self.selection.selected = nodes.into_iter().collect();
+        self.renderer.select(&self.tree, &self.selection);
+    }
+
+    /// Returns what is known about the selected nodes, or nothing if there are none.
+    ///
+    /// The result always has `vertices`, `triangles`, `beams`, `balls` and `openEdges` of everything in the
+    /// nodes, and their `size` along the axes as they are placed, unless they are empty. For a single node
+    /// there are also `id`, `metadata` as an array of names and values, and `part`, `partNumber`, `uuid`,
+    /// `material` and `operation` if the file has them.
+    #[wasm_bindgen(js_name = selectionDetails)]
+    pub fn selection_details(&self) -> Option<js_sys::Object> {
+        let nodes = &self.selection.selected;
+        let first = self.tree.nodes().get(*nodes.first()?)?;
+        let (counts, open_edges) = self.tree.counts(nodes);
+        let number = |count: usize| JsValue::from(count as f64);
+        let size = self.tree.bounds(nodes, &self.boxes).map(|(min, max)| {
+            let size = (max - min).to_array().map(JsValue::from);
+            js_sys::Array::from_iter(size)
+        });
+        let details = js_object([
+            ("vertices", number(counts.vertices)),
+            ("triangles", number(counts.triangles)),
+            ("beams", number(counts.beams)),
+            ("balls", number(counts.balls)),
+            ("openEdges", number(open_edges)),
+            ("size", size.into()),
+        ]);
+        if nodes.len() > 1 {
+            return Some(details);
+        }
+
+        let object = &first.object;
+        let known = self.details.get(*nodes.first()?);
+        let NodeDetails {
+            part_number,
+            metadata,
+            material,
+        } = known.cloned().unwrap_or_default();
+        let metadata = metadata.into_iter().map(|(name, value)| {
+            js_sys::Array::from_iter([JsValue::from(name), JsValue::from(value)])
+        });
+        let operation = object.operation.map(|operation| match operation {
+            BooleanOperation::Union => "union",
+            BooleanOperation::Difference => "difference",
+            BooleanOperation::Intersection => "intersection",
+        });
+        let single = js_object([
+            ("id", object.id.into()),
+            ("part", object.part.as_ref().map(ToString::to_string).into()),
+            ("partNumber", part_number.into()),
+            ("uuid", object.uuid.clone().into()),
+            ("material", material.into()),
+            ("operation", operation.into()),
+            ("metadata", js_sys::Array::from_iter(metadata).into()),
+        ]);
+        Some(js_sys::Object::assign(&details, &single))
+    }
+
+    /// Hides nodes of the tree with everything inside of them, and shows all others.
+    pub fn hide(&mut self, nodes: Vec<usize>) {
+        self.selection.hidden = nodes.into_iter().collect();
+        self.renderer.select(&self.tree, &self.selection);
+    }
+
+    /// Makes nodes of the tree see-through with everything inside of them, and all others solid.
+    #[wasm_bindgen(js_name = setSeeThrough)]
+    pub fn set_see_through(&mut self, nodes: Vec<usize>) {
+        self.selection.see_through = nodes.into_iter().collect();
+        self.renderer.select(&self.tree, &self.selection);
+    }
+
+    /// Cuts the scene open with a plane. Its normal `(x, y, z)` points to the side that is cut off, and
+    /// `position` goes from 0, where everything is cut off, to 1, where everything is left.
+    ///
+    /// It stays when another scene is shown.
+    #[wasm_bindgen(js_name = setSection)]
+    pub fn set_section(&mut self, x: f32, y: f32, z: f32, position: f32) {
+        self.section = Some(([x, y, z], position));
+        self.update_section();
+    }
+
+    /// Returns the `position` for `setSection` that puts the plane through a point in the coordinates of the file,
+    /// or nothing if the normal `(x, y, z)` has no length.
+    #[wasm_bindgen(js_name = sectionPositionAt)]
+    pub fn section_position_at(&self, x: f32, y: f32, z: f32, point: &[f32]) -> Option<f32> {
+        let point = point.try_into().ok()?;
+        Section::position_at(&self.bounds?, [x, y, z], point)
+    }
+
+    /// Closes solids with a flat face where the section cuts them, or leaves them open to show their inside.
+    #[wasm_bindgen(js_name = setSectionFilled)]
+    pub fn set_section_filled(&mut self, enable: bool) {
+        self.is_section_filled = enable;
+        self.update_section();
+    }
+
+    #[wasm_bindgen(js_name = clearSection)]
+    pub fn clear_section(&mut self) {
+        self.section = None;
+        self.update_section();
+    }
+
+    /// Returns the direction from the scene to the camera, for a section across the view.
+    #[wasm_bindgen(js_name = towardCamera)]
+    pub fn toward_camera(&self) -> Vec<f32> {
+        let toward = self.camera.map_or(Vec3::Z, |camera| camera.toward());
+        toward.to_array().to_vec()
+    }
+
+    /// Hides everything that is not selected, as long as something is.
+    #[wasm_bindgen(js_name = setOnlySelected)]
+    pub fn set_only_selected(&mut self, enable: bool) {
+        self.selection.only_selected = enable;
+        self.renderer.select(&self.tree, &self.selection);
+    }
+
+    /// Returns the node of the tree at a point of the canvas, or nothing for the background. The point is
+    /// given by fractions of its size, from the top left corner.
+    ///
+    /// `mode` is `item` for the whole item of the build, `object` for the mesh, beam lattice or boolean
+    /// shape, or `part` for the base or operand of a boolean shape.
+    pub async fn pick(&mut self, x: f32, y: f32, mode: &str) -> Result<Option<usize>, JsValue> {
+        let mode = match mode {
+            "item" => SelectionMode::Item,
+            "object" => SelectionMode::Object,
+            "part" => SelectionMode::Part,
+            _ => return Err(JsError::new("the mode is not item, object or part").into()),
+        };
+        let Some(camera) = &self.camera else {
+            return Ok(None);
+        };
+        let size = [self.canvas.width(), self.canvas.height()];
+        let pixel = [x * size[0] as f32, y * size[1] as f32].map(|position| position as u32);
+        let picked = self
+            .renderer
+            .pick(size, camera, &self.settings, pixel)
+            .await?;
+        Ok(picked.map(|node| self.tree.to_select(node, mode)))
+    }
+
+    /// Returns the point of the surface at a point of the canvas as `{ position, isCorner }`, or nothing for the
+    /// background. The position is in the coordinates of the file, and is exactly a corner of a mesh if there is
+    /// one next to it. `x` and `y` are those of `pick`.
+    #[wasm_bindgen(js_name = pickPoint)]
+    pub async fn pick_point(&mut self, x: f32, y: f32) -> Result<JsValue, JsValue> {
+        let Some(camera) = &self.camera else {
+            return Ok(JsValue::UNDEFINED);
+        };
+        let size = [self.canvas.width(), self.canvas.height()];
+        let pixel = [x * size[0] as f32, y * size[1] as f32].map(|position| position as u32);
+        let snap = SNAP_DISTANCE * self.canvas_scale();
+        let point = self
+            .renderer
+            .pick_point(size, camera, &self.settings, pixel, snap)
+            .await?;
+        Ok(point.map_or(JsValue::UNDEFINED, |point| {
+            let position = js_sys::Float32Array::from(&point.position.to_array()[..]);
+            js_object([
+                ("position", position.into()),
+                ("isCorner", point.is_corner.into()),
+            ])
+            .into()
+        }))
+    }
+
+    /// Returns the normal of the surface at a point of the canvas as `{ position, direction }`, or nothing for the
+    /// background. That of an implicit surface is its gradient. The direction has a length of 1 and points to the
+    /// side that the camera is on. `x` and `y` are those of `pick`.
+    #[wasm_bindgen(js_name = pickNormal)]
+    pub async fn pick_normal(&mut self, x: f32, y: f32) -> Result<JsValue, JsValue> {
+        self.pick_direction(x, y, DirectionKind::Normal).await
+    }
+
+    /// Returns the nearest edge of the triangle at a point of the canvas like `pickNormal`, with the 6 coordinates
+    /// of its ends as `edge`. Only meshes and boolean shapes of them have edges.
+    #[wasm_bindgen(js_name = pickEdge)]
+    pub async fn pick_edge(&mut self, x: f32, y: f32) -> Result<JsValue, JsValue> {
+        self.pick_direction(x, y, DirectionKind::Edge).await
+    }
+
+    /// Returns the yaw and pitch from which a direction points to the camera, for `setAngles`, or nothing if the
+    /// direction has no length.
+    #[wasm_bindgen(js_name = anglesToward)]
+    pub fn angles_toward(&self, x: f32, y: f32, z: f32) -> Option<Vec<f32>> {
+        let angles = self.camera.as_ref()?.angles_toward(Vec3::new(x, y, z))?;
+        Some(angles.to_vec())
+    }
+
+    /// Lets the camera turn around the depth of a point in the coordinates of the file, so that the point stays in
+    /// view.
+    #[wasm_bindgen(js_name = turnAround)]
+    pub fn turn_around(&mut self, x: f32, y: f32, z: f32) {
+        if let Some(camera) = &mut self.camera {
+            camera.turn_around(Vec3::new(x, y, z));
+        }
+    }
+
+    /// Returns where points in the coordinates of the file are on the canvas, as fractions of its size from the
+    /// top left corner. Every point has 3 numbers and gets 2, which are `NaN` behind the camera.
+    pub fn project(&self, positions: &[f32]) -> Vec<f32> {
+        let (points, _) = positions.as_chunks::<3>();
+        let place = |point: &[f32; 3]| {
+            let camera = self.camera.as_ref();
+            camera.and_then(|camera| camera.project((*point).into(), self.aspect_ratio()))
+        };
+        let places = points.iter().map(place);
+        places
+            .flat_map(|place| place.unwrap_or(Vec2::NAN).to_array())
+            .collect()
+    }
+
+    /// Returns how much of the scene fits in the height of the canvas, in the unit of the file, or nothing without
+    /// a scene. With perspective, this is at the depth of the point that the camera turns around.
+    #[wasm_bindgen(js_name = visibleHeight)]
+    pub fn visible_height(&self) -> Option<f32> {
+        self.camera.as_ref().map(Camera::visible_height)
+    }
+
+    /// Returns the symbol of the unit that the file has.
+    pub fn unit(&self) -> String {
+        let symbol = match self.unit {
+            Unit::Micron => "µm",
+            Unit::Millimeter => "mm",
+            Unit::Centimeter => "cm",
+            Unit::Inch => "in",
+            Unit::Foot => "ft",
+            Unit::Meter => "m",
+        };
+        symbol.into()
+    }
+
+    /// Shows the selected nodes as large as possible, or everything if there are none.
+    #[wasm_bindgen(js_name = fitSelection)]
+    pub fn fit_selection(&mut self) {
+        let aspect_ratio = self.aspect_ratio();
+        let Some(camera) = &mut self.camera else {
+            return;
+        };
+        let around = self.tree.bounds(&self.selection.selected, &self.boxes);
+        self.is_fitted = around.is_none();
+        match around {
+            Some((min, max)) => camera.fit_box(min, max, aspect_ratio),
+            None => camera.fit(aspect_ratio),
+        }
+    }
+
+    /// Removes everything that is shown and frees its memory. The next thing is shown from the same angles.
+    pub fn clear(&mut self) {
+        self.renderer.clear();
+        self.forget();
+    }
+
+    /// Draws the scene in the size of the canvas.
+    pub fn render(&mut self) {
+        self.draw(0..self.settings.passes());
+    }
+
+    /// Draws one pass of an image, starting with 0, and shows the average of the passes so far. Returns
+    /// whether there are more, as set with `setSmoothing`. Start again when something changes.
+    #[wasm_bindgen(js_name = renderPass)]
+    pub fn render_pass(&mut self, pass: u32) -> bool {
+        self.draw(pass..pass + 1);
+        pass + 1 < self.settings.passes()
+    }
+
+    fn draw(&mut self, passes: Range<u32>) {
+        let Some(camera) = &self.camera else {
+            return;
+        };
+        let size = [self.canvas.width(), self.canvas.height()];
+        if size.contains(&0) {
+            return;
+        }
+        let configured = [self.configuration.width, self.configuration.height];
+        if size != configured {
+            [self.configuration.width, self.configuration.height] = size;
+            self.configure();
+        }
+
+        use wgpu::CurrentSurfaceTexture::{Lost, Outdated, Suboptimal, Success};
+        let texture = match self.surface.get_current_texture() {
+            Success(texture) | Suboptimal(texture) => texture,
+            Outdated | Lost => {
+                self.configure();
+                return;
+            }
+            _ => return,
+        };
+        let view = texture.texture.create_view(&Default::default());
+        let scale = self.canvas_scale();
+        let settings = Settings {
+            outline_width: (self.settings.outline_width * scale).max(1.0),
+            origin_axes: self.settings.origin_axes.map(|length| length * scale),
+            line_width: scale.max(1.0),
+            ..self.settings
+        };
+        for pass in passes {
+            self.renderer
+                .render_pass(&view, size, camera, &settings, pass);
+        }
+        self.renderer.queue().present(texture);
+    }
+
+    /// Makes the browser check now whether the GPU is done, see `finished`. Firefox otherwise only checks every
+    /// 100 ms.
+    #[wasm_bindgen(js_name = checkFinished)]
+    pub fn check_finished(&self) {
+        // Firefox checks whenever something is submitted, also if there is nothing in it
+        self.renderer.queue().submit([]);
+    }
+
+    /// Returns a promise for when the GPU is done with everything drawn so far.
+    pub fn finished(&self) -> js_sys::Promise {
+        js_sys::Promise::new(&mut |resolve, _| {
+            self.renderer.queue().on_submitted_work_done(move || {
+                // There is nothing to do if the page is gone
+                let _ = resolve.call0(&JsValue::UNDEFINED);
+            });
+        })
+    }
+
+    /// Returns a promise for whether the graphics memory was enough for the images since the last call. If not, they
+    /// can be empty, and a canvas with fewer pixels can help.
+    #[wasm_bindgen(js_name = checkMemory)]
+    pub fn check_memory(&mut self) -> js_sys::Promise {
+        let check = self.renderer.check_memory();
+        wasm_bindgen_futures::future_to_promise(async move { Ok(check.await.into()) })
+    }
+
+    /// Returns why the browser took the GPU away, or nothing if it did not. Only a new viewer can draw again then.
+    #[wasm_bindgen(js_name = lostReason)]
+    pub fn lost_reason(&self) -> Option<String> {
+        let lost = self.lost.lock();
+        lost.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Turns the camera around the scene, by angles in degrees.
+    pub fn orbit(&mut self, yaw: f32, pitch: f32) {
+        if let Some(camera) = &mut self.camera {
+            camera.orbit(yaw, pitch);
+        }
+    }
+
+    /// Moves the scene in the image, by fractions of the height of the canvas.
+    pub fn pan(&mut self, right: f32, up: f32) {
+        if let Some(camera) = &mut self.camera {
+            camera.pan(right, up);
+            self.is_fitted = false;
+        }
+    }
+
+    /// Makes everything larger by a factor. The given point stays where it is: (0, 0) is the middle of
+    /// the canvas, and 1 its height.
+    pub fn zoom(&mut self, factor: f32, x: f32, y: f32) {
+        if let Some(camera) = &mut self.camera {
+            camera.zoom(factor, Vec2::new(x, y));
+            self.is_fitted = false;
+        }
+    }
+
+    /// Shows the whole scene from the given angles in degrees. A yaw of 90 is the front view, and a
+    /// positive pitch looks down.
+    #[wasm_bindgen(js_name = setView)]
+    pub fn set_view(&mut self, yaw: f32, pitch: f32) {
+        let aspect_ratio = self.aspect_ratio();
+        if let Some(camera) = &mut self.camera {
+            camera.set_angles(yaw, pitch);
+            camera.fit(aspect_ratio);
+            self.is_fitted = true;
+        }
+    }
+
+    /// Returns the yaw and pitch of the camera in degrees, or nothing if nothing is shown.
+    pub fn angles(&self) -> Option<Vec<f32>> {
+        self.camera.map(|camera| camera.angles().to_vec())
+    }
+
+    /// Turns the camera around the scene to the given angles in degrees, see `setView`. If the
+    /// whole scene was fitted into the view, it still is, unless the view was moved or zoomed since.
+    #[wasm_bindgen(js_name = setAngles)]
+    pub fn set_angles(&mut self, yaw: f32, pitch: f32) {
+        if let Some(camera) = &mut self.camera {
+            camera.set_angles(yaw, pitch);
+            if self.is_fitted {
+                self.fit();
+            }
+        }
+    }
+
+    /// Shows the whole scene from the current angles.
+    pub fn fit(&mut self) {
+        let aspect_ratio = self.aspect_ratio();
+        if let Some(camera) = &mut self.camera {
+            camera.fit(aspect_ratio);
+            self.is_fitted = true;
+        }
+    }
+
+    #[wasm_bindgen(js_name = setPerspective)]
+    pub fn set_perspective(&mut self, enable: bool) {
+        self.perspective = enable;
+        if let Some(camera) = &mut self.camera {
+            camera.set_perspective(enable);
+        }
+    }
+
+    #[wasm_bindgen(js_name = setWireframe)]
+    pub fn set_wireframe(&mut self, enable: bool) {
+        self.settings.wireframe = enable;
+    }
+
+    #[wasm_bindgen(js_name = setSurface)]
+    pub fn set_surface(&mut self, enable: bool) {
+        self.settings.surface = enable;
+    }
+
+    #[wasm_bindgen(js_name = setModelColors)]
+    pub fn set_model_colors(&mut self, enable: bool) {
+        self.settings.model_colors = enable;
+    }
+
+    /// Returns whether a mesh that is shown is not manifold.
+    #[wasm_bindgen(js_name = hasOpenEdges)]
+    pub fn has_open_edges(&self) -> bool {
+        self.tree.has_open_edges()
+    }
+
+    /// Draws the edges that do not join exactly two triangles in yellow.
+    #[wasm_bindgen(js_name = setOpenEdges)]
+    pub fn set_open_edges(&mut self, enable: bool) {
+        self.settings.open_edge_color = enable.then_some(OPEN_EDGE_COLOR);
+    }
+
+    /// Draws arrows along the axes at the origin of the file.
+    #[wasm_bindgen(js_name = setAxes)]
+    pub fn set_axes(&mut self, enable: bool) {
+        self.settings.origin_axes = enable.then_some(AXES_LENGTH);
+    }
+
+    /// Draws an endless grid on the XY plane through the origin.
+    #[wasm_bindgen(js_name = setGrid)]
+    pub fn set_grid(&mut self, enable: bool) {
+        self.settings.grid_color = enable.then_some(GRID_COLOR);
+    }
+
+    /// Shows a build platform with its floor on the XY plane through the origin, except in `showObject`.
+    ///
+    /// The shape is `cuboid`, `rounded` for round corners, or `cylinder`, whose diameter is the width. All sizes
+    /// are in millimeters, whatever unit the file has. The origin is in the center of the floor or at its corner
+    /// with the smallest coordinates.
+    #[wasm_bindgen(js_name = setPlatform)]
+    pub fn set_platform(
+        &mut self,
+        shape: &str,
+        width: f32,
+        depth: f32,
+        height: f32,
+        corner_radius: f32,
+        is_centered: bool,
+    ) -> Result<(), JsValue> {
+        let shape = match shape {
+            "cuboid" => PlatformShape::Cuboid { width, depth },
+            "rounded" => PlatformShape::RoundedCuboid {
+                width,
+                depth,
+                corner_radius,
+            },
+            "cylinder" => PlatformShape::Cylinder { diameter: width },
+            _ => return Err(JsError::new("the shape is not cuboid, rounded or cylinder").into()),
+        };
+        let platform = Platform {
+            shape,
+            height,
+            origin: if is_centered {
+                PlatformOrigin::Center
+            } else {
+                PlatformOrigin::Corner
+            },
+        };
+        if !platform.is_valid() {
+            return Err(JsError::new("the sizes of the platform are not positive numbers").into());
+        }
+        self.platform = Some(platform);
+        self.update_platform();
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = clearPlatform)]
+    pub fn clear_platform(&mut self) {
+        self.platform = None;
+        self.update_platform();
+    }
+
+    /// Shows the whole build platform, together with the model.
+    #[wasm_bindgen(js_name = fitPlatform)]
+    pub fn fit_platform(&mut self) {
+        let aspect_ratio = self.aspect_ratio();
+        let shown = self.camera.as_mut().zip(self.settings.platform);
+        let Some((camera, platform)) = shown else {
+            return;
+        };
+        let Some(bounds) = self.bounds else {
+            return;
+        };
+        let (min, max) = platform.bounds();
+        let (min, max) = (min - bounds.center(), max - bounds.center());
+        let half_size = bounds.half_size();
+        camera.fit_box(min.min(-half_size), max.max(half_size), aspect_ratio);
+        self.is_fitted = false;
+    }
+
+    /// Returns whether something that is shown is a support.
+    #[wasm_bindgen(js_name = hasSupports)]
+    pub fn has_supports(&self) -> bool {
+        self.tree.has_supports()
+    }
+
+    /// Draws supports in blue instead of their own colors.
+    #[wasm_bindgen(js_name = setMarkSupports)]
+    pub fn set_mark_supports(&mut self, enable: bool) {
+        self.settings.support_color = enable.then_some(SUPPORT_COLOR);
+    }
+
+    /// Sets how much edges are smoothed, from 1 for not at all to 4. An image takes the square of it in
+    /// passes.
+    #[wasm_bindgen(js_name = setSmoothing)]
+    pub fn set_smoothing(&mut self, smoothing: u32) {
+        self.settings.smoothing = smoothing;
+    }
+
+    #[wasm_bindgen(js_name = setBackground)]
+    pub fn set_background(&mut self, r: u8, g: u8, b: u8) {
+        self.settings.background_color = [r, g, b];
+    }
+
+    #[wasm_bindgen(js_name = setWireframeColor)]
+    pub fn set_wireframe_color(&mut self, r: u8, g: u8, b: u8) {
+        self.settings.wireframe_color = [r, g, b];
+    }
+}
+
+/// Reads a 3MF file and prepares what to show of it. This can take long, so it is best done in a web worker,
+/// see `web/loader.js`.
+///
+/// The functions that prepare something return `{ description, words, problems }`. The first two are typed arrays
+/// for `Viewer.show`, whose buffers can be transferred. The others are texts for the user, see `problems`.
+#[wasm_bindgen]
+pub struct Loader {
+    package: ThreemfPackage,
+    objects: Vec<ObjectInfo>,
+}
+
+#[wasm_bindgen]
+impl Loader {
+    /// Reads a file.
+    #[wasm_bindgen(constructor)]
+    pub fn new(file: Vec<u8>) -> Result<Loader, JsValue> {
+        if !file.starts_with(b"PK") {
+            return Err(JsError::new("this is not a 3MF file").into());
+        }
+        let package =
+            ThreemfPackage::from_reader(Cursor::new(file), true).map_err(Error::Package)?;
+        let objects = list_objects(&package);
+        Ok(Self { package, objects })
+    }
+
+    /// Returns a description of every object in the file, also of those that are not in the build.
+    pub fn objects(&self) -> Vec<String> {
+        self.objects.iter().map(ToString::to_string).collect()
+    }
+
+    #[wasm_bindgen(js_name = hasSlices)]
+    pub fn has_slices(&self) -> bool {
+        has_slices(&self.package)
+    }
+
+    #[wasm_bindgen(js_name = hasToolpaths)]
+    pub fn has_toolpaths(&self) -> bool {
+        has_toolpaths(&self.package)
+    }
+
+    /// Returns what is ignored or shown differently than the file intends, as texts for the user.
+    pub fn problems(&self) -> Vec<String> {
+        list_problems(&self.package)
+    }
+
+    /// Returns everything in the file as `{ nodes, links }`, where links are the references between nodes.
+    ///
+    /// Nodes are `{ kind, name, description, details, colors, id, part, object }`. The `kind` is `build` for the first
+    /// one, or `object`, `colors`, `image`, `slices`, `toolpath`, `file` or `missing`. `object` is the position in
+    /// `objects`. Links are `{ source, user, role, count, places, isCircular }`, where `source` and `user` are the
+    /// positions of the nodes.
+    pub fn graph(&self) -> js_sys::Object {
+        let graph = Graph::new(&self.package);
+        let texts =
+            |values: Vec<String>| js_sys::Array::from_iter(values.iter().map(JsValue::from));
+        let nodes = graph.nodes.into_iter().map(|node| {
+            let kind = match node.kind {
+                GraphNodeKind::Build => "build",
+                GraphNodeKind::Object => "object",
+                GraphNodeKind::Colors => "colors",
+                GraphNodeKind::Image => "image",
+                GraphNodeKind::Slices => "slices",
+                GraphNodeKind::Toolpath => "toolpath",
+                GraphNodeKind::File => "file",
+                GraphNodeKind::Missing => "missing",
+            };
+            let details = node.details.into_iter();
+            let details = details.map(|(name, value)| texts(vec![name, value]));
+            js_object([
+                ("kind", kind.into()),
+                ("name", node.name.into()),
+                ("description", node.description.into()),
+                ("details", js_sys::Array::from_iter(details).into()),
+                (
+                    "colors",
+                    texts(node.colors.iter().map(Color::to_hex).collect()).into(),
+                ),
+                ("id", node.id.into()),
+                ("part", node.part.as_ref().map(ToString::to_string).into()),
+                ("object", node.object.map(|index| index as u32).into()),
+            ])
+        });
+        let nodes = js_sys::Array::from_iter(nodes);
+        let links = graph.links.into_iter().map(|link| {
+            js_object([
+                ("source", (link.source as u32).into()),
+                ("user", (link.user as u32).into()),
+                ("role", link.role.into()),
+                ("count", (link.count as u32).into()),
+                ("places", texts(link.places).into()),
+                ("isCircular", link.is_circular.into()),
+            ])
+        });
+        let links = js_sys::Array::from_iter(links);
+        js_object([("nodes", nodes.into()), ("links", links.into())])
+    }
+
+    /// Prepares the final result: everything in the build, placed, clipped and with boolean operations done.
+    pub fn build(&self) -> Result<js_sys::Object, JsValue> {
+        Ok(content_object(Content::from_build(&self.package)?))
+    }
+
+    /// Prepares the data of an object as it is stored: in its own coordinates, without clipping and with all
+    /// parts of boolean shapes. `index` is its position in `objects`.
+    pub fn object(&self, index: usize) -> Result<js_sys::Object, JsValue> {
+        let object = self.objects.get(index).ok_or(Error::Empty)?;
+        Ok(content_object(Content::from_object(&self.package, object)?))
+    }
+
+    /// Prepares the slices of everything in the build. There is no tree for them, and nothing to select.
+    pub fn slices(&self) -> Result<js_sys::Object, JsValue> {
+        Ok(content_object(Content::from_slices(&self.package)?))
+    }
+
+    /// Prepares the toolpaths of the build. There is no tree for them, and nothing to select.
+    pub fn toolpaths(&self) -> Result<js_sys::Object, JsValue> {
+        Ok(content_object(Content::from_toolpaths(&self.package)?))
+    }
+}
+
+fn content_object(content: Content) -> js_sys::Object {
+    let problems = content.problems().iter().map(JsValue::from);
+    let problems = js_sys::Array::from_iter(problems);
+    let (description, words) = content.into_parts();
+    js_object([
+        (
+            "description",
+            js_sys::Uint8Array::from(&description[..]).into(),
+        ),
+        ("words", js_sys::Uint32Array::from(&words[..]).into()),
+        ("problems", problems.into()),
+    ])
+}
+
+/// Creates a JavaScript object.
+fn js_object<const N: usize>(fields: [(&str, JsValue); N]) -> js_sys::Object {
+    let result = js_sys::Object::new();
+    for (key, value) in fields {
+        // This cannot fail for a new object
+        let _ = js_sys::Reflect::set(&result, &key.into(), &value);
+    }
+    result
+}
+
+impl Viewer {
+    /// Shows something from the angles of the last one, if there is one.
+    async fn show_content(&mut self, content: Content) -> Result<(), JsValue> {
+        let shown = match &content.shown {
+            Shown::Scene(data) => self.renderer.set_scene(data).await,
+            Shown::Layers(data) => self.renderer.set_layers(data).await,
+        };
+        if let Err(error) = shown {
+            if let Error::OutOfMemory(_) = error {
+                // The last one is gone too
+                self.forget();
+            }
+            return Err(error.into());
+        }
+
+        self.forget();
+        self.unit = content.unit;
+        self.shows_object = content.is_object;
+        self.details = content.details;
+        match content.shown {
+            Shown::Scene(data) => {
+                self.tree = data.tree().clone();
+                self.boxes = data.boxes().to_vec();
+                self.look_at(data.bounds());
+            }
+            Shown::Layers(data) => {
+                // All of them at first
+                self.set_layers(0, usize::MAX);
+                let colors = [LineColors::Profile, LineColors::Laser, LineColors::Kind];
+                self.layers = Some(Layers {
+                    kind: data.kind(),
+                    heights: data.heights().to_vec(),
+                    notes: data.notes().to_vec(),
+                    legends: colors.map(|colors| data.legend(colors).to_vec()),
+                });
+                self.look_at(data.bounds());
+            }
+        }
+        Ok(())
+    }
+
+    /// Forgets what is shown, except for the angles of the camera.
+    fn forget(&mut self) {
+        self.angles = self.angles().or(self.angles.take());
+        self.camera = None;
+        self.tree = ObjectTree::default();
+        self.details.clear();
+        self.boxes.clear();
+        self.layers = None;
+        self.bounds = None;
+    }
+
+    /// Points the camera at something new, which has nothing selected yet.
+    fn look_at(&mut self, bounds: &SceneBounds) {
+        let mut camera = Camera::around(bounds);
+        if let Some([yaw, pitch]) = self.angles.as_deref() {
+            camera.set_angles(*yaw, *pitch);
+        }
+        camera.set_perspective(self.perspective);
+        camera.fit(self.aspect_ratio());
+        self.camera = Some(camera);
+        self.is_fitted = true;
+        self.bounds = Some(*bounds);
+        self.update_section();
+        self.update_platform();
+        self.selection = Selection {
+            only_selected: self.selection.only_selected,
+            ..Default::default()
+        };
+    }
+
+    fn update_section(&mut self) {
+        let section = self.section.zip(self.bounds);
+        self.settings.section = section.map(|((normal, position), bounds)| Section {
+            is_filled: self.is_section_filled,
+            ..Section::new(&bounds, normal, position)
+        });
+    }
+
+    async fn pick_direction(
+        &self,
+        x: f32,
+        y: f32,
+        kind: DirectionKind,
+    ) -> Result<JsValue, JsValue> {
+        let Some(camera) = &self.camera else {
+            return Ok(JsValue::UNDEFINED);
+        };
+        let size = [self.canvas.width(), self.canvas.height()];
+        let pixel = [x * size[0] as f32, y * size[1] as f32].map(|position| position as u32);
+        let picked = self
+            .renderer
+            .pick_direction(size, camera, &self.settings, pixel, kind)
+            .await?;
+        let numbers = |values: &[f32]| js_sys::Float32Array::from(values);
+        Ok(picked.map_or(JsValue::UNDEFINED, |picked| {
+            let edge = picked
+                .edge
+                .map(|ends| numbers(&ends.map(|end| end.to_array()).concat()));
+            js_object([
+                ("position", numbers(&picked.position.to_array()).into()),
+                ("direction", numbers(&picked.direction.to_array()).into()),
+                ("edge", edge.into()),
+            ])
+            .into()
+        }))
+    }
+
+    /// Objects have coordinates of their own, which say nothing about their place on the platform.
+    fn update_platform(&mut self) {
+        let platform = self.platform.filter(|_| !self.shows_object);
+        let millimeters = match self.unit {
+            Unit::Micron => 0.001,
+            Unit::Millimeter => 1.0,
+            Unit::Centimeter => 10.0,
+            Unit::Inch => 25.4,
+            Unit::Foot => 304.8,
+            Unit::Meter => 1000.0,
+        };
+        self.settings.platform = platform.map(|platform| platform.scaled(1.0 / millimeters));
+    }
+
+    /// Returns how many pixels the canvas has for each one of the page: more on some screens, or fewer while the
+    /// camera moves.
+    fn canvas_scale(&self) -> f32 {
+        self.canvas.width() as f32 / self.canvas.client_width().max(1) as f32
+    }
+
+    fn configure(&self) {
+        self.surface
+            .configure(self.renderer.device(), &self.configuration);
+    }
+
+    fn aspect_ratio(&self) -> f32 {
+        self.canvas.width().max(1) as f32 / self.canvas.height().max(1) as f32
+    }
+}
