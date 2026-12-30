@@ -11,9 +11,8 @@ const SMOOTHING = 3;
 // While something moves, the image gets coarser until it can be drawn in this time
 const FRAME_TIME = 25;
 const SETTLE_TIME = 150;
-// More passes are drawn at once if the last ones took less than this. Firefox only tells every 100 ms
-// whether the GPU is done
-const PASS_TIME = 110;
+// How often to check whether the GPU is done, as Firefox does it too rarely
+const CHECK_TIME = 4;
 // How long the camera takes to turn to what was clicked on the cube
 const TURN_TIME = 300;
 // The browser prepares shaders when something is drawn with them for the first time. If an image takes
@@ -30,7 +29,7 @@ let lastChange = 0;
 let isSmooth = true;
 // The next pass of the smooth image. Each makes it smoother, and movements can start in between
 let pass = 0;
-// How many of them to draw at once
+// How many of them to draw at once. It grows while they take less than `FRAME_TIME`
 let passCount = 1;
 // The first image of a scene takes longer, as the browser prepares the shaders for it
 let isFirst = true;
@@ -59,6 +58,16 @@ function resize(scale) {
   }
 }
 
+/// Waits until the GPU is done with everything drawn so far.
+async function finished() {
+  let isDone = false;
+  const done = viewer.finished().then(() => (isDone = true));
+  while (!isDone) {
+    await Promise.race([done, new Promise((resolve) => setTimeout(resolve, CHECK_TIME))]);
+    if (!isDone) viewer.checkFinished();
+  }
+}
+
 async function draw() {
   const settled = performance.now() - lastChange > SETTLE_TIME;
   if (!busy && (changes.length > 0 || (settled && !isSmooth))) {
@@ -84,13 +93,13 @@ async function draw() {
       ruler.update(viewer);
       const isPerspective = element("perspective").checked;
       scaleRuler.update(viewer.visibleHeight(), canvas.clientHeight, viewer.unit(), isPerspective);
-      await viewer.finished();
+      await finished();
       if (element("message").textContent === NOTICE) showMessage("");
       const time = performance.now() - start;
       if (isFirst) {
         isFirst = false;
       } else if (smooth) {
-        passCount = time < PASS_TIME ? 2 * passCount : 1;
+        passCount = time < FRAME_TIME ? 2 * passCount : 1;
       } else {
         // The time grows with the number of pixels
         const factor = Math.sqrt(FRAME_TIME / Math.max(time, 1));
@@ -120,7 +129,7 @@ async function show(name, load, isNew = true) {
     // The first image can take a while. The message stays until then
     if (isNew) viewer.clearSection();
     viewer.render();
-    await viewer.finished();
+    await finished();
     if (isNew) resetSection();
     scale = 1;
     isFirst = true;

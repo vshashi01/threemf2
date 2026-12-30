@@ -531,6 +531,14 @@ impl Viewer {
         self.renderer.queue().present(texture);
     }
 
+    /// Makes the browser check now whether the GPU is done, see `finished`. Firefox otherwise only checks every
+    /// 100 ms.
+    #[wasm_bindgen(js_name = checkFinished)]
+    pub fn check_finished(&self) {
+        // Firefox checks whenever something is submitted, also if there is nothing in it
+        self.renderer.queue().submit([]);
+    }
+
     /// Returns a promise for when the GPU is done with everything drawn so far.
     pub fn finished(&self) -> js_sys::Promise {
         js_sys::Promise::new(&mut |resolve, _| {

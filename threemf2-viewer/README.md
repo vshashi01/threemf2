@@ -166,7 +166,8 @@ viewer.render();
 
 `setSmoothing(3)` makes edges smooth, which takes 9 passes over the model. `render` does them all at once. To
 stay responsive, call `renderPass(0)`, `renderPass(1)` and so on in separate frames until it returns `false`, and
-start again with 0 when something changes. In Rust, these are `Settings::smoothing` and `Renderer::render_pass`.
+start again with 0 when something changes. `finished()` tells when the GPU is done; call
+`checkFinished()` every few milliseconds while waiting for it, as Firefox otherwise only checks every 100 ms. In Rust, these are `Settings::smoothing` and `Renderer::render_pass`.
 
 Wait for `load` before calling anything else: the viewer cannot be used while it loads.
 
