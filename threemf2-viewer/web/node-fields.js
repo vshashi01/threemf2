@@ -10,6 +10,11 @@ const TYPES = [
   ["surface", "Surface"],
   ["other", "Other"],
 ];
+const OPERATIONS = [
+  ["union", "Union"],
+  ["difference", "Difference"],
+  ["intersection", "Intersection"],
+];
 const AXES = ["X", "Y", "Z"];
 
 /// Whether angles in degrees turn things the same way, as there are always several that do.
@@ -37,7 +42,9 @@ export function describeEdit({ kind, label }, value) {
   let text = value;
   if (kind === "position") text = value.split(" ").join(", ");
   else if (kind === "rotation") text = value.split(" ").map((angle) => `${angle}°`).join(", ");
-  else if (kind === "type") text = TYPES.find(([type]) => type === value)?.[1] ?? value;
+  else if (kind === "type" || kind === "operation") {
+    text = [...TYPES, ...OPERATIONS].find(([name]) => name === value)?.[1] ?? value;
+  }
   return `${label}: ${text || "none"}`;
 }
 
@@ -77,8 +84,15 @@ function createField(field, edit) {
   let input;
   let set;
   let read = () => input.value;
-  if (field.kind === "type") {
-    input = create("select", {}, ...TYPES.map(([value, text]) => new Option(text, value)));
+  if (field.kind === "type" || field.kind === "operation") {
+    const options = field.kind === "type" ? TYPES : OPERATIONS;
+    input = create("select", {}, ...options.map(([value, text]) => new Option(text, value)));
+    set = (value) => (input.value = value);
+  } else if (field.kind === "number") {
+    input = create("input", { type: "number", min: 1, step: 1, title: "Which color of the group everything without its own has" });
+    set = (value) => (input.value = value);
+  } else if (field.kind === "count") {
+    input = create("input", { type: "number", min: 1, max: 10000, step: 1, required: true, title: "New ones are placed next to the others" });
     set = (value) => (input.value = value);
   } else if (field.kind === "color") {
     // The browser has no input for how opaque a color is, so this stays as it is
@@ -94,14 +108,17 @@ function createField(field, edit) {
     set = (value) => (input.value = value);
   }
   input.ariaLabel = name;
-  input.addEventListener("change", () => edit(field, read()));
+  input.addEventListener("change", () => {
+    if (input.checkValidity()) edit(field, read());
+    else input.reportValidity();
+  });
   const row = create("label", { className: "field" }, create("span", { textContent: field.label }), input);
   return { row, inputs: [input], set };
 }
 
-/// Fills an element with fields. `edit` is called with a field and its new value, and `turn` with the first group to
-/// show when another page is chosen.
-export function createNodeFields(area, { edit, turn }) {
+/// Fills an element with fields. `edit` is called with a field and its new value, `remove` with a field of a place to
+/// remove, and `turn` with the first group to show when another page is chosen.
+export function createNodeFields(area, { edit, remove, turn }) {
   let shown = [];
   let signature = "";
 
@@ -118,7 +135,14 @@ export function createNodeFields(area, { edit, turn }) {
         const parts = [];
         fields.forEach((field, i) => {
           if (field.group && field.group !== fields[i - 1]?.group) {
-            parts.push(create("h3", { textContent: field.group }));
+            const title = create("h3", {}, create("span", { textContent: field.group }));
+            if (/^(item|component|operand)\./.test(field.key)) {
+              const name = `Remove ${field.group}`;
+              const button = create("button", { type: "button", textContent: "✕", title: name, ariaLabel: name });
+              button.addEventListener("click", () => remove(field));
+              title.append(button);
+            }
+            parts.push(title);
           }
           parts.push(shown[i].row);
         });

@@ -14,8 +14,8 @@ export class FileLoader {
   #last = Promise.resolve();
   /// What to call with the answers, in the order of the requests.
   #waiting = [];
-  /// What was changed as `{ part, id, key, value, old, note }`, and what was undone since. A new worker reads the file as it
-  /// was, and gets the changes again.
+  /// What was changed as `{ method, values, note }`, and what was undone since. A new worker reads the file as it was, and
+  /// gets the changes again.
   #edits = [];
   #undone = [];
   /// The last change that is in a saved file.
@@ -59,12 +59,14 @@ export class FileLoader {
     return this.#request({ method, values });
   }
 
-  /// Changes a value, see `Loader.set`. `note` is only kept for the history.
-  edit({ part, id, key, value, note }) {
+  /// Changes the file with a method of the `Loader`, such as `set` or `connect`, and returns its result. `note` is only
+  /// kept for the history.
+  edit({ method, values, note }) {
     return this.#inOrder(async () => {
-      const old = await this.call("set", part, id, key, value);
-      this.#edits.push({ part, id, key, value, old, note });
+      const result = await this.call(method, ...values);
+      this.#edits.push({ method, values, note });
       this.#undone = [];
+      return result;
     });
   }
 
@@ -72,8 +74,7 @@ export class FileLoader {
   undo(count = 1) {
     return this.#inOrder(async () => {
       for (let i = 0; i < count && this.#edits.length > 0; i++) {
-        const edit = this.#edits.at(-1);
-        await this.call("restore", edit.part, edit.id, edit.key, edit.old);
+        await this.call("undo");
         this.#undone.push(this.#edits.pop());
       }
     });
@@ -84,7 +85,7 @@ export class FileLoader {
     return this.#inOrder(async () => {
       for (let i = 0; i < count && this.#undone.length > 0; i++) {
         const edit = this.#undone.at(-1);
-        await this.call("set", edit.part, edit.id, edit.key, edit.value);
+        await this.call(edit.method, ...edit.values);
         this.#edits.push(this.#undone.pop());
       }
     });

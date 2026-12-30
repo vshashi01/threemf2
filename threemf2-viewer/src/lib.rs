@@ -7,11 +7,14 @@
 //! [`LayerData`] shows the slices or toolpaths of a file instead, layer by layer.
 
 mod camera;
+mod change;
 mod content;
+mod copies;
 mod edit;
 mod error;
 mod foreign;
 mod graph;
+mod import;
 mod layers;
 mod objects;
 mod open_edges;
@@ -28,10 +31,12 @@ mod tree;
 mod web;
 
 pub use camera::Camera;
+pub use change::{Change, LinkKey, NewNode, NodeKey, Undo, apply_change};
 pub use content::{Content, NodeDetails, Shown};
 pub use edit::{Field, FieldKey, FieldKind, FieldPage, restore_field, set_field};
 pub use error::Error;
 pub use graph::{Graph, GraphLink, GraphNode, GraphNodeKind};
+pub use import::import_objects;
 pub use layers::{
     LayerData, LayerKind, LayerView, LegendEntry, LineColors, has_slices, has_toolpaths,
 };
@@ -41,7 +46,7 @@ pub use problems::list_problems;
 pub use renderer::{
     DirectionKind, Renderer, Section, Settings, SurfaceDirection, SurfacePoint, request_device,
 };
-pub use save::{list_losses, save_package};
+pub use save::{empty_package, list_losses, save_package};
 pub use scene_data::{SceneBounds, SceneBox, SceneData};
 pub use surface::ShaderSurface;
 pub use threemf2_thumbnail::parts::NodeRole;

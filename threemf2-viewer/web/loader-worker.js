@@ -6,8 +6,17 @@ let loader;
 async function read({ module, file, edits }) {
   await init({ module_or_path: module });
   loader = new Loader(new Uint8Array(await file.arrayBuffer()));
-  for (const { part, id, key, value } of edits) loader.set(part, id, key, value);
+  for (const { method, values } of edits) await call(method, values);
   return summary();
+}
+
+/// Calls a method of the loader, which gets the bytes of files.
+async function call(method, values) {
+  if (!Object.hasOwn(Loader.prototype, method) || typeof loader[method] !== "function") {
+    throw new Error(`the loader has no method "${method}"`);
+  }
+  const read = async (value) => (value instanceof Blob ? new Uint8Array(await value.arrayBuffer()) : value);
+  return loader[method](...(await Promise.all(values.map(read))));
 }
 
 function summary() {
@@ -26,7 +35,7 @@ async function answer(data) {
       postMessage({ result: await read(data) });
       return;
     }
-    const result = data.method === "summary" ? summary() : loader[data.method](...data.values);
+    const result = data.method === "summary" ? summary() : await call(data.method, data.values);
     const buffers = result instanceof Uint8Array ? [result.buffer] : [];
     postMessage({ result }, result?.words ? [result.description.buffer, result.words.buffer] : buffers);
   } catch (error) {

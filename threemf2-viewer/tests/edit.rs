@@ -121,6 +121,7 @@ fn test_fields_of_nodes() {
     assert_eq!(
         fields(&package, Some(SHAPE))[3..],
         [
+            " / Operation = difference",
             "Component 1 of Object 4 / Position = 0 0 0",
             "Component 1 of Object 4 / Rotation = 0 0 0",
             "Base: Mesh / Position = 0 0 0",
@@ -174,6 +175,8 @@ fn test_every_field_can_be_changed_and_restored() {
             let value = match field.kind {
                 FieldKind::Text => "New",
                 FieldKind::ObjectType => "support",
+                FieldKind::Operation => "intersection",
+                FieldKind::ColorNumber => "1",
                 FieldKind::Color => "#0A0B0C0D",
                 FieldKind::Position => "1.25 -3 0.46748745",
                 FieldKind::Rotation => "10.5 -20 135",

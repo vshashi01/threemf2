@@ -46,6 +46,9 @@ of the repository.
 | Turn the ruler on or off | "Ruler" in the toolbar | "Ruler" in the toolbar | `r` |
 | Indicate the view orientation | "Indicate view orientation" in the toolbar | The same | `v` |
 
+Point at a button or option to see what it does and its key. The keys for the ruler, the view orientation, looking at the
+selection and changing the layer also work right after a click in the toolbar.
+
 The toolbar has what changes the view: where to look from, what to display, the selection, see-through, the section and
 the ruler. The gear opens the settings: the theme, axes, grid, scale, highlights and build platform. The browser
 remembers whether they are open. The icon next to it shows the version of the viewer and which 3MF specifications it
@@ -183,7 +186,8 @@ In JavaScript, use `tree()`, `pick(x, y, mode)`, `select(nodes)`, `selectionDeta
 
 The nodes icon in the toolbar opens a view below the model with everything in the file: the build, objects, colors,
 textures, displacements, slices, toolpaths, and the images they use. Each is one node, however often it is used. A link
-goes from what is used on the left to its user on the right, and says how often it is used, such as `× 3`.
+goes from what is used on the left to its user on the right, and says how often it is used, such as `× 3`. **Help** opens
+a panel next to the nodes with what you can do there.
 
 - **Click** a node to see more about it, and to select its objects in the 3D view. Colors and images select the objects
   that use them. Selecting an object in the 3D view or the tree highlights its node as well.
@@ -193,19 +197,43 @@ goes from what is used on the left to its user on the right, and says how often 
 
 The fields next to the nodes change the chosen one, and the 3D view follows after each change:
 
-- **Objects**: name, part number, type, and the position and rotation in each place that uses them or that they use.
+- **Objects**: name, part number, type, and the position and rotation in each place that uses them or that they use. Also
+  the operation of boolean shapes, and which color of a group is the default one.
 - **Build**: position, rotation and part number of every item.
 - **Colors**: each color, and the names of materials.
 
 Rotations are angles in degrees around the X, Y and Z axis of the build or the object that contains it, one after the
 other. They turn an object around its own origin, so its position stays. Scale and mirroring are kept as well.
 
+Links can be changed as well:
+
+- **Add**: drag the round handle on the right of a node to what should use it, or click both. An object can go to the
+  build, an assembly or a boolean shape, and colors and slices to a mesh.
+- **Replace**: drag a link to another node to use that instead. This changes all places that the link stands for, which
+  keep their position.
+- **Remove**: click a link and press `Del`. The "✕" next to a place in the fields removes only that one.
+- **Copy**: click a link to the build or an assembly, and change its count. New copies are turned like the last one, and
+  placed next to everything that is there.
+- **New** adds a material, or an assembly or boolean shape that starts with the chosen object. **Delete** removes the
+  chosen node and all links to it.
+
+**Import** adds objects of another 3MF file, together with everything that they use, such as components, colors, images
+and slices. They become nodes of the main model file, and can also be added to the build right away. Then they are where
+they are in the other build, but next to everything that is there. Sizes are converted if the unit is another one.
+Toolpaths, thumbnails of objects and metadata of vendors are not imported.
+
+In the 3D view and the tree, `Del` removes the selected items from the build, and `Ctrl+D` copies them next to everything
+else. The same buttons are below the details of the selection. The object itself stays in the file.
+
+What 3MF does not allow is refused with a reason, such as an object that would contain itself. Only the main model file
+can use objects of other ones. Links to textures, displacements and images cannot be changed yet.
+
 `Ctrl+Z` and `Ctrl+Y` undo and redo changes. The arrows next to "Undo" and "Redo" list them all, with the latest first.
 Choosing one also undoes or redoes those above it.
 
-In JavaScript, use `fields(part, id, first, count)`, `set(part, id, key, value)` and
-`restore(part, id, key, value)` of the `Loader`, prepare the content again, and show it with `update` of the `Viewer`,
-which keeps the camera and the section. In Rust, use `FieldPage::new`, `set_field`, `restore_field` and
+In JavaScript, use `fields(part, id, first, count)` of the `Loader`, and change the file with `set`, `connect`,
+`reconnect`, `disconnect`, `setCount`, `copyItems`, `removeItems`, `listImport`, `importObjects`, `removePlace`, `create`, `deleteNode` and `undo`. Then prepare the content again, and show it
+with `update` of the `Viewer`, which keeps the camera and the section. In Rust, use `FieldPage::new`, `apply_change`, `import_objects` and
 `Camera::keep_view`.
 
 What is used but missing is red, and so are links that lead in a circle. In JavaScript, use `graph()` of the `Loader`, which returns `{ nodes, links }`. In Rust, use `Graph::new`.
@@ -214,6 +242,7 @@ What is used but missing is red, and so are links that lead in a circle. In Java
 
 The disk icon, or `Ctrl+S`, saves the file with all changes. A window asks for the name and the folder. Firefox and Safari
 do not offer that window to pages, so the page only asks for the name there, and the file is saved like a download. Content of unknown extensions and other files in the archive, such as the settings of slicers, are kept.
+Objects are put after those that they use, because 3MF requires this order.
 
 If something cannot be kept, the page lists it and asks first. That can be:
 
@@ -225,6 +254,12 @@ If something cannot be kept, the page lists it and asks first. That can be:
 
 A file cannot be saved if several of its model files point to the same image or other part. In JavaScript, use `save()` and
 `losses()` of the `Loader`, and in Rust `save_package` and `list_losses`.
+
+## New project
+
+The icon with the page and the plus starts a project in millimeters without objects and with an empty build. Fill it with
+**Import**, which adds objects of as many 3MF files as you like, one after the other. In JavaScript, `emptyFile()` returns
+such a file for the `Loader`, and in Rust, use `empty_package`.
 
 ## Clear
 

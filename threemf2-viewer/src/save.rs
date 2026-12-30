@@ -1,15 +1,30 @@
 //! Writing a changed package as a new file.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Cursor;
 
-use threemf2::model::domain::model::Model;
+use threemf2::model::builder::ModelBuilder;
+use threemf2::model::domain::model::{Model, Unit};
 use threemf2::model::domain::object::ObjectKind;
 use threemf2::model::domain::transform::Transform;
+use threemf2::model::domain::types::PathResource;
 use threemf2::package::ThreemfPackage;
+use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2::package::domain::content_types::{DefaultContentTypeEnum, DefaultContentTypes};
 
-use crate::Error;
+use crate::change::used_objects;
+use crate::{Error, NodeKey};
+
+/// Returns a package without objects and with an empty build, in millimeters.
+pub fn empty_package() -> Result<ThreemfPackage, Error> {
+    let failed = |error: String| Error::Save(error);
+    let mut model = ModelBuilder::new(Unit::Millimeter, true);
+    model.add_build(None).map_err(|e| failed(e.to_string()))?;
+    let model = model.build().map_err(|e| failed(e.to_string()))?;
+    let mut package = ThreemfPackageBuilder::new();
+    package.set_root_model(model);
+    package.build().map_err(|e| failed(e.to_string()))
+}
 
 /// Writes a package as a 3MF file. See [`list_losses`] for what is not in it.
 pub fn save_package(package: &ThreemfPackage) -> Result<Vec<u8>, Error> {
@@ -33,7 +48,10 @@ pub fn save_package(package: &ThreemfPackage) -> Result<Vec<u8>, Error> {
 
     let types = missing_types(package);
     let changed;
-    let package = if types.is_empty() && !has_repeated {
+    let has_order = std::iter::once((None, &package.root))
+        .chain(package.sub_models.iter().map(|(p, m)| (Some(p.clone()), m)))
+        .all(|(part, model)| object_order(package, &part, model).is_none());
+    let package = if types.is_empty() && !has_repeated && has_order {
         package
     } else {
         let mut copy = package.clone();
@@ -43,6 +61,18 @@ pub fn save_package(package: &ThreemfPackage) -> Result<Vec<u8>, Error> {
             relationships
                 .relationships
                 .retain(|r| own.insert((r.target.clone(), r.relationship_type.clone())));
+        }
+        for part in std::iter::once(None).chain(package.sub_models.keys().cloned().map(Some)) {
+            let model = match &part {
+                None => &mut copy.root,
+                Some(path) => copy.sub_models.get_mut(path).unwrap_or(&mut copy.root),
+            };
+            if let Some(order) = object_order(package, &part, model) {
+                let objects = std::mem::take(&mut model.resources.object);
+                let mut objects: Vec<_> = objects.into_iter().map(Some).collect();
+                let ordered = order.into_iter().filter_map(|index| objects[index].take());
+                model.resources.object = ordered.collect();
+            }
         }
         changed = copy;
         &changed
@@ -93,6 +123,50 @@ pub fn list_losses(package: &ThreemfPackage) -> Vec<String> {
         )),
     }
     losses
+}
+
+/// Returns the indices of the objects so that each one comes after those that it uses, as 3MF requires. The others stay
+/// where they are. Returns `None` if this is so already.
+fn object_order(
+    package: &ThreemfPackage,
+    part: &Option<PathResource>,
+    model: &Model,
+) -> Option<Vec<usize>> {
+    let objects = &model.resources.object;
+    let mut indices = HashMap::new();
+    for (i, object) in objects.iter().enumerate() {
+        indices.entry(object.id).or_insert(i);
+    }
+    let used = |index: usize| -> Vec<usize> {
+        let nodes = used_objects(package, part, &objects[index]).into_iter();
+        let inside = nodes.filter(|NodeKey { part: other, .. }| other == part);
+        let inside = inside.filter_map(|node| indices.get(&node.id?).copied());
+        inside.rev().collect()
+    };
+    let mut order = Vec::with_capacity(objects.len());
+    let mut is_seen = vec![false; objects.len()];
+    // Not recursive, as the file decides how deep this goes
+    for start in 0..objects.len() {
+        if is_seen[start] {
+            continue;
+        }
+        is_seen[start] = true;
+        let mut open = vec![(start, used(start))];
+        while let Some((index, inputs)) = open.last_mut() {
+            match inputs.pop() {
+                Some(input) if is_seen[input] => {}
+                Some(input) => {
+                    is_seen[input] = true;
+                    open.push((input, used(input)));
+                }
+                None => {
+                    order.push(*index);
+                    open.pop();
+                }
+            }
+        }
+    }
+    (!order.is_sorted()).then_some(order)
 }
 
 fn models(package: &ThreemfPackage) -> impl Iterator<Item = &Model> {

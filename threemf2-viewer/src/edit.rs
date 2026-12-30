@@ -1,14 +1,17 @@
 //! What can be changed about the nodes of a [`Graph`](crate::Graph), as fields with a text for their value.
 
-use threemf2::model::domain::boolean::BooleanShape;
+use threemf2::model::domain::boolean::{BooleanOperation, BooleanShape};
 use threemf2::model::domain::component::Components;
 use threemf2::model::domain::model::Model;
 use threemf2::model::domain::object::{Object, ObjectKind, ObjectType};
 use threemf2::model::domain::transform::Transform;
-use threemf2::model::domain::types::{Color, PathResource, ResourceId, StrResource};
+use threemf2::model::domain::types::{
+    Color, OptionalResourceIndex, PathResource, ResourceId, StrResource,
+};
 use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::parts::is_root_part;
 
+use crate::change::color_count;
 use crate::{Error, rotation};
 
 /// How the value of a [`Field`] is written.
@@ -17,6 +20,10 @@ pub enum FieldKind {
     Text,
     /// `model`, `solidsupport`, `support`, `surface` or `other`.
     ObjectType,
+    /// `union`, `difference` or `intersection`.
+    Operation,
+    /// Which color of a group is used, where the first one is 1.
+    ColorNumber,
     /// `#RRGGBB` or `#RRGGBBAA`.
     Color,
     /// Three numbers with a space between them, in the unit of the model.
@@ -99,7 +106,7 @@ impl FieldPage {
                     value.as_ref().map(ToString::to_string).unwrap_or_default()
                 };
                 let object_type = object.objecttype.as_ref().unwrap_or(&ObjectType::Model);
-                vec![
+                let mut fields = vec![
                     field(
                         "",
                         "Name",
@@ -121,7 +128,18 @@ impl FieldPage {
                         "type".into(),
                         type_text(object_type).into(),
                     ),
-                ]
+                ];
+                if let Some(shape) = object.get_boolean_shape_object() {
+                    let value = operation_text(&shape.operation).to_string();
+                    let kind = FieldKind::Operation;
+                    fields.push(field("", "Operation", kind, "operation".into(), value));
+                }
+                if object.pid.is_some() {
+                    let value = number_text(object.pindex);
+                    let kind = FieldKind::ColorNumber;
+                    fields.push(field("", "Color no.", kind, "pindex".into(), value));
+                }
+                fields
             });
             for place in places(package) {
                 if place.used == (part.cloned(), id) {
@@ -215,6 +233,21 @@ pub fn set_field(
             return problem("objects of the type \"other\" cannot be in the build");
         }
     }
+    if key.name == "pindex" {
+        let model = find_model(package, key.part.as_ref());
+        let count = model.and_then(|model| {
+            let mut objects = model.resources.object.iter();
+            let object = objects.find(|object| Some(object.id) == key.id)?;
+            color_count(&model.resources, object.pid.get()?)
+        });
+        let count = count.unwrap_or(0);
+        if !value
+            .parse()
+            .is_ok_and(|number| (1..=count).contains(&number))
+        {
+            return problem(&format!("the number has to be between 1 and {count}"));
+        }
+    }
     write_field(package, key, value)
 }
 
@@ -277,6 +310,26 @@ fn write_field(package: &mut ThreemfPackage, key: &FieldKey, value: &str) -> Res
             match names[..] {
                 ["name"] => Ok(write_text(&mut object.name, value)),
                 ["partnumber"] => Ok(write_text(&mut object.partnumber, value)),
+                ["operation"] => {
+                    let Some(ObjectKind::BooleanShape(shape)) = &mut object.kind else {
+                        return Err(missing());
+                    };
+                    let new = operation_from_text(value).ok_or_else(invalid)?;
+                    let old = std::mem::replace(&mut shape.operation, new);
+                    Ok(operation_text(&old).to_string())
+                }
+                ["pindex"] => {
+                    let new = match value {
+                        "" => OptionalResourceIndex::none(),
+                        value => {
+                            let number = value.parse::<u32>().ok();
+                            let index = number.and_then(|number| number.checked_sub(1));
+                            let index = index.filter(|index| *index <= i32::MAX as u32);
+                            OptionalResourceIndex::new(index.ok_or_else(invalid)?)
+                        }
+                    };
+                    Ok(number_text(std::mem::replace(&mut object.pindex, new)))
+                }
                 ["type"] => {
                     let new = match value {
                         "" => None,
@@ -417,7 +470,34 @@ fn type_from_text(text: &str) -> Option<ObjectType> {
         .find(|object_type| type_text(object_type) == text)
 }
 
-fn find_model<'a>(package: &'a ThreemfPackage, part: Option<&PathResource>) -> Option<&'a Model> {
+fn operation_text(operation: &BooleanOperation) -> &'static str {
+    match operation {
+        BooleanOperation::Union => "union",
+        BooleanOperation::Difference => "difference",
+        BooleanOperation::Intersection => "intersection",
+    }
+}
+
+fn operation_from_text(text: &str) -> Option<BooleanOperation> {
+    let all = [
+        BooleanOperation::Union,
+        BooleanOperation::Difference,
+        BooleanOperation::Intersection,
+    ];
+    all.into_iter()
+        .find(|operation| operation_text(operation) == text)
+}
+
+/// Returns the number of a color for the user, who counts from 1.
+fn number_text(index: OptionalResourceIndex) -> String {
+    let number = index.get().map(|index| (index + 1).to_string());
+    number.unwrap_or_default()
+}
+
+pub(crate) fn find_model<'a>(
+    package: &'a ThreemfPackage,
+    part: Option<&PathResource>,
+) -> Option<&'a Model> {
     match part {
         None => Some(&package.root),
         Some(path) => package.sub_models.get(path),
@@ -425,28 +505,28 @@ fn find_model<'a>(package: &'a ThreemfPackage, part: Option<&PathResource>) -> O
 }
 
 /// Where an object is used.
-struct Place<'a> {
+pub(crate) struct Place<'a> {
     /// The model part of the user.
-    part: Option<PathResource>,
+    pub(crate) part: Option<PathResource>,
     /// The object that uses it, or `None` for the build.
-    owner: Option<ResourceId>,
+    pub(crate) owner: Option<ResourceId>,
     /// The model part and id of what is used.
-    used: (Option<PathResource>, ResourceId),
+    pub(crate) used: (Option<PathResource>, ResourceId),
     /// What the names of its fields start with.
-    name: String,
+    pub(crate) name: String,
     title: String,
-    transform: Option<&'a Transform>,
+    pub(crate) transform: Option<&'a Transform>,
     /// Only items of the build have one.
     part_number: Option<String>,
 }
 
 /// Returns all places of a package: first the build, and then those in objects.
-fn places(package: &ThreemfPackage) -> impl Iterator<Item = Place<'_>> {
+pub(crate) fn places(package: &ThreemfPackage) -> impl Iterator<Item = Place<'_>> {
     let items = package.root.build.item.iter().enumerate();
     let items = items.map(|(i, item)| Place {
         part: None,
         owner: None,
-        used: used(package, None, item.path.as_ref(), item.objectid),
+        used: resolve(package, None, item.path.as_ref(), item.objectid),
         name: format!("item.{i}"),
         title: format!("Item {}", i + 1),
         transform: item.transform.as_ref(),
@@ -487,7 +567,7 @@ fn component_places<'a>(
         .map(|(i, component)| Place {
             part: part.cloned(),
             owner: Some(owner),
-            used: used(package, part, component.path.as_ref(), component.objectid),
+            used: resolve(package, part, component.path.as_ref(), component.objectid),
             name: format!("component.{i}"),
             title: format!("Component {}", i + 1),
             transform: component.transform.as_ref(),
@@ -505,7 +585,7 @@ fn boolean_places<'a>(
     let base = Place {
         part: part.cloned(),
         owner: Some(owner),
-        used: used(package, part, shape.path.as_ref(), shape.objectid),
+        used: resolve(package, part, shape.path.as_ref(), shape.objectid),
         name: "base".into(),
         title: "Base".into(),
         transform: shape.transform.as_ref(),
@@ -515,7 +595,7 @@ fn boolean_places<'a>(
     let operands = operands.map(|(i, operand)| Place {
         part: part.cloned(),
         owner: Some(owner),
-        used: used(package, part, operand.path.as_ref(), operand.objectid),
+        used: resolve(package, part, operand.path.as_ref(), operand.objectid),
         name: format!("operand.{i}"),
         title: format!("Operand {}", i + 1),
         transform: operand.transform.as_ref(),
@@ -525,7 +605,7 @@ fn boolean_places<'a>(
 }
 
 /// Returns the model part and id of an object that is used from a model part.
-fn used(
+pub(crate) fn resolve(
     package: &ThreemfPackage,
     from: Option<&PathResource>,
     path: Option<&PathResource>,

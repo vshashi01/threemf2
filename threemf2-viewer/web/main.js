@@ -1,4 +1,4 @@
-import init, { Viewer, version } from "./pkg/threemf2_viewer.js";
+import init, { Viewer, emptyFile, version } from "./pkg/threemf2_viewer.js";
 import { createGraphView } from "./graph-view.js";
 import { createIndicator } from "./indicator.js";
 import { FileLoader, STOPPED } from "./loader.js";
@@ -25,7 +25,9 @@ const NOTICE_TIME = 700;
 const NOTICE = "Preparing the view…";
 // If the graphics memory is full, the image gets fewer pixels, down to this scale
 const MIN_LIMIT = 0.2;
-const START = "Open a 3MF file or a demo file, or drop one here.";
+// The error of the viewer if there is no shape in what should be shown
+const EMPTY = "there is nothing to show";
+const START = "Open a 3MF file or a demo file, drop one here, or start a new project.";
 
 let viewer;
 // The viewer cannot be used while it loads or draws. Changes are kept until it is ready
@@ -221,6 +223,8 @@ async function load(name, from, [method, ...values], isUpdate = false) {
   let summary;
   let content;
   let failure;
+  // Its position in the list can change with the file
+  const shownObject = !isNew && method === "object" ? graphView.nodes().find((node) => node.object === values[0]) : undefined;
   try {
     await from.idle();
     if (loading !== task) return false;
@@ -232,6 +236,12 @@ async function load(name, from, [method, ...values], isUpdate = false) {
       if (loading === task) update();
     } else if (count !== shownCount) {
       summary = await from.summary();
+      if (shownObject) {
+        const key = objectKey(shownObject);
+        const object = summary.graph.nodes.find((node) => node.kind === "object" && objectKey(node) === key);
+        [method, values] = object ? ["object", [object.object]] : ["build", []];
+        summary.choice = object ? ["objects", object.object] : ["build", 0];
+      }
     }
     content = await from.call(method, ...values);
   } catch (error) {
@@ -304,6 +314,17 @@ async function clear() {
 }
 element("clear").addEventListener("click", clear);
 
+/// Starts with an empty build.
+element("new-project").addEventListener("click", () => {
+  if (!viewer || !mayClose()) return;
+  latestLink = undefined;
+  const name = "New project.3mf";
+  const project = new FileLoader(new Blob([emptyFile()]), wasmModule);
+  // There is no opened file that it could replace by accident
+  project.savedName = name;
+  load(name, project, ["build"]);
+});
+
 const hasScene = () => canvas.classList.contains("shown");
 
 /// Sets the lists back to what is shown.
@@ -354,7 +375,14 @@ async function show(name, showContent, { summary, isNew = false, isUpdate = fals
     canvas.classList.add("outdated");
     canvas.classList.remove("shown");
     viewer.clear();
-    showMessage(`${name}: ${error.message ?? error}`, true, isLost ? RELOAD : undefined);
+    if (error.message === EMPTY && element("mode").value === "build") {
+      showMessage("The build is empty. Import objects of a 3MF file, or link some to the build in the Nodes view.", false, {
+        name: "Import",
+        run: () => element("import-file").click(),
+      });
+    } else {
+      showMessage(`${name}: ${error.message ?? error}`, true, isLost ? RELOAD : undefined);
+    }
   }
   if (isNew) {
     shownName = name;
@@ -407,11 +435,19 @@ function showProblems(problems) {
 
 // ---- The graph of the file
 
-const graphView = createGraphView(element("graph-area"), { choose: chooseInGraph, open: openFromGraph });
+const graphView = createGraphView(element("graph-area"), {
+  choose: chooseInGraph,
+  open: openFromGraph,
+  chooseLink: chooseLinkInGraph,
+  connect: connectNodes,
+  reconnect: reconnectNodes,
+});
 // The nodes of the graph for objects, by where they are in the file
 let graphObjects = new Map();
 // What was searched for, and which of the results is shown
 let search = { text: "", indices: [], next: 0 };
+// The part and id of a new node that is chosen once it is there
+let createdNode;
 
 const objectKey = ({ part, id }) => `${part ?? ""}#${id}`;
 
@@ -424,6 +460,9 @@ function showGraph(graph, isNew) {
     element("graph-search").value = "";
   } else {
     graphView.update(graph);
+    const index = createdNode && graphView.indexOf(createdNode.part, createdNode.id);
+    if (index !== undefined) graphView.mark([index], index);
+    createdNode = undefined;
   }
   findInGraph();
   showGraphInfo();
@@ -433,11 +472,19 @@ function showGraph(graph, isNew) {
 
 const nodeFields = createNodeFields(element("graph-fields"), {
   edit: (field, value) => {
+    if (field.kind === "count") {
+      setLinkCount(Number(value));
+      return;
+    }
     const { part, id, key, group } = field;
     const node = shownFields.index === undefined ? undefined : graphView.node(shownFields.index);
     const place = [node?.name, group].filter(Boolean).join(", ");
     const note = { text: describeEdit(field, value), place };
-    edit((source) => source.edit({ part, id, key, value, note }));
+    edit((source) => source.edit({ method: "set", values: [part, id, key, value], note }));
+  },
+  remove: ({ part, id, key, group }) => {
+    const note = { text: "Remove a place", place: group };
+    edit((source) => source.edit({ method: "removePlace", values: [part, id, key], note }));
   },
   turn: showFields,
 });
@@ -450,6 +497,13 @@ async function showFields(first = 0) {
   const index = element("graph").hidden ? undefined : graphView.chosen();
   const request = { index, first };
   shownFields = request;
+  const link = element("graph").hidden || !source ? undefined : graphView.chosenLink();
+  if (link !== undefined && ["item", "component"].includes(graphView.link(link).role)) {
+    const { source: used, user, count } = graphView.link(link);
+    const group = `${graphView.node(used).name} in ${graphView.node(user).name}`;
+    nodeFields.show({ fields: [{ group, label: "Count", kind: "count", key: "count", value: count }], groupCount: 1 });
+    return;
+  }
   const node = index === undefined ? undefined : graphView.node(index);
   const isResource = node && ["build", "object", "colors"].includes(node.kind);
   if (!isResource || !source) {
@@ -466,13 +520,14 @@ async function showFields(first = 0) {
   }
 }
 
-/// Changes the file with a function, and then the view.
+/// Changes the file with a function, and then the view. Returns the result, or nothing if it was refused.
 async function edit(apply) {
   const from = source;
   if (!from) return;
   element("edit-error").textContent = "";
+  let result;
   try {
-    await apply(from);
+    result = await apply(from);
     if (source !== from) return;
     changeCount += 1;
   } catch (error) {
@@ -483,7 +538,104 @@ async function edit(apply) {
   // Also shows the value from before if the new one was refused
   showFields(shownFields.first);
   if (changeCount !== shownCount) refresh();
+  return result;
 }
+
+const partAndId = (index) => {
+  const { part, id } = graphView.node(index);
+  return [part, id];
+};
+
+/// Lets a node use another one, such as an assembly an object.
+function connectNodes(index, user) {
+  const [node, target] = [graphView.node(index), graphView.node(user)];
+  const note = { text: `Link: ${node.name}`, place: `to ${target.name}` };
+  const values = [...partAndId(index), ...partAndId(user), crypto.randomUUID()];
+  edit((source) => source.edit({ method: "connect", values, note }));
+}
+
+/// Lets all places of a link use another node.
+function reconnectNodes(link, index) {
+  const { source: old, user, role } = graphView.link(link);
+  const [before, target, node] = [old, user, index].map(graphView.node);
+  const note = { text: `Link: ${node.name} instead of ${before.name}`, place: `to ${target.name}` };
+  const values = [...partAndId(old), ...partAndId(user), role, ...partAndId(index)];
+  edit((source) => source.edit({ method: "reconnect", values, note }));
+}
+
+/// Sets how many copies the chosen link stands for.
+function setLinkCount(count) {
+  const { source: index, user, role, count: before } = graphView.link(graphView.chosenLink());
+  if (count === before) return;
+  const note = { text: `Count: ${count} instead of ${before}`, place: `${graphView.node(index).name} in ${graphView.node(user).name}` };
+  const values = [...partAndId(index), ...partAndId(user), role, count, crypto.randomUUID()];
+  edit((source) => source.edit({ method: "setCount", values, note }));
+}
+
+/// Deletes the chosen link, or the chosen node with all links to it.
+function deleteChosen() {
+  const link = graphView.chosenLink();
+  if (link !== undefined) {
+    if (!graphView.isChangeable(link)) return;
+    const { source: index, user, role } = graphView.link(link);
+    const note = { text: `Remove the link: ${graphView.node(index).name}`, place: `to ${graphView.node(user).name}` };
+    const values = [...partAndId(index), ...partAndId(user), role];
+    edit((source) => source.edit({ method: "disconnect", values, note }));
+    return;
+  }
+  const index = graphView.chosen();
+  if (!canDelete(index)) return;
+  const { name, description } = graphView.node(index);
+  const users = [...new Set(graphView.users(index).map(({ user }) => graphView.node(user).name))];
+  if (users.length > 0) {
+    const names = users.slice(0, 5).join(", ") + (users.length > 5 ? ` and ${users.length - 5} more` : "");
+    if (!confirm(`"${name}" is used by: ${names}.\n\nDelete it, and remove it from there?`)) return;
+  }
+  const note = { text: `Delete ${name}`, place: description };
+  edit((source) => source.edit({ method: "deleteNode", values: partAndId(index), note }));
+}
+
+/// Whether a node can be deleted. For something that is missing, this removes the links to it.
+function canDelete(index) {
+  const node = index === undefined ? undefined : graphView.node(index);
+  return Boolean(node && node.id !== undefined && ["object", "colors", "slices", "missing"].includes(node.kind));
+}
+
+/// Adds a node, and chooses it. All except materials start with the chosen object.
+async function createNode(kind) {
+  const chosen = graphView.chosen();
+  const node = chosen === undefined ? undefined : graphView.node(chosen);
+  const names = { material: "New material", assembly: "New assembly", boolean: "New boolean shape" };
+  const note = { text: names[kind], place: kind === "material" ? "" : `with ${node.name}` };
+  const values = [kind, node?.part, node?.id, crypto.randomUUID()];
+  const from = source;
+  await edit(async (source) => {
+    const id = await source.edit({ method: "create", values, note });
+    if (source === from) createdNode = { part: node?.part, id };
+  });
+}
+
+element("graph-new-menu").addEventListener("beforetoggle", ({ newState }) => {
+  if (newState !== "open") return;
+  const chosen = graphView.chosen();
+  const node = chosen === undefined ? undefined : graphView.node(chosen);
+  const isObject = node?.kind === "object";
+  const isMesh = isObject && /mesh|beam lattice/.test(node.description);
+  const [, assembly, boolean] = element("graph-new-menu").querySelectorAll("button");
+  assembly.disabled = !isObject;
+  assembly.lastChild.textContent = isObject ? `Starts with ${node.name}` : "Choose an object first";
+  boolean.disabled = !isMesh;
+  boolean.lastChild.textContent = isMesh ? `Starts with ${node.name} as base and operand` : "Choose a mesh first";
+});
+element("graph-new-menu").addEventListener("click", ({ target }) => {
+  if (target.matches("button")) createNode(target.value);
+});
+element("graph-delete").addEventListener("click", deleteChosen);
+element("graph").addEventListener("keydown", (event) => {
+  if (event.key !== "Delete" || event.target.matches("input, select")) return;
+  event.preventDefault();
+  deleteChosen();
+});
 
 /// Shows the file with its last changes. Those made in the meantime are shown together.
 async function refresh() {
@@ -496,6 +648,8 @@ async function refresh() {
     } while (changeCount !== shownCount && (await load(shownName, source, requestFor(...shownChoice), true)));
   } finally {
     isRefreshing = false;
+    // Also if there was no tree to use it for
+    itemChange = undefined;
   }
 }
 
@@ -506,6 +660,7 @@ function updateHistory() {
   element("save-file").disabled = !source?.isUnsaved || isSaving;
   if (shownName) document.title = `${source?.isUnsaved ? "• " : ""}${shownName} – 3MF viewer`;
   element("clear").disabled = !shownName;
+  element("import").disabled = !source;
   showSteps("undo", source?.undoNotes ?? [], "Undo", "Ctrl+Z");
   showSteps("redo", source?.redoNotes ?? [], "Redo", "Ctrl+Y");
 }
@@ -514,7 +669,7 @@ function updateHistory() {
 function showSteps(id, notes, name, keys) {
   const menu = element(`${id}-menu`);
   element(id).disabled = element(`${id}-list`).disabled = notes.length === 0;
-  element(id).title = notes.length > 0 ? `${name} "${notes[0].text}" (${keys})` : `Nothing to ${id}`;
+  element(id).title = `${name} (${keys})\n${notes.length > 0 ? notes[0].text : `Nothing to ${id}`}`;
   if (notes.length === 0 && menu.matches(":popover-open")) menu.hidePopover();
   const rows = notes.slice(0, MAX_STEPS).map(({ text, place }, index) => {
     const row = document.createElement("button");
@@ -712,6 +867,7 @@ function objectsUsing(index) {
 
 /// Selects the objects of a node wherever they are in the 3D view, or nothing.
 function chooseInGraph(index) {
+  element("edit-error").textContent = "";
   const objects = index === undefined ? new Set() : objectsUsing(index);
   const isWanted = (node) => objects.has(graphObjects.get(objectKey(node)));
   selected = new Set(nodes.filter(isWanted).map((node) => node.index));
@@ -729,12 +885,29 @@ function openFromGraph(index) {
   showChoice();
 }
 
-/// Lists what is known about the chosen node.
+/// Chooses a link, and selects the objects of what it is used for.
+function chooseLinkInGraph(link) {
+  chooseInGraph(undefined);
+  graphView.markLink(link);
+  showGraphInfo();
+  // For the keyboard
+  element("graph-delete").focus({ preventScroll: true });
+}
+
+/// Lists what is known about the chosen node or link.
 function showGraphInfo() {
   const index = graphView.chosen();
+  const link = graphView.chosenLink();
   showFields(index === shownFields.index ? shownFields.first : 0);
+  element("graph-new").disabled = !source;
+  element("graph-import").disabled = !source;
+  element("graph-delete").disabled = !source || !(link === undefined ? canDelete(index) : graphView.isChangeable(link));
   const info = element("graph-info");
   info.replaceChildren();
+  if (link !== undefined) {
+    showGraphEntries(info, describeLink(link));
+    return;
+  }
   if (index === undefined) return;
   const node = graphView.node(index);
   const others = (links, side) => {
@@ -758,6 +931,22 @@ function showGraphInfo() {
     ["Uses", others(graphView.inputs(index), "source")],
     ["Used by", usedBy || (index > 0 ? "nothing" : "")],
   ];
+  showGraphEntries(info, entries);
+}
+
+function describeLink(index) {
+  const { source: used, user, role, count, places } = graphView.link(index);
+  const rest = count > places.length && places.length > 0 ? `, and ${(count - places.length).toLocaleString("en")} more` : "";
+  return [
+    ["Link", `${graphView.node(used).name} → ${graphView.node(user).name}`],
+    ["Used as", role],
+    ["Times", count > 1 ? count.toLocaleString("en") : ""],
+    ["Places", places.join("; ") + rest],
+    ["To change it", graphView.isChangeable(index) ? "drag the link to another node" : "not possible yet"],
+  ];
+}
+
+function showGraphEntries(info, entries) {
   for (const [name, value] of entries) {
     if (value === undefined || value === "") continue;
     const entry = document.createElement("div");
@@ -824,6 +1013,25 @@ try {
   openGraph(localStorage.getItem("graph") === "shown");
 } catch {
   openGraph(false);
+}
+
+function showGraphHelp(isShown) {
+  element("graph-help").hidden = !isShown;
+  element("graph-help-toggle").setAttribute("aria-expanded", String(isShown));
+}
+element("graph-help-toggle").addEventListener("click", () => {
+  const isShown = element("graph-help").hidden;
+  showGraphHelp(isShown);
+  try {
+    localStorage.setItem("graph-help", isShown ? "shown" : "");
+  } catch {
+    // The browser does not let the page store anything
+  }
+});
+try {
+  showGraphHelp(localStorage.getItem("graph-help") === "shown");
+} catch {
+  showGraphHelp(false);
 }
 
 // ---- Slices and toolpaths
@@ -912,13 +1120,17 @@ function showTree(keepsView) {
   });
   close(0, nodes.length);
 
-  const isSame =
-    keepsView && nodes.length === before.length && nodes.every((node, i) => objectKey(node) === objectKey(before[i]));
-  if (!isSame) {
-    selected = new Set();
-    hidden = new Set();
-    seeThrough = new Set();
+  // Where the nodes from before are now. Others can be there more or less often after a change
+  const follow = keepsView ? followNodes(before, nodes) : () => undefined;
+  const followAll = (all) => new Set([...all].map(follow).filter((index) => index !== undefined));
+  hidden = followAll(hidden);
+  seeThrough = followAll(seeThrough);
+  selected = followAll(selected);
+  if (keepsView && itemChange?.added) {
+    const items = nodes.filter((node) => !node.parent);
+    selected = new Set(items.slice(-itemChange.added).map((node) => node.index));
   }
+  itemChange = undefined;
   const top = element("tree").scrollTop;
   markGraph(graphView.chosen());
   element("details").hidden = true;
@@ -926,9 +1138,12 @@ function showTree(keepsView) {
   element("tree").replaceChildren(...list);
   // A single item is only a wrapper
   if (nodes.length > 0 && nodes[0].end === nodes.length) toggleNode(nodes[0], true);
-  if (!isSame) return;
+  if (!keepsView) return;
   // Rows are there once everything around them is open, which comes first
-  before.forEach((node, i) => node.list && nodes[i].row && toggleNode(nodes[i], !node.list.hidden));
+  before.forEach((node, i) => {
+    const row = node.list && nodes[follow(i)];
+    if (row?.row) toggleNode(row, !node.list.hidden);
+  });
   element("tree").scrollTop = top;
   viewer.hide([...hidden]);
   viewer.setSeeThrough([...seeThrough]);
@@ -957,6 +1172,7 @@ function createRow(node) {
   if (node.end > node.index + 1) {
     open.textContent = "▸";
     open.setAttribute("aria-label", "Show what is inside");
+    open.title = "Show what is inside";
     open.setAttribute("aria-expanded", "false");
     open.addEventListener("click", () => toggleNode(node));
   } else {
@@ -988,6 +1204,7 @@ function createRow(node) {
     visible.type = "checkbox";
     visible.checked = !hidden.has(node.index);
     visible.setAttribute("aria-label", `Show ${node.name}`);
+    visible.title = "Shows or hides it in the 3D view";
     visible.addEventListener("change", () => {
       if (visible.checked) hidden.delete(node.index);
       else hidden.add(node.index);
@@ -1011,6 +1228,7 @@ function toggleNode(node, open = !node.list || node.list.hidden) {
   const button = node.row.querySelector(".open");
   button.textContent = open ? "▾" : "▸";
   button.setAttribute("aria-expanded", String(open));
+  button.title = open ? "Hide what is inside" : "Show what is inside";
 }
 
 /// Returns whether a set has a node or something around it.
@@ -1032,6 +1250,171 @@ function updateRow(node) {
 
 function updateRows() {
   nodes.filter((node) => node.row).forEach(updateRow);
+}
+
+// What the next update does to the items: `{ removed }` with their old positions, or `{ added }` with a number
+let itemChange;
+
+/// Returns a function that finds nodes from before a change. Items of the same object are told apart by their order.
+function followNodes(before, after) {
+  const nameItems = (all, isGone = () => false) => {
+    const counts = new Map();
+    const items = all.filter((node) => !node.parent).filter((_, i) => !isGone(i));
+    return items.map((node) => {
+      const key = objectKey(node);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      return [`${key}×${counts.get(key)}`, node.index];
+    });
+  };
+  const starts = new Map(nameItems(after));
+  const old = nameItems(before, (i) => itemChange?.removed?.includes(i));
+  const moves = new Map(old.map(([name, index]) => [index, starts.get(name)]));
+  return (index) => {
+    let item = before[index];
+    while (item?.parent) item = item.parent;
+    const start = item && moves.get(item.index);
+    if (start === undefined) return undefined;
+    const now = after[start + index - item.index];
+    // What is in the item may have changed
+    return now && objectKey(now) === objectKey(before[index]) && now.depth === before[index].depth ? now.index : undefined;
+  };
+}
+
+const canChangeItems = () => Boolean(source) && element("mode").value === "build" && nodes.length > 0;
+
+/// Changes the selected items of the build with a method of the `Loader`.
+async function changeItems(method) {
+  // The positions are only right for what is shown
+  if (!canChangeItems() || selected.size === 0 || itemChange || changeCount !== shownCount) return;
+  const chosen = [...selected].map((index) => nodes[index]);
+  if (chosen.some((node) => node.parent)) {
+    showMessage("Only whole items can be deleted or duplicated here. Use the Nodes view for what is inside of them.", false, {
+      name: "Select the whole item",
+      run: () => {
+        showMessage("");
+        selected = new Set(
+          chosen.map((node) => {
+            while (node.parent) node = node.parent;
+            return node.index;
+          }),
+        );
+        markGraph();
+        updateSelection();
+      },
+    });
+    return;
+  }
+  const items = nodes.filter((node) => !node.parent);
+  const positions = chosen.map((node) => items.indexOf(node)).sort((a, b) => a - b);
+  const isCopy = method === "copyItems";
+  const what = chosen.length === 1 ? chosen[0].name : `${chosen.length} items`;
+  const note = { text: `${isCopy ? "Duplicate" : "Delete"} ${what}`, place: "Build" };
+  const values = isCopy ? [positions, crypto.randomUUID()] : [positions];
+  itemChange = isCopy ? { added: positions.length } : { removed: positions };
+  const count = changeCount;
+  await edit((source) => source.edit({ method, values, note }));
+  // It was refused
+  if (changeCount === count) itemChange = undefined;
+}
+
+// Whether the user is importing something
+let isImporting = false;
+
+/// Lets the user choose objects of another file, and adds them to this one.
+async function importFile(file) {
+  const from = source;
+  if (!from || isImporting) return;
+  isImporting = true;
+  const notice = `Reading ${file.name}…`;
+  showMessage(notice, false, { name: "Cancel", run: () => from.stop() });
+  try {
+    // The history needs it again after a restart, when the file may have changed
+    const copy = new Blob([await file.arrayBuffer()]);
+    const objects = await from.call("listImport", copy);
+    if (messageText() === notice) showMessage("");
+    if (source !== from) return;
+    if (objects.length === 0) throw new Error("it has no objects");
+    const chosen = await chooseObjects(file.name, objects);
+    if (!chosen || source !== from) return;
+    const { indices, addsItems } = chosen;
+    const text = `Import ${indices.length === 1 ? objects[indices[0]].name : `${indices.length} objects`}`;
+    const values = [copy, indices, addsItems, crypto.randomUUID()];
+    const count = await edit(async (source) => {
+      try {
+        return await source.edit({ method: "importObjects", values, note: { text, place: `from ${file.name}` } });
+      } catch (error) {
+        showMessage(`Nothing was imported: ${error.message}`, true, CLOSE);
+        throw error;
+      }
+    });
+    if (count > 0 && element("mode").value === "build") itemChange = { added: count };
+  } catch (error) {
+    const isStopped = error.message === STOPPED;
+    if (source === from && !isStopped) showMessage(`${file.name} was not imported: ${error.message}`, true, CLOSE);
+    else if (messageText() === notice) showMessage("");
+  } finally {
+    isImporting = false;
+  }
+}
+
+/// Asks which objects to import. Returns `{ indices, addsItems }`, or nothing if the user cancels.
+async function chooseObjects(name, objects) {
+  const hasBuild = objects.some((object) => object.isInBuild);
+  const boxes = objects.map(({ isInBuild }) =>
+    Object.assign(document.createElement("input"), { type: "checkbox", checked: isInBuild || !hasBuild }),
+  );
+  const rows = boxes.map((box, index) => {
+    const label = document.createElement("label");
+    label.append(box, ` ${objects[index].name}`);
+    const row = document.createElement("li");
+    row.append(label);
+    return row;
+  });
+  const all = element("import-all");
+  const update = () => {
+    const count = boxes.filter((box) => box.checked).length;
+    all.checked = count === boxes.length;
+    all.indeterminate = count > 0 && count < boxes.length;
+    element("import-accept").disabled = count === 0;
+  };
+  all.onchange = () => {
+    for (const box of boxes) box.checked = all.checked;
+    update();
+  };
+  const list = element("import-list");
+  list.onchange = update;
+  list.replaceChildren(...rows);
+  element("import-name").textContent = `From ${name}, with everything that they use`;
+  update();
+  if (!(await ask(element("import-objects")))) return undefined;
+  const indices = boxes.flatMap((box, index) => (box.checked ? [index] : []));
+  return { indices, addsItems: element("import-items").checked };
+}
+
+for (const id of ["import", "graph-import"]) {
+  element(id).addEventListener("click", () => element("import-file").click());
+}
+element("import-file").addEventListener("change", ({ target }) => {
+  if (target.files[0]) importFile(target.files[0]);
+  // The same file can be chosen again
+  target.value = "";
+});
+
+function changeItemsByKey(event) {
+  const isCopy = (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "d";
+  if ((!isCopy && event.key !== "Delete") || selected.size === 0 || !canChangeItems()) return;
+  // Not a bookmark
+  event.preventDefault();
+  changeItems(isCopy ? "copyItems" : "removeItems");
+}
+canvas.addEventListener("keydown", changeItemsByKey);
+element("tree-panel").addEventListener("keydown", changeItemsByKey);
+for (const [id, method] of [["copy-items", "copyItems"], ["remove-items", "removeItems"]]) {
+  element(id).addEventListener("click", () => {
+    changeItems(method);
+    // The keys work from here, and the button may be gone soon
+    canvas.focus({ preventScroll: true });
+  });
 }
 
 /// Selects a node, or nothing for `undefined`. With `adds`, the others stay selected, and a node that is
@@ -1061,6 +1444,7 @@ function showDetails(viewer) {
   const details = viewer.selectionDetails();
   element("details").hidden = !details;
   if (!details) return;
+  element("item-actions").hidden = !canChangeItems();
   const [first] = selected;
   const isSingle = selected.size === 1;
   const node = nodes[first];
@@ -1153,7 +1537,8 @@ function listObjects(summary, isNew) {
     element("object").hidden = true;
     element("mode").value = "build";
   } else {
-    element("object").value = chosen;
+    element("object").value = Math.min(chosen, objects.length - 1);
+    if (summary.choice) [element("mode").value, element("object").value] = summary.choice;
   }
   element("mode").disabled = objects.length === 0;
   const isMissing = { slices: !summary.hasSlices, toolpaths: !summary.hasToolpaths };
@@ -1176,7 +1561,7 @@ function showChoice() {
 let latestLink;
 
 const mayClose = () =>
-  !source?.isUnsaved || confirm("The changes to the current file are not saved. Open the other file anyway?");
+  !source?.isUnsaved || confirm("The changes to the current file are not saved. Close it anyway?");
 
 function openFile(file) {
   if (!viewer || !mayClose()) return;
@@ -1881,6 +2266,16 @@ canvas.addEventListener("dblclick", async () => {
   // The clicks select something first
   while (busy) await new Promise(requestAnimationFrame);
   change((viewer) => viewer.fitSelection());
+});
+
+/// Keys that also work from the toolbar and the layer slider, where the focus is after a click.
+document.addEventListener("keydown", (event) => {
+  const isLayerKey = ["PageUp", "PageDown"].includes(event.key) && layerHeights.length > 0;
+  if (!isLayerKey && !["f", "r", "v"].includes(event.key)) return;
+  if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector("dialog[open]")) return;
+  if (event.target !== document.body && !event.target.closest("header button, #layer-bar")) return;
+  event.preventDefault();
+  canvas.dispatchEvent(new KeyboardEvent("keydown", { key: event.key }));
 });
 
 canvas.addEventListener("keydown", (event) => {
