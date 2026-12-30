@@ -304,6 +304,7 @@ canvas.measures { cursor: crosshair; }
 canvas.outdated { visibility: hidden; }
 canvas:active { cursor: grabbing; }
 canvas:focus-visible { outline-offset: -2px; }
+header[inert] { opacity: 0.5; }
 #message {
   position: absolute;
   inset: 50% auto auto 50%;

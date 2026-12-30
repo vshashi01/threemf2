@@ -25,7 +25,8 @@ cargo run --release -p threemf2-viewer --example serve
 Then open <http://localhost:8080>. With a folder as an argument (`-- path/to/models`), its files can be opened with
 a link such as `http://localhost:8080/?file=files/model.3mf`.
 
-The browser needs WebGPU, and only offers it to pages from `localhost` or over HTTPS.
+The browser needs WebGPU, and only offers it to pages from `localhost` or over HTTPS. Without it, the page tells what is
+missing.
 
 | Control | Mouse | Touch | Keyboard |
 |---|---|---|---|

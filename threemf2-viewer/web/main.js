@@ -1196,12 +1196,31 @@ new ResizeObserver(() => change(() => {})).observe(canvas);
 
 // ---- Start
 
+/// Tells why nothing can be drawn in this browser, or nothing if it can.
+async function findGpuProblem() {
+  if (!window.isSecureContext) {
+    return "Browsers only allow WebGPU on pages opened over HTTPS or from localhost. Open this page that way to use the viewer.";
+  }
+  if (!navigator.gpu) {
+    return "This browser does not support WebGPU, which the viewer needs. Use a current version of Chrome, Edge, Firefox or Safari.";
+  }
+  if (!(await navigator.gpu.requestAdapter().catch(() => null))) {
+    return "This browser supports WebGPU, but found no graphics card it can use. Check that hardware acceleration is on in its settings, and that the graphics driver is up to date.";
+  }
+  return undefined;
+}
+
+/// Turns off everything that needs the viewer. Only the message can still be used.
+function disablePage() {
+  for (const part of document.querySelectorAll("header, #tree-panel, #settings, #canvas")) part.inert = true;
+}
+
+// First, as the rest does not have to be downloaded without it
+const gpuProblem = await findGpuProblem();
 try {
+  if (gpuProblem) throw new Error(gpuProblem);
   wasmModule = await WebAssembly.compileStreaming(fetch(new URL("pkg/threemf2_viewer_bg.wasm", import.meta.url)));
   await init({ module_or_path: wasmModule });
-  if (!navigator.gpu) {
-    throw new Error("this browser has no WebGPU, or the page was not opened over HTTPS or localhost");
-  }
   resize(1);
   viewer = await Viewer.create(canvas);
   busy = false;
@@ -1219,5 +1238,6 @@ try {
     openFile(new File([await response.blob()], name));
   }
 } catch (error) {
-  showMessage(`The viewer cannot start: ${error.message ?? error}`, true);
+  if (!viewer) disablePage();
+  showMessage(`The viewer cannot start. ${error.message ?? error}`, true, viewer || gpuProblem ? undefined : RELOAD);
 }
