@@ -3,15 +3,28 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Cursor;
 
-use threemf2::model::domain::model::Model;
+use threemf2::model::builder::ModelBuilder;
+use threemf2::model::domain::model::{Model, Unit};
 use threemf2::model::domain::object::ObjectKind;
 use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::PathResource;
 use threemf2::package::ThreemfPackage;
+use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2::package::domain::content_types::{DefaultContentTypeEnum, DefaultContentTypes};
 
 use crate::change::used_objects;
 use crate::{Error, NodeKey};
+
+/// Returns a package without objects and with an empty build, in millimeters.
+pub fn empty_package() -> Result<ThreemfPackage, Error> {
+    let failed = |error: String| Error::Save(error);
+    let mut model = ModelBuilder::new(Unit::Millimeter, true);
+    model.add_build(None).map_err(|e| failed(e.to_string()))?;
+    let model = model.build().map_err(|e| failed(e.to_string()))?;
+    let mut package = ThreemfPackageBuilder::new();
+    package.set_root_model(model);
+    package.build().map_err(|e| failed(e.to_string()))
+}
 
 /// Writes a package as a 3MF file. See [`list_losses`] for what is not in it.
 pub fn save_package(package: &ThreemfPackage) -> Result<Vec<u8>, Error> {

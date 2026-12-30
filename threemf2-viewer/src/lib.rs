@@ -46,7 +46,7 @@ pub use problems::list_problems;
 pub use renderer::{
     DirectionKind, Renderer, Section, Settings, SurfaceDirection, SurfacePoint, request_device,
 };
-pub use save::{list_losses, save_package};
+pub use save::{empty_package, list_losses, save_package};
 pub use scene_data::{SceneBounds, SceneBox, SceneData};
 pub use surface::ShaderSurface;
 pub use threemf2_thumbnail::parts::NodeRole;

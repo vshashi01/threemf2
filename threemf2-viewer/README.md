@@ -255,6 +255,12 @@ If something cannot be kept, the page lists it and asks first. That can be:
 A file cannot be saved if several of its model files point to the same image or other part. In JavaScript, use `save()` and
 `losses()` of the `Loader`, and in Rust `save_package` and `list_losses`.
 
+## New project
+
+The icon with the page and the plus starts a project in millimeters without objects and with an empty build. Fill it with
+**Import**, which adds objects of as many 3MF files as you like, one after the other. In JavaScript, `emptyFile()` returns
+such a file for the `Loader`, and in Rust, use `empty_package`.
+
 ## Clear
 
 The icon with the crossed out page closes the file, and asks first if there are unsaved changes. The page then looks as it

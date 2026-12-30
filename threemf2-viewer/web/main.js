@@ -1,4 +1,4 @@
-import init, { Viewer, version } from "./pkg/threemf2_viewer.js";
+import init, { Viewer, emptyFile, version } from "./pkg/threemf2_viewer.js";
 import { createGraphView } from "./graph-view.js";
 import { createIndicator } from "./indicator.js";
 import { FileLoader, STOPPED } from "./loader.js";
@@ -25,7 +25,9 @@ const NOTICE_TIME = 700;
 const NOTICE = "Preparing the view…";
 // If the graphics memory is full, the image gets fewer pixels, down to this scale
 const MIN_LIMIT = 0.2;
-const START = "Open a 3MF file or a demo file, or drop one here.";
+// The error of the viewer if there is no shape in what should be shown
+const EMPTY = "there is nothing to show";
+const START = "Open a 3MF file or a demo file, drop one here, or start a new project.";
 
 let viewer;
 // The viewer cannot be used while it loads or draws. Changes are kept until it is ready
@@ -312,6 +314,17 @@ async function clear() {
 }
 element("clear").addEventListener("click", clear);
 
+/// Starts with an empty build.
+element("new-project").addEventListener("click", () => {
+  if (!viewer || !mayClose()) return;
+  latestLink = undefined;
+  const name = "New project.3mf";
+  const project = new FileLoader(new Blob([emptyFile()]), wasmModule);
+  // There is no opened file that it could replace by accident
+  project.savedName = name;
+  load(name, project, ["build"]);
+});
+
 const hasScene = () => canvas.classList.contains("shown");
 
 /// Sets the lists back to what is shown.
@@ -362,7 +375,14 @@ async function show(name, showContent, { summary, isNew = false, isUpdate = fals
     canvas.classList.add("outdated");
     canvas.classList.remove("shown");
     viewer.clear();
-    showMessage(`${name}: ${error.message ?? error}`, true, isLost ? RELOAD : undefined);
+    if (error.message === EMPTY && element("mode").value === "build") {
+      showMessage("The build is empty. Import objects of a 3MF file, or link some to the build in the Nodes view.", false, {
+        name: "Import",
+        run: () => element("import-file").click(),
+      });
+    } else {
+      showMessage(`${name}: ${error.message ?? error}`, true, isLost ? RELOAD : undefined);
+    }
   }
   if (isNew) {
     shownName = name;
@@ -1541,7 +1561,7 @@ function showChoice() {
 let latestLink;
 
 const mayClose = () =>
-  !source?.isUnsaved || confirm("The changes to the current file are not saved. Open the other file anyway?");
+  !source?.isUnsaved || confirm("The changes to the current file are not saved. Close it anyway?");
 
 function openFile(file) {
   if (!viewer || !mayClose()) return;

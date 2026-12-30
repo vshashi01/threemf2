@@ -20,8 +20,8 @@ use crate::{
     GraphNodeKind, LayerKind, LineColors, LinkKey, NewNode, NodeDetails, NodeKey, NodeRole,
     ObjectInfo, ObjectTree, Platform, PlatformOrigin, PlatformShape, Renderer, SceneBounds,
     SceneBox, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface, Shown, Undo,
-    apply_change, has_slices, has_toolpaths, import_objects, list_losses, list_objects,
-    list_problems, request_device, save_package,
+    apply_change, empty_package, has_slices, has_toolpaths, import_objects, list_losses,
+    list_objects, list_problems, request_device, save_package,
 };
 
 /// A strong blue, which is easy to tell from the default color of meshes.
@@ -31,6 +31,12 @@ const OPEN_EDGE_COLOR: [u8; 3] = [255, 225, 0];
 
 /// Red, as it is common in software for 3D printing. Thumbnails use gray.
 const BACK_FACE_COLOR: [u8; 3] = [220, 30, 30];
+
+/// Returns a 3MF file without objects and with an empty build, for the `Loader`.
+#[wasm_bindgen(js_name = emptyFile)]
+pub fn empty_file() -> Result<Vec<u8>, JsValue> {
+    Ok(save_package(&empty_package()?)?)
+}
 
 /// Returns the version of this crate.
 #[wasm_bindgen]

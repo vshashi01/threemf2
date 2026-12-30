@@ -19,7 +19,8 @@ use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2::threemf_namespaces::ThreemfNamespace;
 use threemf2_viewer::{
-    Graph, GraphNodeKind, NodeKey, ObjectKind, import_objects, list_objects, save_package,
+    Content, Error, Graph, GraphNodeKind, NodeKey, ObjectKind, empty_package, import_objects,
+    list_objects, save_package,
 };
 
 const PART: &str = "/3D/part.model";
@@ -256,6 +257,21 @@ fn test_objects_can_stay_out_of_the_build() {
     let objects = &mut source.sub_models.get_mut(&part()).unwrap().resources.object;
     objects[0].objecttype = Some(ObjectType::Other);
     assert_eq!(import(&mut package, &source, &[mesh], true), 0);
+}
+
+#[test]
+fn test_an_empty_project_can_be_filled() {
+    let file = save_package(&empty_package().unwrap()).unwrap();
+    let mut package = ThreemfPackage::from_reader(Cursor::new(file), true).unwrap();
+    assert_eq!(list_objects(&package).len(), 0);
+    assert!(matches!(Content::from_build(&package), Err(Error::Empty)));
+
+    let source = source();
+    import(&mut package, &source, &[find(&source, "Assembly")], true);
+    // There is nothing to be next to
+    let transform = package.root.build.item[0].transform.as_ref();
+    assert_eq!(transform.map(|t| t.0[9]), None);
+    assert!(Content::from_build(&package).is_ok());
 }
 
 #[test]
