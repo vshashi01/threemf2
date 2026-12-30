@@ -28,6 +28,11 @@ a link such as `http://localhost:8080/?file=files/model.3mf`.
 The browser needs WebGPU, and only offers it to pages from `localhost` or over HTTPS. Without it, the page tells what is
 missing.
 
+The page is only files, without a server of its own. The workflow
+[`viewer-pages.yml`](../.github/workflows/viewer-pages.yml) builds it and publishes it to GitHub Pages when the viewer
+changes on `main`, or when it is started by hand. For this, choose "GitHub Actions" as the source under Settings > Pages
+of the repository.
+
 | Control | Mouse | Touch | Keyboard |
 |---|---|---|---|
 | Turn | Drag | One finger | Arrow keys |

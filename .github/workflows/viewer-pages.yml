@@ -1,0 +1,63 @@
+name: Viewer on GitHub Pages
+
+# Builds threemf2-viewer for the browser and publishes its page. This needs "GitHub Actions" as the source
+# under Settings > Pages of the repository.
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "threemf2-viewer/**"
+      - "threemf2-thumbnail/**"
+      - "threemf2/src/**"
+      - "Cargo.lock"
+      - ".github/workflows/viewer-pages.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+# Lets a running deployment finish, and skips those in between
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      # It has to be the version that the viewer is built with
+      - name: Install wasm-bindgen
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"' Cargo.lock | sed -n 's/^version = "\(.*\)".*/\1/p')
+          if [ "$(wasm-bindgen --version 2>/dev/null)" != "wasm-bindgen $version" ]; then
+            cargo install wasm-bindgen-cli --version "$version" --locked --force
+          fi
+      # The same steps as in threemf2-viewer/examples/serve.rs
+      - name: Build the viewer
+        run: |
+          cargo build --release --locked -p threemf2-viewer --lib --target wasm32-unknown-unknown
+          wasm-bindgen --target web --no-typescript --out-dir threemf2-viewer/web/pkg \
+            target/wasm32-unknown-unknown/release/threemf2_viewer.wasm
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: threemf2-viewer/web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
