@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 
@@ -363,8 +364,9 @@ struct GpuScene {
     has_see_through: bool,
     /// Whether some colors of the model can be seen through.
     has_transparency: bool,
+    _words: OwnedBuffer,
     /// The flags of every node of the tree.
-    nodes: wgpu::Buffer,
+    nodes: OwnedBuffer,
     meshes: Vec<Draw>,
     open_edges: Vec<Draw>,
     lattices: Vec<Draw>,
@@ -375,6 +377,7 @@ struct GpuScene {
 
 /// Slices or toolpaths.
 struct GpuLayers {
+    _buffers: [OwnedBuffer; 2],
     bind_group: wgpu::BindGroup,
     kind: LayerKind,
     layer_count: usize,
@@ -388,16 +391,56 @@ struct LayerPipelines {
     toolpaths: wgpu::RenderPipeline,
 }
 
+/// A view of a texture that is freed with it.
+///
+/// Browsers otherwise keep the memory until they collect garbage. They don't know how much memory of the
+/// GPU that would free, so it can run out first.
+struct OwnedView(wgpu::TextureView);
+
+impl Deref for OwnedView {
+    type Target = wgpu::TextureView;
+
+    fn deref(&self) -> &wgpu::TextureView {
+        &self.0
+    }
+}
+
+impl Drop for OwnedView {
+    fn drop(&mut self) {
+        // What was submitted before still finishes
+        self.0.texture().destroy();
+    }
+}
+
+/// A buffer whose memory is freed with it, see [`OwnedView`].
+struct OwnedBuffer(wgpu::Buffer);
+
+impl Deref for OwnedBuffer {
+    type Target = wgpu::Buffer;
+
+    fn deref(&self) -> &wgpu::Buffer {
+        &self.0
+    }
+}
+
+impl Drop for OwnedBuffer {
+    fn drop(&mut self) {
+        self.0.destroy();
+    }
+}
+
 /// The images that the scene is drawn into.
 struct Target {
     size: [u32; 2],
     smoothing: u32,
-    color: wgpu::TextureView,
-    depth: wgpu::TextureView,
+    color: OwnedView,
+    depth: OwnedView,
     /// Where the selected objects are, with a depth of its own.
-    selection: Option<[wgpu::TextureView; 2]>,
+    selection: Option<[OwnedView; 2]>,
     /// What the see-through surfaces are added up in.
-    layers: Option<([wgpu::TextureView; 2], wgpu::BindGroup)>,
+    layers: Option<([OwnedView; 2], wgpu::BindGroup)>,
+    /// Stands in for the selection without an outline.
+    _no_selection: Option<OwnedView>,
     resolve: wgpu::BindGroup,
 }
 
@@ -504,6 +547,7 @@ impl Renderer {
             has_selection: false,
             has_see_through: false,
             has_transparency: data.has_transparency,
+            _words: words,
             nodes,
             meshes: data.meshes.clone(),
             open_edges: data.open_edges.clone(),
@@ -525,6 +569,7 @@ impl Renderer {
         self.scene = None;
         self.layers = Some(GpuLayers {
             bind_group: self.bind_group(&self.globals[MAIN], &words, &nodes),
+            _buffers: [words, nodes],
             kind: data.kind(),
             layer_count: data.heights().len(),
             copies: data.ranges(),
@@ -543,13 +588,13 @@ impl Renderer {
         Ok(())
     }
 
-    fn words_buffer(&self, words: &[u32]) -> wgpu::Buffer {
-        self.device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("scene"),
-                contents: bytemuck::cast_slice(words),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            })
+    fn words_buffer(&self, words: &[u32]) -> OwnedBuffer {
+        let descriptor = wgpu::util::BufferInitDescriptor {
+            label: Some("scene"),
+            contents: bytemuck::cast_slice(words),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        };
+        OwnedBuffer(self.device.create_buffer_init(&descriptor))
     }
 
     fn bind_group(
@@ -660,21 +705,17 @@ impl Renderer {
             &[0]
         };
 
-        let texture = |format, usage| {
-            self.device
-                .create_texture(&texture_descriptor(size, format, usage))
-        };
+        let owned_view = |format, usage| self.owned_view(size, format, usage);
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let color = texture(COLOR_FORMAT, usage | wgpu::TextureUsages::COPY_SRC);
-        let view = color.create_view(&Default::default());
-        let depth = texture(DEPTH_FORMAT, usage).create_view(&Default::default());
+        let color = owned_view(COLOR_FORMAT, usage | wgpu::TextureUsages::COPY_SRC);
+        let depth = owned_view(DEPTH_FORMAT, usage);
         for layer in layers {
-            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            let buffer = OwnedBuffer(self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("picked"),
                 size: size_of::<[u32; N]>() as u64,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
-            });
+            }));
             for (i, output) in outputs.into_iter().enumerate() {
                 let globals = Globals {
                     output,
@@ -686,14 +727,14 @@ impl Renderer {
                 self.queue
                     .write_buffer(&self.globals[MAIN], 0, bytemuck::bytes_of(&globals));
                 let mut encoder = self.device.create_command_encoder(&Default::default());
-                let mut pass = scene_pass(&mut encoder, &view, &depth, wgpu::Color::TRANSPARENT);
+                let mut pass = scene_pass(&mut encoder, &color, &depth, wgpu::Color::TRANSPARENT);
                 pass.set_scissor_rect(x, y, 1, 1);
                 scene.draw(&mut pass, MAIN, &self.pipelines, &settings);
                 drop(pass);
                 encoder.copy_texture_to_buffer(
                     wgpu::TexelCopyTextureInfo {
                         origin: wgpu::Origin3d { x, y, z: 0 },
-                        ..color.as_image_copy()
+                        ..color.texture().as_image_copy()
                     },
                     wgpu::TexelCopyBufferInfo {
                         buffer: &buffer,
@@ -778,6 +819,8 @@ impl Renderer {
                 && (target.layers.is_some() || !is_see_through)
         };
         if !self.target.as_ref().is_some_and(fits) {
+            // Frees the memory of the last one first
+            self.target = None;
             self.target = Some(self.create_target(size, smoothing, has_outline, is_see_through));
         }
         let Some(target) = &self.target else {
@@ -1000,6 +1043,17 @@ impl Renderer {
             .unwrap_or(1)
     }
 
+    fn owned_view(
+        &self,
+        size: [u32; 2],
+        format: wgpu::TextureFormat,
+        usage: wgpu::TextureUsages,
+    ) -> OwnedView {
+        let descriptor = texture_descriptor(size, format, usage);
+        let texture = self.device.create_texture(&descriptor);
+        OwnedView(texture.create_view(&Default::default()))
+    }
+
     fn create_target(
         &self,
         size: [u32; 2],
@@ -1007,11 +1061,7 @@ impl Renderer {
         has_outline: bool,
         is_see_through: bool,
     ) -> Target {
-        let view = |size, format, usage| {
-            self.device
-                .create_texture(&texture_descriptor(size, format, usage))
-                .create_view(&Default::default())
-        };
+        let view = |size, format, usage| self.owned_view(size, format, usage);
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let color_usage = usage | wgpu::TextureUsages::TEXTURE_BINDING;
         let color = view(size, COLOR_FORMAT, color_usage);
@@ -1052,13 +1102,20 @@ impl Renderer {
             });
             (views, bind_group)
         });
+        let (selection, no_selection) = if has_outline {
+            let depth = view(selection_size, DEPTH_FORMAT, usage);
+            (Some([selection, depth]), None)
+        } else {
+            (None, Some(selection))
+        };
         Target {
             size,
             smoothing,
             layers,
             color,
             depth: view(size, DEPTH_FORMAT, usage),
-            selection: has_outline.then(|| [selection, view(selection_size, DEPTH_FORMAT, usage)]),
+            selection,
+            _no_selection: no_selection,
             resolve,
         }
     }
