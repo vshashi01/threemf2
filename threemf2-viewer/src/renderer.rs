@@ -123,24 +123,28 @@ impl Settings {
     }
 }
 
-/// A plane that cuts off a part of the scene. Solids are cut open there, with a flat face.
+/// A plane that cuts off a part of the scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Section {
     /// Points to the side that is cut off.
     pub normal: [f32; 3],
     /// How far the plane is from the center of the scene, along the normal.
     pub distance: f32,
+    /// Closes solids with a flat face where they are cut. Without it, their inside is visible in the
+    /// [back face color](Settings::back_face_color).
+    pub is_filled: bool,
 }
 
 impl Section {
     /// Creates a section through a scene. `position` goes from 0, where everything is cut off, to 1, where
-    /// everything is left.
+    /// everything is left. Solids are filled.
     pub fn new(bounds: &SceneBounds, normal: [f32; 3], position: f32) -> Self {
         let direction = Vec3::from(normal).normalize_or_zero();
         let reach = direction.abs().dot(bounds.half_size());
         Self {
             normal: direction.to_array(),
             distance: (2.0 * position - 1.0) * reach,
+            is_filled: true,
         }
     }
 
@@ -190,7 +194,8 @@ struct Globals {
     opacity: f32,
     transparency: u32,
     line_colors: u32,
-    padding: [u32; 3],
+    open_section: u32,
+    padding: [u32; 2],
 }
 
 impl Globals {
@@ -214,7 +219,8 @@ impl Globals {
             opacity: settings.opacity.clamp(0.05, 0.95),
             transparency: 0,
             line_colors: settings.layers.line_colors as u32,
-            padding: [0; 3],
+            open_section: settings.section.is_some_and(|section| !section.is_filled) as u32,
+            padding: [0; 2],
         }
     }
 }
@@ -953,7 +959,7 @@ impl GpuScene {
                 &self.meshes,
                 3,
             );
-            if settings.section.is_some() {
+            if settings.section.is_some_and(|section| section.is_filled) {
                 let boxes: Vec<Draw> = self
                     .meshes
                     .iter()

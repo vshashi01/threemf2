@@ -525,6 +525,9 @@ element("section").addEventListener("change", ({ target }) => {
 });
 element("section-position").addEventListener("input", updateSection);
 element("section-flip").addEventListener("change", updateSection);
+element("section-filled").addEventListener("change", ({ target }) => {
+  change((viewer) => viewer.setSectionFilled(target.checked));
+});
 
 // ---- Light and dark
 

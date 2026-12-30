@@ -104,14 +104,15 @@ In JavaScript, use `tree()`, `pick(x, y, mode)`, `select(nodes)`, `hide(nodes)`,
 
 - **Section** cuts everything open with a plane, across an axis or the current view. Cut solids have flat faces,
   in the color of the object if all of it has the same one. Only the section of open meshes can have gaps.
+  Turn off "Filled" to leave the cut open and look at the inside, which is gray like the back faces of meshes.
 - **See-through** makes the selection transparent, or everything if nothing is selected. Clicks go through to what
   is solid behind it.
 
 Colors of the model that are not opaque are see-through too, unlike in thumbnails. Every solid only shows its
 outside then. Where see-through surfaces of different colors are behind each other, the mixed color is approximate.
 
-In JavaScript, use `setSection(x, y, z, position)`, `clearSection()` and `setSeeThrough(nodes)`. In Rust, use
-`Settings::section`, `Settings::transparency` and `Selection::see_through`.
+In JavaScript, use `setSection(x, y, z, position)`, `setSectionFilled(enable)`, `clearSection()` and
+`setSeeThrough(nodes)`. In Rust, use `Settings::section`, `Settings::transparency` and `Selection::see_through`.
 
 ## Use it in a page
 

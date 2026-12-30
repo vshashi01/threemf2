@@ -158,7 +158,7 @@ fn add_shape_events(part: u32, ray: LocalRay, index: u32) {
             add_event(Event(span.x, part, 1, index, u32(span.z)));
         }
         if inside {
-            add_event(Event(span.y, part, -1, index, u32(span.z)));
+            add_event(Event(span.y, part, -1, index, last_part(spans, span.y)));
         }
     }
 }
@@ -234,7 +234,7 @@ fn operand_count(o: u32, level: u32) -> i32 {
     return i32(words[words[o + 40u] + (level - 1u) * 2u + 1u]);
 }
 
-// Returns true for an event where the surface of the whole shape can start.
+// Returns true for an event where the surface of the whole shape can start. It can end at all others.
 fn can_start(o: u32, event: Event) -> bool {
     let level = part_level(event.part);
     if level > 0u && operation(o, level) == DIFFERENCE {
@@ -244,8 +244,8 @@ fn can_start(o: u32, event: Event) -> bool {
 }
 
 // Returns the first point after `from_t` inside the shape. If the shape is already around the start, the
-// result is at `from_t` and has the part that is there.
-fn first_boolean_hit(o: u32, ray: LocalRay, from_t: f32) -> Event {
+// result is at `from_t` and has the part that is there, or with `is_open` where the ray leaves the shape.
+fn first_boolean_hit(o: u32, ray: LocalRay, from_t: f32, is_open: bool) -> Event {
     let nothing = Event(FAR_AWAY, 0u, 0, 0u, 0u);
     let level_count = words[o + 41u];
     // Stretches that are shorter than this are rounding
@@ -256,6 +256,9 @@ fn first_boolean_hit(o: u32, ray: LocalRay, from_t: f32) -> Event {
     // Where the ray entered the innermost base and any part that was added to it
     var base = nothing;
     var added = nothing;
+    // Whether the start is inside, and where the ray may have left the shape since then
+    var leaves = false;
+    var end = nothing;
 
     first_event = Event(-FAR_AWAY, 0u, 0, 0u, 0u);
     for (var round = 0u; round < MAX_ROUNDS; round++) {
@@ -274,6 +277,8 @@ fn first_boolean_hit(o: u32, ray: LocalRay, from_t: f32) -> Event {
             depths[part_level(event.part)] += event.change;
             if can_start(o, event) {
                 surface = event;
+            } else {
+                end = event;
             }
             if event.change > 0 {
                 let level = part_level(event.part);
@@ -299,7 +304,10 @@ fn first_boolean_hit(o: u32, ray: LocalRay, from_t: f32) -> Event {
                     inside = inside && operands == operand_count(o, level);
                 }
             }
-            if !inside {
+            if leaves && !inside {
+                return end;
+            }
+            if leaves || !inside {
                 continue;
             }
             if event.t >= from_t {
@@ -307,6 +315,10 @@ fn first_boolean_hit(o: u32, ray: LocalRay, from_t: f32) -> Event {
             }
             // The start is inside. The solid is cut open there if it does not end before
             if i + 1u >= event_count || events[i + 1u].t > from_t {
+                if is_open {
+                    leaves = true;
+                    continue;
+                }
                 if depths[0] > 0 {
                     surface = base;
                 } else {
@@ -329,7 +341,7 @@ fn fragment_boolean(in: BoxOut) -> RayOut {
     let world = world_ray(in.position);
     let ray = to_local(world, o);
     let kept = kept_span(world);
-    let hit = first_boolean_hit(o, ray, kept.start);
+    let hit = first_boolean_hit(o, ray, kept.start, is_left_open(kept));
     if hit.t >= kept.end {
         discard;
     }
@@ -342,7 +354,7 @@ fn fragment_boolean(in: BoxOut) -> RayOut {
     var normal: vec3f;
     var point: PaintPoint;
     if part_is_lattice(part) {
-        let lattice_hit = LatticeHit(hit.t, hit.shape_part, hit.item);
+        let lattice_hit = LatticeHit(hit.t, hit.shape_part, hit.item, false);
         normal = lattice_normal(part, lattice_hit, p);
         point = lattice_paint(part, lattice_hit, p);
     } else if is_at_section(kept, hit.t) {
@@ -366,7 +378,11 @@ fn fragment_boolean(in: BoxOut) -> RayOut {
     if is_at_section(kept, hit.t) {
         normal = globals.settings.section.xyz;
     }
-    return draw_ray_point(object_node(part), object_color(o, paint_color(point)), normal, view, hit.t);
+    var color = object_color(o, paint_color(point));
+    if !can_start(o, hit) {
+        color = inside_color(o, color);
+    }
+    return draw_ray_point(object_node(part), color, normal, view, hit.t);
 }
 
 // Returns the cross product of a step of length 1 to the right and one up, in the coordinates of a part.

@@ -840,7 +840,8 @@ const SECTIONS: [[f32; 3]; 5] = [
     [-0.5, 0.8, -0.4],
 ];
 
-/// A hollow ball looks the same as a mesh, a boolean shape and an implicit surface, wherever it is cut
+/// A hollow ball looks the same as a mesh, a boolean shape and an implicit surface, wherever it is cut, filled
+/// or not
 #[test]
 fn test_section_through_all_kinds() {
     let hollow = |model: &mut ModelBuilder| {
@@ -886,11 +887,14 @@ fn test_section_through_all_kinds() {
     ];
 
     for (i, normal) in SECTIONS.into_iter().enumerate() {
-        for position in [0.35, 0.6] {
+        for (position, is_filled) in [(0.35, true), (0.6, true), (0.35, false), (0.6, false)] {
             let mut first = None;
             for (name, data) in &scenes {
                 let settings = Settings {
-                    section: Some(Section::new(data.bounds(), normal, position)),
+                    section: Some(Section {
+                        is_filled,
+                        ..Section::new(data.bounds(), normal, position)
+                    }),
                     ..Default::default()
                 };
                 // From the front, all of them have the same size in the image
@@ -900,14 +904,114 @@ fn test_section_through_all_kinds() {
                 else {
                     return;
                 };
-                save(&format!("section-{name}-{i}-{position}"), &pixels);
+                save(
+                    &format!("section-{name}-{i}-{position}-{is_filled}"),
+                    &pixels,
+                );
                 let first = first.get_or_insert_with(|| pixels.clone());
                 let different = count_different(first, &pixels);
-                println!("{name}, {normal:?}, {position}: {different} pixels differ");
+                println!("{name}, {normal:?}, {position}, {is_filled}: {different} pixels differ");
                 // The meshes are only nearly round
                 assert!(different < 700, "{name}, {normal:?}: {different}");
             }
         }
+    }
+}
+
+/// The inside of a beam looks the same in all kinds of lattices and as an implicit surface
+#[test]
+fn test_open_section_of_lattices() {
+    let beam = |model: &mut ModelBuilder, clip: Option<ObjectId>| {
+        model
+            .add_mesh_object(|mesh| {
+                mesh.add_vertices(&[[-10.0, 0.0, 0.0], [10.0, 0.0, 0.0]])
+                    .add_beam_lattice(|lattice| {
+                        lattice
+                            .radius(5.0)
+                            .cap(CapMode::Sphere)
+                            .add_beams(&[(0, 1)]);
+                        if let Some(clip) = clip {
+                            lattice
+                                .clippingmode(ClippingMode::Inside)
+                                .clippingmesh(clip);
+                        }
+                    });
+                Ok(())
+            })
+            .unwrap()
+    };
+    let around = || cuboid([-30.0; 3], [30.0; 3]);
+    let plain = package(None, |model| beam(model, None));
+    let clipped = package(None, |model| {
+        // Leaves out both ends of the beam
+        let clip = add_mesh(model, cuboid([-8.0, -30.0, -30.0], [8.0, 30.0, 30.0]));
+        beam(model, Some(clip))
+    });
+    let boolean = package(None, |model| {
+        let base = beam(model, None);
+        let box_around = add_mesh(model, around());
+        let zero = translation(0.0, 0.0, 0.0);
+        add_boolean(model, base, Intersection, &[(box_around, zero)])
+    });
+    let surface = |clip: &str| {
+        let code = format!(
+            "fn surface_value(p: vec3f) -> f32 {{
+                let beam = length(p - vec3f(clamp(p.x, -10.0, 10.0), 0.0, 0.0)) - 5.0;
+                return max(beam, abs(p.x) - {clip});
+            }}"
+        );
+        let surface = ShaderSurface::new(&code, [-15.0, -5.0, -5.0], [15.0, 5.0, 5.0]);
+        SceneData::new(&Scene::new(), &[surface.with_max_slope(1.0)]).unwrap()
+    };
+    let data = |package| SceneData::new(&Scene::from_package(package).unwrap(), &[]).unwrap();
+    let scenes = [
+        surface("20.0"),
+        data(&plain),
+        data(&boolean),
+        surface("8.0"),
+        data(&clipped),
+    ];
+    for (i, (normal, distance)) in [
+        ([0.0, -1.0, 0.0], 1.0),
+        ([0.0, 0.0, 1.0], -1.0),
+        ([-0.5, -0.8, 0.4], 2.0),
+        ([1.0, 0.0, 0.0], 3.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let settings = Settings {
+            beam_lattice_color: Settings::default().mesh_color,
+            section: Some(Section {
+                normal,
+                distance,
+                is_filled: false,
+            }),
+            ..Default::default()
+        };
+        with_renderer(|renderer| {
+            // All with the camera of the first one
+            let mut camera = Camera::new(&scenes[0]);
+            camera.set_angles(if i == 3 { 150.0 } else { 90.0 }, 20.0);
+            camera.fit(1.0);
+            let images = scenes.each_ref().map(|data| {
+                pollster::block_on(renderer.set_scene(data)).unwrap();
+                renderer
+                    .render_to_pixels([SIZE; 2], &camera, &settings)
+                    .unwrap()
+            });
+            for (kind, image) in images.iter().enumerate() {
+                save(&format!("open-section-{i}-{kind}"), image);
+            }
+            let gray = images[0].as_chunks::<4>().0.iter();
+            let gray = gray.filter(|[r, g, b, _]| r == g && g == b && *r < 200);
+            assert!(gray.count() > 500, "{i}");
+            for (kind, expected) in [(1, 0), (2, 0), (4, 3)] {
+                let different = count_different(&images[expected], &images[kind]);
+                println!("{i}, {kind}: {different} pixels differ");
+                assert!(different < 60, "{i}, {kind}: {different}");
+            }
+        });
     }
 }
 
@@ -1156,6 +1260,7 @@ fn test_supports_have_one_color() {
             section: Some(Section {
                 normal: [0.0, -1.0, 0.0],
                 distance: 4.5,
+                is_filled: true,
             }),
             ..marked
         };
@@ -1244,6 +1349,7 @@ fn test_open_edges() {
         let section = Some(Section {
             normal: [0.0, 0.0, 1.0],
             distance: 0.0,
+            is_filled: true,
         });
         let settings = Settings {
             section,

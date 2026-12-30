@@ -42,6 +42,8 @@ struct Settings {
     transparency: u32,
     // What the colors of toolpaths stand for, see `layers.wgsl`
     line_colors: u32,
+    // 1 to leave solids open where the section view cuts them
+    open_section: u32,
 }
 
 struct Globals {
@@ -261,6 +263,21 @@ fn kept_span(ray: LocalRay) -> Span {
 // that is found there is cut open.
 fn is_at_section(kept: Span, t: f32) -> bool {
     return kept.start > near_plane() && t <= kept.start;
+}
+
+// Returns true if a ray that starts inside a solid goes on to where it leaves it, because the solid is left
+// open where the section view cuts it.
+fn is_left_open(kept: Span) -> bool {
+    return globals.settings.open_section != 0u && kept.start > near_plane();
+}
+
+// Returns the color of a surface that is seen from the inside.
+fn inside_color(o: u32, color: vec4f) -> vec4f {
+    // Walls without a thickness have the same color on both sides
+    if is_marked_support(o) {
+        return color;
+    }
+    return vec4f(globals.settings.back_face_color.rgb, color.a);
 }
 
 fn is_cut_off(world: vec3f) -> bool {

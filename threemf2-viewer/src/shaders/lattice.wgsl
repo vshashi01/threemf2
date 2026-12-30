@@ -207,6 +207,8 @@ struct LatticeHit {
     part: u32,
     // The triangle of the clipping mesh for CUT, otherwise the shape
     item: u32,
+    // Whether the ray leaves the lattice there
+    leaves: bool,
 }
 
 // Returns the normal of a lattice at a hit, in its own coordinates.
@@ -251,8 +253,20 @@ fn next_span(spans: array<Span, 3>, after: f32) -> vec3f {
     return vec3f(start, end, f32(part));
 }
 
-// Returns the first point of a shape after `from_t` that the clipping mesh of the lattice leaves.
-fn first_shape_hit(o: u32, ray: LocalRay, index: u32, from_t: f32) -> LatticeHit {
+// Returns the part that a joined stretch ends with.
+fn last_part(spans: array<Span, 3>, end: f32) -> u32 {
+    var all = spans;
+    for (var i = 0u; i < 2u; i++) {
+        if all[i].end == end {
+            return i;
+        }
+    }
+    return FRUSTUM;
+}
+
+// Returns the first point of a shape after `from_t` that the clipping mesh of the lattice leaves. With
+// `is_open`, a shape that is already around the start is hit where the ray leaves it.
+fn first_shape_hit(o: u32, ray: LocalRay, index: u32, from_t: f32, is_open: bool) -> LatticeHit {
     let shape = read_shape(object_data(o), index);
     let spans = shape_spans(ray, shape);
     let keep_inside = (object_flags(o) & KEEP_INSIDE) != 0u;
@@ -264,10 +278,16 @@ fn first_shape_hit(o: u32, ray: LocalRay, index: u32, from_t: f32) -> LatticeHit
             break;
         }
         let start = max(span.x, from_t);
-        let at_start = LatticeHit(start, u32(span.z), index);
+        let at_start = LatticeHit(start, u32(span.z), index, false);
+        let at_end = LatticeHit(span.y, last_part(spans, span.y), index, true);
+        let starts_inside = is_open && span.x < from_t;
         if (shape.kind & UNCUT) != 0u {
+            if starts_inside {
+                return at_end;
+            }
             return at_start;
         }
+        var leaves = false;
         var winding = 0;
         var from_crossing = from_depth(start);
         for (var round = 0u; round < MAX_CROSSING_ROUNDS; round++) {
@@ -275,13 +295,16 @@ fn first_shape_hit(o: u32, ray: LocalRay, index: u32, from_t: f32) -> LatticeHit
             if round == 0u {
                 winding = around;
                 if (winding > 0) == keep_inside {
-                    return at_start;
+                    if !starts_inside {
+                        return at_start;
+                    }
+                    leaves = true;
                 }
             }
             for (var c = 0u; c < crossing_count; c++) {
                 winding += crossings[c].winding;
-                if (winding > 0) == keep_inside {
-                    return LatticeHit(crossings[c].t, CUT, crossings[c].triangle);
+                if ((winding > 0) == keep_inside) != leaves {
+                    return LatticeHit(crossings[c].t, CUT, crossings[c].triangle, leaves);
                 }
             }
             if !has_more_crossings {
@@ -289,9 +312,12 @@ fn first_shape_hit(o: u32, ray: LocalRay, index: u32, from_t: f32) -> LatticeHit
             }
             from_crossing = crossings[MAX_CROSSINGS - 1u];
         }
+        if leaves {
+            return at_end;
+        }
         after = span.y;
     }
-    return LatticeHit(FAR_AWAY, 0u, 0u);
+    return LatticeHit(FAR_AWAY, 0u, 0u, false);
 }
 
 @vertex
@@ -337,8 +363,15 @@ fn fragment_uncut_lattice(in: BoxOut) -> RayOut {
     let ray = to_local(world, o);
     let shape = read_shape(object_data(o), in.item);
     let kept = kept_span(world);
-    let span = next_span(shape_spans(ray, shape), kept.start);
-    let t = max(span.x, kept.start);
+    let spans = shape_spans(ray, shape);
+    let span = next_span(spans, kept.start);
+    let leaves = is_left_open(kept) && span.x < kept.start;
+    var t = max(span.x, kept.start);
+    var part = u32(span.z);
+    if leaves {
+        t = span.y;
+        part = last_part(spans, span.y);
+    }
     if span.x >= span.y || t >= kept.end {
         discard;
     }
@@ -347,9 +380,13 @@ fn fragment_uncut_lattice(in: BoxOut) -> RayOut {
     let view = normalize(world.direction);
     var normal = globals.settings.section.xyz;
     if !is_at_section(kept, t) {
-        normal = usable_normal(transform_normal(o, shape_normal(shape, u32(span.z), p)), view);
+        let outward = shape_normal(shape, part, p) * select(1.0, -1.0, leaves);
+        normal = usable_normal(transform_normal(o, outward), view);
     }
-    let color = object_color(o, paint_color(shape_paint(object_paint(o), in.item, shape, p)));
+    var color = object_color(o, paint_color(shape_paint(object_paint(o), in.item, shape, p)));
+    if leaves {
+        color = inside_color(o, color);
+    }
     return draw_ray_point(object_node(o), color, normal, view, t);
 }
 
@@ -359,7 +396,7 @@ fn fragment_cut_lattice(in: BoxOut) -> RayOut {
     let world = world_ray(in.position);
     let ray = to_local(world, o);
     let kept = kept_span(world);
-    let hit = first_shape_hit(o, ray, in.item, kept.start);
+    let hit = first_shape_hit(o, ray, in.item, kept.start, is_left_open(kept));
     if hit.t >= kept.end {
         discard;
     }
@@ -368,8 +405,12 @@ fn fragment_cut_lattice(in: BoxOut) -> RayOut {
     let view = normalize(world.direction);
     var normal = globals.settings.section.xyz;
     if !is_at_section(kept, hit.t) {
-        normal = usable_normal(transform_normal(o, lattice_normal(o, hit, p)), view);
+        let outward = lattice_normal(o, hit, p) * select(1.0, -1.0, hit.leaves);
+        normal = usable_normal(transform_normal(o, outward), view);
     }
-    let color = object_color(o, paint_color(lattice_paint(o, hit, p)));
+    var color = object_color(o, paint_color(lattice_paint(o, hit, p)));
+    if hit.leaves {
+        color = inside_color(o, color);
+    }
     return draw_ray_point(object_node(o), color, normal, view, hit.t);
 }

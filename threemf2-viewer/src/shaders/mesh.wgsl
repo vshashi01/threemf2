@@ -76,15 +76,12 @@ fn fragment_mesh(in: MeshOut) -> MeshPoint {
     var color = object_color(in.object, paint_color(point));
     var normal = in.normal;
     if toward > 0.0 {
-        // Other kinds of objects do not show their inside either
-        let is_open = (nodes[node] & OPEN) != 0u;
+        // Other kinds of objects do not show their inside either, unless they are cut open
+        let is_open = (nodes[node] & OPEN) != 0u || globals.settings.open_section != 0u;
         if !is_open && surface_opacity(node, color.a) < OPAQUE_FROM {
             discard;
         }
-        // Walls without a thickness have the same color on both sides
-        if !is_marked_support(in.object) {
-            color = vec4f(globals.settings.back_face_color.rgb, color.a);
-        }
+        color = inside_color(in.object, color);
         normal = -normal;
     }
     let t = dot(in.world - globals.camera.eye.xyz, globals.camera.forward.xyz);

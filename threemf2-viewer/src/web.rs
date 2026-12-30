@@ -39,6 +39,7 @@ pub struct Viewer {
     layers: Option<Layers>,
     /// The normal and position of the section view.
     section: Option<([f32; 3], f32)>,
+    is_section_filled: bool,
     perspective: bool,
     /// Whether everything was fitted into the view, and it was not moved or zoomed since.
     is_fitted: bool,
@@ -106,6 +107,7 @@ impl Viewer {
             bounds: None,
             layers: None,
             section: None,
+            is_section_filled: true,
             perspective: false,
             is_fitted: true,
             settings: Settings {
@@ -315,6 +317,13 @@ impl Viewer {
     #[wasm_bindgen(js_name = setSection)]
     pub fn set_section(&mut self, x: f32, y: f32, z: f32, position: f32) {
         self.section = Some(([x, y, z], position));
+        self.update_section();
+    }
+
+    /// Closes solids with a flat face where the section cuts them, or leaves them open to show their inside.
+    #[wasm_bindgen(js_name = setSectionFilled)]
+    pub fn set_section_filled(&mut self, enable: bool) {
+        self.is_section_filled = enable;
         self.update_section();
     }
 
@@ -617,8 +626,10 @@ impl Viewer {
 
     fn update_section(&mut self) {
         let section = self.section.zip(self.bounds);
-        self.settings.section =
-            section.map(|((normal, position), bounds)| Section::new(&bounds, normal, position));
+        self.settings.section = section.map(|((normal, position), bounds)| Section {
+            is_filled: self.is_section_filled,
+            ..Section::new(&bounds, normal, position)
+        });
     }
 
     fn configure(&self) {
