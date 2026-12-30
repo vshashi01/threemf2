@@ -19,6 +19,9 @@ const SUPPORT_COLOR: [u8; 3] = [0, 60, 255];
 
 const OPEN_EDGE_COLOR: [u8; 3] = [255, 225, 0];
 
+/// Red, as it is common in software for 3D printing. Thumbnails use gray.
+const BACK_FACE_COLOR: [u8; 3] = [220, 30, 30];
+
 /// Shows 3MF files in a canvas. Nothing is drawn until `render` is called.
 #[wasm_bindgen]
 pub struct Viewer {
@@ -112,6 +115,7 @@ impl Viewer {
             is_fitted: true,
             settings: Settings {
                 transparency: true,
+                back_face_color: BACK_FACE_COLOR,
                 support_color: Some(SUPPORT_COLOR),
                 open_edge_color: Some(OPEN_EDGE_COLOR),
                 ..Default::default()
