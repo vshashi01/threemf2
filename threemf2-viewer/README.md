@@ -56,10 +56,12 @@ In Rust, use `Renderer::pick_point` and `Camera::project`.
 
 ## Scale
 
-The bar at the bottom right shows how long 1, 2, 5, 10, 20… units are on the screen, and changes with the zoom. With
-perspective, close things look larger, so it is only right at the depth of the point that the view turns around, and is
-marked with ≈. **Scale** turns it off. In JavaScript, use `visibleHeight()`; [`web/scale-bar.js`](web/scale-bar.js) draws
-the bar. In Rust, use `Camera::visible_height`.
+The ruler along the bottom of the 3D view shows how long things on the screen are. It starts with 0 at the left, stays in
+place when the model moves, and its steps change with the zoom. With perspective, close things look larger, so it is only
+right at the depth of the point that the view turns around, and its numbers are marked with ≈. **Scale** turns it off.
+
+In JavaScript, use `visibleHeight()`; [`web/scale-ruler.js`](web/scale-ruler.js) draws the ruler. In Rust, use
+`Camera::visible_height`.
 
 ## Build platform
 
