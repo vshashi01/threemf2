@@ -64,6 +64,8 @@ input[type="number"] {
 input[type="number"]:invalid { border-color: var(--error); outline-color: var(--error); }
 main { display: flex; flex: 1; min-height: 0; }
 #content { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+#view-row { display: flex; flex: 1; min-height: 0; }
+#view-column { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 #view-area { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .shows-layers .scene-only, .shows-object .platform { display: none !important; }
 #layers {
@@ -74,7 +76,19 @@ main { display: flex; flex: 1; min-height: 0; }
   border-top: 1px solid var(--line);
 }
 .layer-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
-#layer { flex: 1; min-width: 120px; }
+#layer-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 10px 6px;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+}
+#layer-bar button { width: 32px; padding-inline: 0; }
+/* The first layer is at the bottom, as it is in the print */
+#layer { flex: 1; min-height: 0; margin: 0; writing-mode: vertical-lr; direction: rtl; }
 #layer-text { min-width: 210px; font-variant-numeric: tabular-nums; }
 #legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 0; list-style: none; max-height: 80px; overflow: auto; }
 #legend li { display: inline-flex; align-items: center; gap: 5px; }

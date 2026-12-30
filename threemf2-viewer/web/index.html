@@ -106,6 +106,8 @@
     <nav id="tree" aria-label="Objects"></nav>
   </aside>
   <div id="content">
+  <div id="view-row">
+  <div id="view-column">
   <div id="view-area">
   <canvas id="canvas" tabindex="0" aria-label="3D view. Drag to turn, drag with the right button or Shift to move, scroll to zoom."></canvas>
   <!-- The view list does the same for the keyboard and screen readers -->
@@ -118,14 +120,16 @@
   <p id="message" role="status">Open a 3MF file, or drop one here.</p>
   </div>
   <div id="scale-ruler" role="img" aria-label="Scale"></div>
+  </div>
+  <div id="layer-bar" role="group" aria-label="Highest layer" hidden>
+    <button id="layer-up" aria-label="One layer up">+</button>
+    <input id="layer" type="range" min="0" step="1" aria-label="Highest layer">
+    <button id="layer-down" aria-label="One layer down">−</button>
+  </div>
+  </div>
   <section id="layers" aria-label="Layers" hidden>
     <div class="layer-row">
-      <button id="layer-down" aria-label="One layer down">−</button>
-      <input id="layer" type="range" min="0" step="1" aria-label="Highest layer">
-      <button id="layer-up" aria-label="One layer up">+</button>
       <output id="layer-text"></output>
-    </div>
-    <div class="layer-row">
       <label><input id="only-layer" type="checkbox"> Only this layer</label>
       <label id="line-colors-label">Colors
         <select id="line-colors">

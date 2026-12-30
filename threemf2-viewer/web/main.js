@@ -167,6 +167,7 @@ function showLayers() {
   const hasLayers = layerHeights.length > 0;
   document.body.classList.toggle("shows-layers", hasLayers);
   element("layers").hidden = !hasLayers;
+  element("layer-bar").hidden = !hasLayers;
   if (!hasLayers) return;
   element("layer").max = layerHeights.length - 1;
   element("layer").value = layerHeights.length - 1;

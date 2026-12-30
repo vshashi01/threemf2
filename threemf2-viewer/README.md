@@ -109,7 +109,7 @@ default, and `TreeNode::open_edges`.
 
 ## Slices and toolpaths
 
-A slider goes through the layers, and `Page Up` and `Page Down` move it by one. All layers up to the chosen one are
+A slider on the right goes through the layers, and `Page Up` and `Page Down` move it by one. All layers up to the chosen one are
 shown, which stands out from the others, or only that one.
 
 - **Slices** are drawn as solids with straight sides, at the place of their object in the build. They are filled
