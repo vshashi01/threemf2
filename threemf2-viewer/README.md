@@ -217,6 +217,12 @@ If something cannot be kept, the page lists it and asks first. That can be:
 A file cannot be saved if several of its model files point to the same image or other part. In JavaScript, use `save()` and
 `losses()` of the `Loader`, and in Rust `save_package` and `list_losses`.
 
+## Clear
+
+The icon with the crossed out page closes the file, and asks first if there are unsaved changes. The page then looks as it
+did before the first file: the camera, section, selection and tools are reset. Settings such as the theme, the grid and
+the platform stay. In JavaScript, use `reset()` of the `Viewer`.
+
 ## See inside
 
 - **Section** cuts everything open with a plane, across an axis, the current view or any direction. Cut solids have flat faces,

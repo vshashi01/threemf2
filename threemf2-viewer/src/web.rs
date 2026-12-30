@@ -569,6 +569,15 @@ impl Viewer {
         self.forget();
     }
 
+    /// Like `clear`, but the next thing is shown like the first one: from the default angles, without a section, and
+    /// with everything visible. Other settings stay.
+    pub fn reset(&mut self) {
+        self.clear();
+        self.angles = None;
+        self.selection = Selection::default();
+        self.clear_section();
+    }
+
     /// Draws the scene in the size of the canvas.
     pub fn render(&mut self) {
         self.draw(0..self.settings.passes());

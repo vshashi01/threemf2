@@ -168,6 +168,8 @@ let wasmModule;
 let source;
 // What is prepared in the background, with a function to cancel it
 let loading;
+// Whether something that was prepared is about to be shown
+let isShowing = false;
 // The name of the file that is shown, for saved images
 let shownName = "";
 // What the lists were set to for what is shown
@@ -260,6 +262,47 @@ async function load(name, from, [method, ...values], isUpdate = false) {
   return !failure;
 }
 
+/// Closes the file, so that the page looks as it did before the first one. The settings stay.
+async function clear() {
+  if (isLost || !shownName) return;
+  if (source?.isUnsaved && !confirm("The changes to the current file are not saved. Close it anyway?")) return;
+  loading?.cancel();
+  // Something may be about to be shown
+  while (busy || isShowing) await new Promise(requestAnimationFrame);
+  // Another file was opened in the meantime
+  if (loading) return;
+  source?.stop();
+  source = undefined;
+  shownCount = changeCount;
+  shownName = "";
+  fileProblems = [];
+  changes = [];
+  turn = undefined;
+  viewer.reset();
+  canvas.classList.add("outdated");
+  canvas.classList.remove("shown");
+
+  setTool(undefined);
+  resetSection();
+  element("only-selected").checked = false;
+  listObjects(NO_FILE, true);
+  shownChoice = ["build", ""];
+  restoreChoice();
+  document.body.classList.remove("shows-object");
+  showTree(false);
+  showLayers(false);
+  showProblems([]);
+  showGraph(NO_FILE.graph, true);
+  element("edit-error").textContent = "";
+  element("save").disabled = true;
+  updateHistory();
+  document.title = "3MF viewer";
+  // Reloading the page would open the file of the link again
+  history.replaceState(null, "", location.pathname);
+  showMessage(START);
+}
+element("clear").addEventListener("click", clear);
+
 const hasScene = () => canvas.classList.contains("shown");
 
 /// Sets the lists back to what is shown.
@@ -273,8 +316,12 @@ function restoreChoice() {
 
 /// Shows something with a function that returns a promise. `summary` tells what a new or changed file has.
 async function show(name, showContent, { summary, isNew = false, isUpdate = false, problems = [] }) {
+  isShowing = true;
   while (busy) await new Promise(requestAnimationFrame);
-  if (isLost) return;
+  if (isLost) {
+    isShowing = false;
+    return;
+  }
   busy = true;
   // Without a view, there is nothing to keep
   const keepsView = isUpdate && hasScene();
@@ -335,6 +382,7 @@ async function show(name, showContent, { summary, isNew = false, isUpdate = fals
     viewer.fit();
   }
   busy = false;
+  isShowing = false;
   change(() => {});
 }
 
@@ -447,6 +495,7 @@ async function refresh() {
 function updateHistory() {
   element("save-file").disabled = !source?.isUnsaved || isSaving;
   if (shownName) document.title = `${source?.isUnsaved ? "• " : ""}${shownName} – 3MF viewer`;
+  element("clear").disabled = !shownName;
   element("undo").disabled = !source?.canUndo;
   element("redo").disabled = !source?.canRedo;
 }
@@ -1501,7 +1550,8 @@ function cutAt(direction, point) {
 function resetSection() {
   if (tool === "cut") setTool(undefined);
   setSectionPosition(0.5);
-  sectionPlane.value = "";
+  // "Off". Browsers ignore an empty value for the whole list
+  sectionPlane[0].checked = true;
   showSection();
   sectionNormal = undefined;
   // After those that were chosen while the file was loading
