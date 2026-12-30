@@ -1,5 +1,6 @@
 import init, { Viewer } from "./pkg/threemf2_viewer.js";
 import { createRuler } from "./ruler.js";
+import { createScaleBar } from "./scale-bar.js";
 import { createViewCube } from "./view-cube.js";
 
 const element = (id) => document.getElementById(id);
@@ -65,6 +66,8 @@ async function draw() {
       viewer.setSmoothing(smooth ? SMOOTHING : 1);
       viewer.render();
       ruler.update(viewer);
+      const isPerspective = element("perspective").checked;
+      scaleBar.update(viewer.visibleHeight(), canvas.clientHeight, viewer.unit(), isPerspective);
       await viewer.finished();
       if (element("message").textContent === NOTICE) showMessage("");
       if (smooth) {
@@ -457,6 +460,13 @@ for (const [id, set] of [
 }
 
 element("see-through").addEventListener("click", toggleSeeThrough);
+
+// ---- The scale bar
+
+const scaleBar = createScaleBar(element("scale-bar"));
+element("scale").addEventListener("change", ({ target }) => {
+  element("scale-bar").hidden = !target.checked;
+});
 
 // ---- The ruler
 

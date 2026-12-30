@@ -1643,6 +1643,17 @@ fn test_points_on_surfaces() {
             }
         }
 
+        // The scale is right at the depth of the center
+        for perspective in [false, true] {
+            let mut camera = Camera::new(&mesh);
+            camera.set_perspective(perspective);
+            camera.set_angles(90.0, 0.0);
+            camera.zoom(3.0, Default::default());
+            let [a, b] = [5.0, 7.0].map(|z| camera.project([115.0, 15.0, z].into(), 1.0).unwrap());
+            let length = (a.y - b.y) * camera.visible_height();
+            assert!((length - 2.0).abs() < 1e-4, "{length}");
+        }
+
         // Nothing is behind the camera
         let mut camera = Camera::new(&mesh);
         camera.set_perspective(true);

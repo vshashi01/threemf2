@@ -146,6 +146,12 @@ impl Camera {
         self.height = self.height.max(self.bounds.radius() * 1e-3);
     }
 
+    /// Returns how much of the scene fits in the height of the image. With perspective, this is at the depth of
+    /// the point that the camera turns around. Closer things look larger.
+    pub fn visible_height(&self) -> f32 {
+        self.height
+    }
+
     /// Returns where a point in the coordinates of the file is in an image, as fractions of its size from the top
     /// left corner. Points behind the camera are not in the image.
     pub fn project(&self, point: Vec3, aspect_ratio: f32) -> Option<Vec2> {

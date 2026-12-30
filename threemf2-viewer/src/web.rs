@@ -435,6 +435,13 @@ impl Viewer {
             .collect()
     }
 
+    /// Returns how much of the scene fits in the height of the canvas, in the unit of the file, or nothing without
+    /// a scene. With perspective, this is at the depth of the point that the camera turns around.
+    #[wasm_bindgen(js_name = visibleHeight)]
+    pub fn visible_height(&self) -> Option<f32> {
+        self.camera.as_ref().map(Camera::visible_height)
+    }
+
     /// Returns the symbol of the unit that the file has.
     pub fn unit(&self) -> String {
         let symbol = match self.file_unit() {
