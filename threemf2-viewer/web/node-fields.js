@@ -1,0 +1,113 @@
+// The fields to change the chosen node, next to the graph.
+
+/// How many groups of fields are shown at once.
+export const PAGE_SIZE = 50;
+
+const TYPES = [
+  ["model", "Model"],
+  ["solidsupport", "Solid support"],
+  ["support", "Support"],
+  ["surface", "Surface"],
+  ["other", "Other"],
+];
+const AXES = ["X", "Y", "Z"];
+
+const create = (name, properties = {}, ...children) => {
+  const element = Object.assign(document.createElement(name), properties);
+  element.append(...children);
+  return element;
+};
+
+const keyOf = ({ part, id, key, kind, group }) => JSON.stringify([part, id, key, kind, group]);
+
+/// Creates the inputs of a field. Returns its row, and a function that sets its value.
+function createField(field, edit) {
+  const name = field.group ? `${field.label}, ${field.group}` : field.label;
+  if (field.kind === "position") {
+    const inputs = AXES.map((axis) =>
+      create("input", { type: "number", step: "any", required: true, ariaLabel: `${axis} of ${name}`, title: axis }),
+    );
+    for (const input of inputs) {
+      input.addEventListener("change", () => {
+        const wrong = inputs.find((input) => !input.checkValidity());
+        if (wrong) wrong.reportValidity();
+        else edit(field, inputs.map((input) => input.value).join(" "));
+      });
+    }
+    const row = create("div", { className: "field position" }, create("span", { textContent: field.label }), ...inputs);
+    const set = (value) => value.split(" ").forEach((number, i) => (inputs[i].value = number));
+    return { row, inputs, set };
+  }
+
+  let input;
+  let set;
+  let read = () => input.value;
+  if (field.kind === "type") {
+    input = create("select", {}, ...TYPES.map(([value, text]) => new Option(text, value)));
+    set = (value) => (input.value = value);
+  } else if (field.kind === "color") {
+    // The browser has no input for how opaque a color is, so this stays as it is
+    let opacity = "";
+    input = create("input", { type: "color" });
+    set = (value) => {
+      input.value = value.slice(0, 7).toLowerCase() || "#000000";
+      opacity = value.slice(7);
+    };
+    read = () => input.value + opacity;
+  } else {
+    input = create("input", { type: "text" });
+    set = (value) => (input.value = value);
+  }
+  input.ariaLabel = name;
+  input.addEventListener("change", () => edit(field, read()));
+  const row = create("label", { className: "field" }, create("span", { textContent: field.label }), input);
+  return { row, inputs: [input], set };
+}
+
+/// Fills an element with fields. `edit` is called with a field and its new value, and `turn` with the first group to
+/// show when another page is chosen.
+export function createNodeFields(area, { edit, turn }) {
+  let shown = [];
+  let signature = "";
+
+  return {
+    /// Shows what `Loader.fields` returned for groups from `first`, or nothing.
+    show: (page, first = 0) => {
+      const fields = page?.fields ?? [];
+      area.hidden = fields.length === 0;
+      const next = JSON.stringify([first, page?.groupCount, fields.map(keyOf)]);
+      // The same inputs stay, so that the keyboard does not lose its place
+      if (next !== signature) {
+        signature = next;
+        shown = fields.map((field) => createField(field, edit));
+        const parts = [];
+        fields.forEach((field, i) => {
+          if (field.group && field.group !== fields[i - 1]?.group) {
+            parts.push(create("h3", { textContent: field.group }));
+          }
+          parts.push(shown[i].row);
+        });
+        if (page?.groupCount > PAGE_SIZE) {
+          const last = Math.min(first + PAGE_SIZE, page.groupCount);
+          const button = (textContent, disabled, target) => {
+            const element = create("button", { type: "button", textContent, disabled });
+            element.addEventListener("click", () => turn(target));
+            return element;
+          };
+          parts.push(
+            create(
+              "div",
+              { className: "pages" },
+              button("‹ Previous", first === 0, first - PAGE_SIZE),
+              `${first + 1}–${last} of ${page.groupCount.toLocaleString("en")}`,
+              button("Next ›", last === page.groupCount, first + PAGE_SIZE),
+            ),
+          );
+        }
+        area.replaceChildren(...parts);
+        area.scrollTop = 0;
+      }
+      fields.forEach((field, i) => shown[i].set(field.value));
+    },
+  };
+}

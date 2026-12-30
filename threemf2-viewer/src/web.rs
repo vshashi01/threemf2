@@ -7,17 +7,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use glam::{Vec2, Vec3};
 use threemf2::model::domain::boolean::BooleanOperation;
 use threemf2::model::domain::model::Unit;
-use threemf2::model::domain::types::Color;
+use threemf2::model::domain::types::{Color, PathResource};
 use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::Scene;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
 use crate::{
-    Camera, Content, DirectionKind, Error, Graph, GraphNodeKind, LayerKind, LineColors,
-    NodeDetails, NodeRole, ObjectInfo, ObjectTree, Platform, PlatformOrigin, PlatformShape,
-    Renderer, SceneBounds, SceneBox, SceneData, Section, Selection, SelectionMode, Settings,
-    ShaderSurface, Shown, has_slices, has_toolpaths, list_objects, list_problems, request_device,
+    Camera, Content, DirectionKind, Error, FieldKey, FieldKind, FieldPage, Graph, GraphNodeKind,
+    LayerKind, LineColors, NodeDetails, NodeRole, ObjectInfo, ObjectTree, Platform, PlatformOrigin,
+    PlatformShape, Renderer, SceneBounds, SceneBox, SceneData, Section, Selection, SelectionMode,
+    Settings, ShaderSurface, Shown, has_slices, has_toolpaths, list_objects, list_problems,
+    request_device, restore_field, set_field,
 };
 
 /// A strong blue, which is easy to tell from the default color of meshes.
@@ -171,6 +172,33 @@ impl Viewer {
         let content = Content::from_parts(&description, words)
             .ok_or_else(|| JsError::new("the content is from another version of the viewer"))?;
         self.show_content(content).await
+    }
+
+    /// Shows a changed version of what is shown, like `show`. The camera and the section stay where they are, but
+    /// nothing is selected, hidden or see-through anymore.
+    pub async fn update(&mut self, description: Vec<u8>, words: Vec<u32>) -> Result<(), JsValue> {
+        let before = self.camera.zip(self.bounds);
+        let is_fitted = self.is_fitted;
+        self.show(description, words).await?;
+        let Some(((mut camera, old), new)) = before.zip(self.bounds) else {
+            return Ok(());
+        };
+        camera.keep_view(&new);
+        self.camera = Some(camera);
+        self.is_fitted = is_fitted && old == new;
+        if let Some((normal, position)) = &mut self.section {
+            let plane = Section::new(&old, *normal, *position);
+            let point = old.center() + Vec3::from(plane.normal) * plane.distance;
+            *position = Section::position_at(&new, *normal, point.to_array()).unwrap_or(*position);
+        }
+        self.update_section();
+        Ok(())
+    }
+
+    /// Returns the position of the section, see `setSection`. It changes with the size of the scene.
+    #[wasm_bindgen(js_name = sectionPosition)]
+    pub fn section_position(&self) -> Option<f32> {
+        self.section.map(|(_, position)| position)
     }
 
     /// Returns the top of every layer that is shown, from the bottom up. It is empty for other modes.
@@ -927,6 +955,72 @@ impl Loader {
         js_object([("nodes", nodes.into()), ("links", links.into())])
     }
 
+    /// Returns what can be changed about a node of the graph as `{ fields, groupCount }`, for up to `count` groups of
+    /// fields from `first`. `part` and `id` are those of the node.
+    ///
+    /// Fields are `{ group, label, kind, value, part, id, key }`. The `kind` is `text`, `type`, `color` or `position`.
+    /// The last three are for `set`.
+    pub fn fields(
+        &self,
+        part: Option<String>,
+        id: Option<u32>,
+        first: usize,
+        count: usize,
+    ) -> Result<js_sys::Object, JsValue> {
+        let key = field_key(part, id, String::new())?;
+        let page = FieldPage::new(&self.package, key.part.as_ref(), id, first, count);
+        let fields = page.fields.into_iter().map(|field| {
+            let kind = match field.kind {
+                FieldKind::Text => "text",
+                FieldKind::ObjectType => "type",
+                FieldKind::Color => "color",
+                FieldKind::Position => "position",
+            };
+            let part = field.key.part.as_ref().map(ToString::to_string);
+            js_object([
+                ("group", field.group.into()),
+                ("label", field.label.into()),
+                ("kind", kind.into()),
+                ("value", field.value.into()),
+                ("part", part.into()),
+                ("id", field.key.id.into()),
+                ("key", field.key.name.into()),
+            ])
+        });
+        let fields = js_sys::Array::from_iter(fields);
+        Ok(js_object([
+            ("fields", fields.into()),
+            ("groupCount", (page.group_count as u32).into()),
+        ]))
+    }
+
+    /// Changes a value, and returns the one before for `restore`. Fails without changing anything if the new one is
+    /// not valid. What was prepared before does not change.
+    pub fn set(
+        &mut self,
+        part: Option<String>,
+        id: Option<u32>,
+        key: String,
+        value: String,
+    ) -> Result<String, JsValue> {
+        let old = set_field(&mut self.package, &field_key(part, id, key)?, &value)?;
+        self.objects = list_objects(&self.package);
+        Ok(old)
+    }
+
+    /// Sets a value back to what `set` returned.
+    pub fn restore(
+        &mut self,
+        part: Option<String>,
+        id: Option<u32>,
+        key: String,
+        value: String,
+    ) -> Result<(), JsValue> {
+        restore_field(&mut self.package, &field_key(part, id, key)?, &value)?;
+        self.objects = list_objects(&self.package);
+        Ok(())
+    }
+
     /// Prepares the final result: everything in the build, placed, clipped and with boolean operations done.
     pub fn build(&self) -> Result<js_sys::Object, JsValue> {
         Ok(content_object(Content::from_build(&self.package)?))
@@ -948,6 +1042,12 @@ impl Loader {
     pub fn toolpaths(&self) -> Result<js_sys::Object, JsValue> {
         Ok(content_object(Content::from_toolpaths(&self.package)?))
     }
+}
+
+fn field_key(part: Option<String>, id: Option<u32>, name: String) -> Result<FieldKey, Error> {
+    let part = part.map(PathResource::try_from).transpose();
+    let part = part.map_err(|error| Error::InvalidEdit(error.to_string()))?;
+    Ok(FieldKey { part, id, name })
 }
 
 fn content_object(content: Content) -> js_sys::Object {

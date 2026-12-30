@@ -100,6 +100,18 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 #graph-bar button { padding: 3px 10px; }
 #graph-search { font: inherit; padding: 3px 8px; width: 150px; margin-left: 6px; }
 #graph-count { flex: 1; color: var(--muted); }
+#edit-error { color: var(--error); }
+#graph-body { display: flex; flex: 1; min-height: 0; }
+#graph-fields { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 6px; flex: none; width: 290px; padding: 10px 12px; overflow: auto; border-left: 1px solid var(--line); }
+#graph-fields h3 { margin: 8px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.field { display: grid; grid-template-columns: 82px minmax(0, 1fr); align-items: center; gap: 6px; }
+.field.position { grid-template-columns: 56px repeat(3, minmax(0, 1fr)); }
+.field :is(input, select) { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; }
+#graph-fields .field.position input { width: 100%; padding: 4px 3px 4px 6px; }
+.field input[type="text"] { color: inherit; padding: 4px 6px; border: 1px solid var(--control-line); border-radius: 5px; background: var(--background); }
+.field input[type="color"] { height: 28px; padding: 2px; }
+.pages { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 6px; }
+.pages button { padding: 3px 8px; }
 #graph-area { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; cursor: grab; background: var(--background); user-select: none; }
 #graph-area:active { cursor: grabbing; }
 .graph-scene { position: absolute; transform-origin: 0 0; }
@@ -292,6 +304,8 @@ main { display: flex; flex: 1; min-height: 0; }
 .row .open-edges { color: light-dark(#8a6400, #ffe100); }
 .row input { flex: none; }
 @media (max-width: 700px) {
+  #graph-body { flex-direction: column; }
+  #graph-fields { width: auto; max-height: 55%; border-left: 0; border-top: 1px solid var(--line); }
   main { flex-direction: column; }
   #settings { order: -1; width: auto; max-height: 45%; border-left: 0; border-bottom: 1px solid var(--line); }
   #tree-panel { width: auto; max-height: 30%; border-right: 0; border-bottom: 1px solid var(--line); }

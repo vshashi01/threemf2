@@ -346,16 +346,20 @@ export function createGraphView(area, { choose, open }) {
     update();
   }).observe(area);
 
+  function connect(other) {
+    graph = other;
+    inputs = graph.nodes.map(() => []);
+    users = graph.nodes.map(() => []);
+    for (const link of graph.links) {
+      inputs[link.user].push(link);
+      users[link.source].push(link);
+    }
+  }
+
   return {
     /// Shows another graph, as from `Loader.graph`.
     show: (other) => {
-      graph = other;
-      inputs = graph.nodes.map(() => []);
-      users = graph.nodes.map(() => []);
-      for (const link of graph.links) {
-        inputs[link.user].push(link);
-        users[link.source].push(link);
-      }
+      connect(other);
       marked = new Set();
       chosen = undefined;
       found = new Set();
@@ -367,6 +371,11 @@ export function createGraphView(area, { choose, open }) {
       isFitted = true;
       place();
       fit();
+    },
+    /// Shows the same nodes and links with other values. Everything stays where it is.
+    update: (other) => {
+      connect(other);
+      place(0);
     },
     node: (index) => graph.nodes[index],
     /// The links to what a node uses, and to its users.

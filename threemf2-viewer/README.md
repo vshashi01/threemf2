@@ -188,8 +188,19 @@ goes from what is used on the left to its user on the right, and says how often 
 - **Drag** to move and use the wheel to zoom. The round button of a node hides what only it uses.
 - **Find** highlights the nodes with a text in their name, kind, id, model file or details. `Enter` goes to the next one.
 
-What is used but missing is red, and so are links that lead in a circle. The view only shows the file, and cannot change
-it. In JavaScript, use `graph()` of the `Loader`, which returns `{ nodes, links }`. In Rust, use `Graph::new`.
+The fields next to the nodes change the chosen one, and the 3D view follows after each change:
+
+- **Objects**: name, part number, type, and the position in each place that uses them or that they use.
+- **Build**: position and part number of every item.
+- **Colors**: each color, and the names of materials.
+
+`Ctrl+Z` and `Ctrl+Y` undo and redo changes. They only exist in the page: they cannot be saved yet, and the file on the
+disk stays as it is. In JavaScript, use `fields(part, id, first, count)`, `set(part, id, key, value)` and
+`restore(part, id, key, value)` of the `Loader`, prepare the content again, and show it with `update` of the `Viewer`,
+which keeps the camera and the section. In Rust, use `FieldPage::new`, `set_field`, `restore_field` and
+`Camera::keep_view`.
+
+What is used but missing is red, and so are links that lead in a circle. In JavaScript, use `graph()` of the `Loader`, which returns `{ nodes, links }`. In Rust, use `Graph::new`.
 
 ## See inside
 

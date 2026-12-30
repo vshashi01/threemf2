@@ -1,4 +1,4 @@
-// Reads a 3MF file in a web worker.
+// Reads a 3MF file in a web worker, and changes it there.
 
 const CRASH = "it cannot be read. It may be too large for the memory of the browser";
 
@@ -9,7 +9,14 @@ export class FileLoader {
   #worker;
   /// Settles once the last request is done, but never fails.
   #last = Promise.resolve();
-  #reject;
+  /// What to call with the answers, in the order of the requests.
+  #waiting = [];
+  /// What was changed as `{ part, id, key, value, old }`, and what was undone since. A new worker reads the file as it
+  /// was, and gets the changes again.
+  #edits = [];
+  #undone = [];
+  /// Settles once the last change is done, but never fails.
+  #lastEdit = Promise.resolve();
 
   /// `module` is the compiled WebAssembly module, so that every worker does not have to compile it.
   constructor(file, module) {
@@ -21,43 +28,94 @@ export class FileLoader {
   open() {
     this.stop();
     this.#worker = new Worker(new URL("loader-worker.js", import.meta.url), { type: "module" });
-    return this.#request({ file: this.#file, module: this.#module });
+    this.#worker.onmessage = ({ data }) => {
+      if (data.isCrash) {
+        this.stop(CRASH);
+        return;
+      }
+      const { resolve, reject } = this.#waiting.shift();
+      if (data.error !== undefined) reject(new Error(data.error));
+      else resolve(data.result);
+    };
+    this.#worker.onerror = () => this.stop(CRASH);
+    return this.#request({ file: this.#file, module: this.#module, edits: this.#edits });
   }
 
-  /// Calls a method of the `Loader` that prepares something, and returns its result.
-  async prepare(method, ...values) {
+  /// Returns the same as `open`, with all changes.
+  summary() {
+    return this.call("summary");
+  }
+
+  /// Calls a method of the `Loader`, and returns its result.
+  async call(method, ...values) {
     if (!this.#worker) await this.open();
     return this.#request({ method, values });
   }
 
-  /// Waits for the last request, whatever its result is.
+  /// Changes a value, see `Loader.set`.
+  edit({ part, id, key, value }) {
+    return this.#inOrder(async () => {
+      const old = await this.call("set", part, id, key, value);
+      this.#edits.push({ part, id, key, value, old });
+      this.#undone = [];
+    });
+  }
+
+  /// Takes the last change back, if there is one.
+  undo() {
+    return this.#inOrder(async () => {
+      const edit = this.#edits.at(-1);
+      if (!edit) return;
+      await this.call("restore", edit.part, edit.id, edit.key, edit.old);
+      this.#undone.push(this.#edits.pop());
+    });
+  }
+
+  /// Makes the last change again that was taken back, if there is one.
+  redo() {
+    return this.#inOrder(async () => {
+      const edit = this.#undone.at(-1);
+      if (!edit) return;
+      await this.call("set", edit.part, edit.id, edit.key, edit.value);
+      this.#edits.push(this.#undone.pop());
+    });
+  }
+
+  get canUndo() {
+    return this.#edits.length > 0;
+  }
+
+  get canRedo() {
+    return this.#undone.length > 0;
+  }
+
+  /// Waits for all requests so far, whatever their results are.
   idle() {
     return this.#last;
   }
 
-  /// Frees the memory, and lets a running request fail.
+  /// Frees the memory, and lets running requests fail.
   stop(reason = "it was stopped") {
     this.#worker?.terminate();
     this.#worker = undefined;
-    this.#reject?.(new Error(reason));
+    for (const { reject } of this.#waiting.splice(0)) reject(new Error(reason));
+  }
+
+  /// Lets every change see the history that the ones before it have left.
+  #inOrder(change) {
+    const result = this.#lastEdit.then(change);
+    this.#lastEdit = result.catch(() => {});
+    return result;
   }
 
   #request(message) {
-    const worker = this.#worker;
-    const result = new Promise((resolve, reject) => {
-      this.#reject = reject;
-      worker.onmessage = ({ data }) => {
-        if (data.isCrash) this.stop(CRASH);
-        else if (data.error !== undefined) reject(new Error(data.error));
-        else resolve(data.result);
-      };
-      worker.onerror = () => this.stop(CRASH);
-    });
-    this.#last = result.then(
+    const result = new Promise((resolve, reject) => this.#waiting.push({ resolve, reject }));
+    const settled = result.then(
       () => {},
       () => {},
     );
-    worker.postMessage(message);
+    this.#last = Promise.all([this.#last, settled]);
+    this.#worker.postMessage(message);
     return result;
   }
 }

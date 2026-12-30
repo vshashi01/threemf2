@@ -2,6 +2,7 @@ import init, { Viewer, version } from "./pkg/threemf2_viewer.js";
 import { createGraphView } from "./graph-view.js";
 import { createIndicator } from "./indicator.js";
 import { FileLoader } from "./loader.js";
+import { createNodeFields, PAGE_SIZE } from "./node-fields.js";
 import { createRuler } from "./ruler.js";
 import { createScaleRuler } from "./scale-ruler.js";
 import { createViewCube } from "./view-cube.js";
@@ -173,18 +174,22 @@ let shownName = "";
 let shownChoice = ["build", ""];
 // What a file has besides the build
 const NO_FILE = { objects: [], hasSlices: false, hasToolpaths: false, problems: [], graph: { nodes: [], links: [] } };
+// How often a file was changed, and how often it was when what is shown was read
+let changeCount = 0;
+let shownCount = 0;
 // Those of the whole file, while others belong to what is shown of it
 let fileProblems = [];
 
-/// Prepares something of a file in the background, and shows it. The last one stays usable until then.
-async function load(name, from, method, ...values) {
+/// Prepares something of a file in the background, and shows it. The last one stays usable until then. With `isUpdate`,
+/// this is a changed version of what is shown, and the view stays as it is. Returns whether it worked.
+async function load(name, from, [method, ...values], isUpdate = false) {
   const isNew = from !== source;
   // Another file does not have to be read to its end, but this one is needed again
   if (loading?.source === source) loading?.end();
   else loading?.cancel();
 
   const start = performance.now();
-  let step = isNew ? "Reading" : "Preparing";
+  let step = isUpdate ? "Updating" : isNew ? "Reading" : "Preparing";
   const update = () => {
     const seconds = Math.floor((performance.now() - start) / 1000);
     const time = seconds > 1 ? ` ${seconds} s` : "";
@@ -200,47 +205,59 @@ async function load(name, from, method, ...values) {
       task.end();
       from.stop();
       restoreChoice();
-      showMessage(hasScene() ? "" : START);
+      if (isUpdate) showMessage("The last change is not shown.", false, { name: "Update", run: refresh });
+      else showMessage(hasScene() ? "" : START);
     },
   };
   loading = task;
   const timer = setInterval(update, 1000);
-  update();
+  // Most updates are done before anyone could read it
+  if (!isUpdate) update();
   if (isNew) element("mode").disabled = element("object").disabled = true;
 
+  let count;
   let summary;
   let content;
   let failure;
   try {
     await from.idle();
-    if (loading !== task) return;
-    if (isNew) summary = await from.open();
-    step = "Preparing";
-    if (loading === task) update();
-    content = await from.prepare(method, ...values);
+    if (loading !== task) return false;
+    // Those that are made after this are not in it
+    count = changeCount;
+    if (isNew) {
+      summary = await from.open();
+      step = "Preparing";
+      if (loading === task) update();
+    } else if (count !== shownCount) {
+      summary = await from.summary();
+    }
+    content = await from.call(method, ...values);
   } catch (error) {
     failure = error;
   }
   // Something else was chosen in the meantime
-  if (loading !== task) return;
+  if (loading !== task) return false;
   task.end();
 
   if (isNew && !summary) {
     from.stop();
     restoreChoice();
     showMessage(`${name}: ${failure.message}`, true, hasScene() ? CLOSE : undefined);
-    return;
+    return false;
   }
   if (isNew) {
     source?.stop();
     source = from;
+    count = changeCount;
   }
+  if (summary) shownCount = count;
   const showContent = () => {
     // A file can have objects to look at even if its build cannot be shown
     if (failure) throw failure;
-    return viewer.show(content.description, content.words);
+    return viewer[isUpdate ? "update" : "show"](content.description, content.words);
   };
-  await show(name, showContent, summary, content?.problems);
+  await show(name, showContent, { summary, isNew, isUpdate, problems: content?.problems });
+  return !failure;
 }
 
 const hasScene = () => canvas.classList.contains("shown");
@@ -254,26 +271,33 @@ function restoreChoice() {
   element("mode").disabled = list.options.length === 0;
 }
 
-/// Shows something with a function that returns a promise. `summary` tells what a new file has, and is left out for
-/// another look at the same one.
-async function show(name, showContent, summary, problems = []) {
+/// Shows something with a function that returns a promise. `summary` tells what a new or changed file has.
+async function show(name, showContent, { summary, isNew = false, isUpdate = false, problems = [] }) {
   while (busy) await new Promise(requestAnimationFrame);
   if (isLost) return;
   busy = true;
-  showMessage(`Showing ${name}…`);
-  // Lets the browser show the message first
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  limit = 1;
+  // Without a view, there is nothing to keep
+  const keepsView = isUpdate && hasScene();
+  if (!isUpdate) {
+    showMessage(`Showing ${name}…`);
+    // Lets the browser show the message first
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    limit = 1;
+  }
   try {
-    resize(1);
+    if (!keepsView) resize(1);
     await showContent();
-    // The first image can take a while. The message stays until then
-    if (summary) viewer.clearSection();
-    viewer.render();
-    await finished();
-    if (summary) resetSection();
-    scale = 1;
-    isFirst = true;
+    if (keepsView) {
+      if (sectionNormal) setSectionPosition(viewer.sectionPosition() ?? sectionPosition);
+    } else {
+      // The first image can take a while. The message stays until then
+      if (isNew) viewer.clearSection();
+      viewer.render();
+      await finished();
+      if (isNew) resetSection();
+      scale = 1;
+      isFirst = true;
+    }
     showMessage("");
     canvas.classList.remove("outdated");
     canvas.classList.add("shown");
@@ -284,27 +308,32 @@ async function show(name, showContent, summary, problems = []) {
     viewer.clear();
     showMessage(`${name}: ${error.message ?? error}`, true, isLost ? RELOAD : undefined);
   }
-  if (summary) {
+  if (isNew) {
     shownName = name;
     document.title = `${name} – 3MF viewer`;
+  }
+  if (summary) {
     fileProblems = summary.problems;
-    listObjects(summary);
-    showGraph(summary.graph);
+    listObjects(summary, isNew);
+    showGraph(summary.graph, isNew);
+    updateHistory();
   }
   element("save").disabled = !hasScene();
   shownChoice = [element("mode").value, element("object").value];
   restoreChoice();
   document.body.classList.toggle("shows-object", element("mode").value === "objects");
-  showTree();
-  showLayers();
+  showTree(keepsView);
+  showLayers(keepsView);
   showProblems([...fileProblems, ...problems]);
   // The points were on something else
   ruler.clear();
   indicator.clear();
   if (layerHeights.length > 0) setTool(undefined);
-  // The tree leaves less space than there was before
-  resize(1);
-  viewer.fit();
+  if (!keepsView) {
+    // The tree leaves less space than there was before
+    resize(1);
+    viewer.fit();
+  }
   busy = false;
   change(() => {});
 }
@@ -312,6 +341,9 @@ async function show(name, showContent, summary, problems = []) {
 /// Lists what is ignored or shown differently than the file intends.
 function showProblems(problems) {
   const list = element("problems");
+  const texts = JSON.stringify(problems);
+  if (list.dataset.texts === texts) return;
+  list.dataset.texts = texts;
   list.hidden = problems.length === 0;
   list.open = false;
   const count = problems.length === 1 ? "1 problem" : `${problems.length} problems`;
@@ -334,15 +366,107 @@ let search = { text: "", indices: [], next: 0 };
 
 const objectKey = ({ part, id }) => `${part ?? ""}#${id}`;
 
-function showGraph(graph) {
+function showGraph(graph, isNew) {
   const objects = graph.nodes.flatMap((node, index) => (node.kind === "object" ? [[objectKey(node), index]] : []));
   // The first one counts if an id is there twice
   graphObjects = new Map(objects.reverse());
-  graphView.show(graph);
-  element("graph-search").value = "";
+  if (isNew) {
+    graphView.show(graph);
+    element("graph-search").value = "";
+  } else {
+    graphView.update(graph);
+  }
   findInGraph();
   showGraphInfo();
 }
+
+// ---- Changes to the file
+
+const nodeFields = createNodeFields(element("graph-fields"), {
+  edit: ({ part, id, key }, value) => edit((source) => source.edit({ part, id, key, value })),
+  turn: showFields,
+});
+// The node and page of the fields, and whether the view is about to be updated
+let shownFields = { index: undefined, first: 0 };
+let isRefreshing = false;
+
+/// Shows the fields to change the chosen node, for a page that starts with the group `first`.
+async function showFields(first = 0) {
+  const index = element("graph").hidden ? undefined : graphView.chosen();
+  const request = { index, first };
+  shownFields = request;
+  const node = index === undefined ? undefined : graphView.node(index);
+  const isResource = node && ["build", "object", "colors"].includes(node.kind);
+  if (!isResource || !source) {
+    nodeFields.show();
+    return;
+  }
+  try {
+    const page = await source.call("fields", node.part, node.id, first, PAGE_SIZE);
+    // Something else was chosen in the meantime
+    if (shownFields === request) nodeFields.show(page, first);
+  } catch {
+    // The worker was stopped, and starts again for the next request
+    if (shownFields === request) nodeFields.show();
+  }
+}
+
+/// Changes the file with a function, and then the view.
+async function edit(apply) {
+  const from = source;
+  if (!from) return;
+  element("edit-error").textContent = "";
+  try {
+    await apply(from);
+    if (source !== from) return;
+    changeCount += 1;
+  } catch (error) {
+    if (source !== from) return;
+    element("edit-error").textContent = `Not changed: ${error.message ?? error}`;
+  }
+  updateHistory();
+  // Also shows the value from before if the new one was refused
+  showFields(shownFields.first);
+  if (changeCount !== shownCount) refresh();
+}
+
+/// Shows the file with its last changes. Those made in the meantime are shown together.
+async function refresh() {
+  if (isRefreshing) return;
+  isRefreshing = true;
+  try {
+    do {
+      // Something else that was chosen comes first, and may have the changes already
+      while (loading || busy) await new Promise((resolve) => setTimeout(resolve, 20));
+    } while (changeCount !== shownCount && (await load(shownName, source, requestFor(...shownChoice), true)));
+  } finally {
+    isRefreshing = false;
+  }
+}
+
+function updateHistory() {
+  element("undo").disabled = !source?.canUndo;
+  element("redo").disabled = !source?.canRedo;
+}
+
+const undo = () => edit((source) => source.undo());
+const redo = () => edit((source) => source.redo());
+element("undo").addEventListener("click", undo);
+element("redo").addEventListener("click", redo);
+addEventListener("keydown", (event) => {
+  // Fields have their own
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.target.matches?.("input, select")) return;
+  const key = event.key.toLowerCase();
+  const action = key === "z" ? (event.shiftKey ? redo : undo) : key === "y" ? redo : undefined;
+  if (!action) return;
+  event.preventDefault();
+  action();
+});
+addEventListener("beforeunload", (event) => {
+  if (source?.canUndo) event.preventDefault();
+});
+
+// ---- Choosing nodes
 
 /// Highlights the nodes of the selected objects, and shows more about one. Without it, this is the only one selected.
 function markGraph(chosen) {
@@ -393,6 +517,7 @@ function openFromGraph(index) {
 /// Lists what is known about the chosen node.
 function showGraphInfo() {
   const index = graphView.chosen();
+  showFields(index === shownFields.index ? shownFields.first : 0);
   const info = element("graph-info");
   info.replaceChildren();
   if (index === undefined) return;
@@ -469,6 +594,7 @@ element("graph-resize").addEventListener("keydown", (event) => {
 function openGraph(isShown) {
   element("graph").hidden = !isShown;
   element("graph-toggle").setAttribute("aria-expanded", String(isShown));
+  showFields();
 }
 element("graph-toggle").addEventListener("click", () => {
   const isShown = element("graph").hidden;
@@ -490,16 +616,19 @@ try {
 let layerHeights = [];
 
 /// Shows the controls for the layers, if there are any, or those for objects.
-function showLayers() {
+function showLayers(keepsView) {
+  const before = layerHeights.length;
   layerHeights = viewer.layerHeights();
   const hasLayers = layerHeights.length > 0;
   document.body.classList.toggle("shows-layers", hasLayers);
   element("layers").hidden = !hasLayers;
   element("layer-bar").hidden = !hasLayers;
   if (!hasLayers) return;
-  element("layer").max = layerHeights.length - 1;
-  element("layer").value = layerHeights.length - 1;
-  element("only-layer").checked = false;
+  if (!keepsView || before !== layerHeights.length) {
+    element("layer").max = layerHeights.length - 1;
+    element("layer").value = layerHeights.length - 1;
+    element("only-layer").checked = false;
+  }
   element("layer-notes").textContent = viewer.layerNotes().join(". ");
   showLegend(viewer);
   updateLayers();
@@ -550,7 +679,8 @@ let selected = new Set();
 let hidden = new Set();
 let seeThrough = new Set();
 
-function showTree() {
+function showTree(keepsView) {
+  const before = nodes;
   element("supports-label").hidden = !viewer.hasSupports();
   element("open-edges-label").hidden = !viewer.hasOpenEdges();
   nodes = viewer.tree();
@@ -567,15 +697,27 @@ function showTree() {
   });
   close(0, nodes.length);
 
-  selected = new Set();
-  hidden = new Set();
-  seeThrough = new Set();
+  const isSame =
+    keepsView && nodes.length === before.length && nodes.every((node, i) => objectKey(node) === objectKey(before[i]));
+  if (!isSame) {
+    selected = new Set();
+    hidden = new Set();
+    seeThrough = new Set();
+  }
+  const top = element("tree").scrollTop;
   markGraph(graphView.chosen());
   element("details").hidden = true;
   const list = nodes.length > 0 ? [listNodes(0, nodes.length)] : [];
   element("tree").replaceChildren(...list);
   // A single item is only a wrapper
   if (nodes.length > 0 && nodes[0].end === nodes.length) toggleNode(nodes[0], true);
+  if (!isSame) return;
+  // Rows are there once everything around them is open, which comes first
+  before.forEach((node, i) => node.list && nodes[i].row && toggleNode(nodes[i], !node.list.hidden));
+  element("tree").scrollTop = top;
+  viewer.hide([...hidden]);
+  viewer.setSeeThrough([...seeThrough]);
+  updateSelection();
 }
 
 /// Creates the rows for the nodes next to each other in a range. Those inside of them follow when they are
@@ -787,33 +929,38 @@ function showRow(index) {
   nodes[index].row.scrollIntoView({ block: "nearest" });
 }
 
-/// Starts in the build mode, and offers the others that the file has something for.
-function listObjects(summary) {
+/// Offers the modes that the file has something for. A new one starts with the build.
+function listObjects(summary, isNew) {
   const { objects } = summary;
+  const chosen = element("object").value;
   element("object").replaceChildren(...objects.map((name, index) => new Option(name, index)));
-  element("object").hidden = true;
-  element("mode").value = "build";
+  if (isNew) {
+    element("object").hidden = true;
+    element("mode").value = "build";
+  } else {
+    element("object").value = chosen;
+  }
   element("mode").disabled = objects.length === 0;
   const isMissing = { slices: !summary.hasSlices, toolpaths: !summary.hasToolpaths };
   for (const option of element("mode").options) option.disabled = isMissing[option.value] ?? false;
 }
+
+/// Returns the method of the `Loader` for a mode, and its values.
+const requestFor = (mode, object) => (mode === "objects" ? ["object", Number(object)] : [mode]);
 
 /// Shows what is chosen in the toolbar.
 function showChoice() {
   const list = element("object");
   const mode = element("mode").value;
   list.hidden = mode !== "objects";
-  const [name, ...request] = {
-    build: ["the build", "build"],
-    objects: [list.selectedOptions[0].text, "object", Number(list.value)],
-    slices: ["the slices", "slices"],
-    toolpaths: ["the toolpaths", "toolpaths"],
-  }[mode];
-  load(name, source, ...request);
+  const names = { build: "the build", slices: "the slices", toolpaths: "the toolpaths" };
+  load(names[mode] ?? list.selectedOptions[0].text, source, requestFor(mode, list.value));
 }
 
 function openFile(file) {
-  if (viewer) load(file.name, new FileLoader(file, wasmModule), "build");
+  if (!viewer) return;
+  if (source?.canUndo && !confirm("The changes to the current file get lost. Open the other file anyway?")) return;
+  load(file.name, new FileLoader(file, wasmModule), ["build"]);
 }
 
 // ---- The toolbar
@@ -853,7 +1000,10 @@ element("example").addEventListener("click", () =>
   loading?.cancel();
   source?.stop();
   source = undefined;
-  show("Gyroid", () => viewer.loadSurface(GYROID, [0, 0, 0], [50, 50, 50], 1), NO_FILE);
+  show("Gyroid", () => viewer.loadSurface(GYROID, [0, 0, 0], [50, 50, 50], 1), {
+    summary: NO_FILE,
+    isNew: true,
+  });
 });
 
 element("mode").addEventListener("change", showChoice);

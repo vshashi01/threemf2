@@ -188,13 +188,19 @@
       <b>Nodes</b>
       <input id="graph-search" type="search" placeholder="Find" aria-label="Find nodes" title="Enter goes to the next one">
       <output id="graph-count"></output>
+      <output id="edit-error"></output>
+      <button id="undo" title="Undo the last change (Ctrl+Z)" disabled>Undo</button>
+      <button id="redo" title="Make the change again (Ctrl+Y)" disabled>Redo</button>
       <button id="graph-out" aria-label="Zoom out" title="Zoom out">−</button>
       <button id="graph-in" aria-label="Zoom in" title="Zoom in">+</button>
       <button id="graph-fit">Fit</button>
       <button id="graph-fold">Fold all</button>
       <button id="graph-unfold">Unfold all</button>
     </div>
-    <div id="graph-area"></div>
+    <div id="graph-body">
+      <div id="graph-area"></div>
+      <form id="graph-fields" aria-label="Change the node" hidden></form>
+    </div>
     <dl id="graph-info"></dl>
   </section>
   </div>

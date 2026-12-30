@@ -8,6 +8,7 @@
 
 mod camera;
 mod content;
+mod edit;
 mod error;
 mod graph;
 mod layers;
@@ -25,6 +26,7 @@ mod web;
 
 pub use camera::Camera;
 pub use content::{Content, NodeDetails, Shown};
+pub use edit::{Field, FieldKey, FieldKind, FieldPage, restore_field, set_field};
 pub use error::Error;
 pub use graph::{Graph, GraphLink, GraphNode, GraphNodeKind};
 pub use layers::{
