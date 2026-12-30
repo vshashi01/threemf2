@@ -26,6 +26,9 @@ pub enum Error {
     /// The scene does not fit in a buffer of this GPU.
     #[error("the scene needs {needed} bytes, but this GPU only allows {available}")]
     TooLarge { needed: u64, available: u64 },
+    /// The memory of the GPU is full.
+    #[error("there is not enough graphics memory for {} MB. Closing other programs or tabs can help", .0.div_ceil(1 << 20))]
+    OutOfMemory(u64),
     /// There is no GPU that can be used.
     #[error("no usable GPU was found: {0}")]
     NoGpu(String),

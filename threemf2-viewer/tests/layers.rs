@@ -49,7 +49,7 @@ fn draw(data: &LayerData, [yaw, pitch]: [f32; 2], layers: LayerView) -> Option<V
         return None;
     };
     let mut renderer = renderer.lock().unwrap_or_else(|error| error.into_inner());
-    renderer.set_layers(data).unwrap();
+    pollster::block_on(renderer.set_layers(data)).unwrap();
     let mut camera = Camera::around(data.bounds());
     camera.set_angles(yaw, pitch);
     camera.fit(1.0);

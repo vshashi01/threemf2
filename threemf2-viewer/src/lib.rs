@@ -7,25 +7,30 @@
 //! [`LayerData`] shows the slices or toolpaths of a file instead, layer by layer.
 
 mod camera;
+mod content;
 mod error;
 mod layers;
 mod objects;
 mod open_edges;
 mod platform;
+mod problems;
 mod renderer;
 mod scene_data;
 mod surface;
+mod transfer;
 mod tree;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
 pub use camera::Camera;
+pub use content::{Content, NodeDetails, Shown};
 pub use error::Error;
 pub use layers::{
     LayerData, LayerKind, LayerView, LegendEntry, LineColors, has_slices, has_toolpaths,
 };
 pub use objects::{Counts, ObjectInfo, ObjectKind, list_objects};
 pub use platform::{Platform, PlatformOrigin, PlatformShape};
+pub use problems::list_problems;
 pub use renderer::{
     DirectionKind, Renderer, Section, Settings, SurfaceDirection, SurfacePoint, request_device,
 };

@@ -97,6 +97,10 @@
   <div id="ruler" hidden></div>
   <div id="indicator" hidden></div>
   <div id="floating">
+  <details id="problems" hidden>
+    <summary></summary>
+    <ul></ul>
+  </details>
   <form id="indicate-settings" class="scene-only" hidden>
     <b>View orientation</b>
     <div title="Points from the model to you. 0, 0, 1 looks at the top">
@@ -125,7 +129,7 @@
     <summary></summary>
     <dl></dl>
   </details>
-  <p id="message" role="status">Open a 3MF file, or drop one here.</p>
+  <div id="message" role="status"><span id="message-text">Open a 3MF file, or drop one here.</span> <button id="message-action" hidden></button></div>
   </div>
   <div id="scale-ruler" role="img" aria-label="Scale"></div>
   </div>

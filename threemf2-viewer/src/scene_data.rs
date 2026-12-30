@@ -22,6 +22,7 @@ use crate::Error;
 use crate::camera::{Camera, axes};
 use crate::open_edges::open_edges;
 use crate::surface::ShaderSurface;
+use crate::transfer::transfer_struct;
 use crate::tree::ObjectTree;
 
 const OBJECT_SIZE: usize = 51;
@@ -83,7 +84,33 @@ pub struct SceneData {
     bounds: SceneBounds,
     tree: ObjectTree,
     boxes: Vec<SceneBox>,
+    problems: Vec<String>,
 }
+
+// The words are transferred on their own, and files have no surfaces
+transfer_struct!(SceneData {
+    meshes,
+    open_edges,
+    lattices,
+    cut_lattices,
+    booleans,
+    has_transparency,
+    bounds,
+    tree,
+    boxes,
+} + { words, surfaces, problems });
+transfer_struct!(SceneBox { node, min, max });
+transfer_struct!(Draw {
+    first_object,
+    object_count,
+    first,
+    count,
+});
+transfer_struct!(SceneBounds {
+    center,
+    half_size,
+    views,
+});
 
 /// The exact box around something in a scene, relative to the center of the scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -170,6 +197,7 @@ impl SceneData {
             mesh_paints: HashMap::new(),
             boxes: Vec::new(),
             has_transparency: false,
+            problems: Vec::new(),
         };
 
         // The records come first, so that they can be found by the number of the object
@@ -203,6 +231,7 @@ impl SceneData {
             bounds,
             tree: ObjectTree::new(scene.nodes()),
             boxes: Vec::new(),
+            problems: Vec::new(),
         };
 
         for (mesh, entries) in &meshes {
@@ -321,11 +350,17 @@ impl SceneData {
         data.words = packer.words;
         data.has_transparency = packer.has_transparency;
         data.boxes = packer.boxes;
+        data.problems = packer.problems;
         Ok(data)
     }
 
     pub fn bounds(&self) -> &SceneBounds {
         &self.bounds
+    }
+
+    /// Returns what is drawn without its colors because an image cannot be read, as texts for the user.
+    pub fn problems(&self) -> &[String] {
+        &self.problems
     }
 
     /// Returns the objects in the scene.
@@ -597,6 +632,7 @@ struct Packer {
     mesh_paints: HashMap<(*const MeshPaint, *const TriangleTree), u32>,
     boxes: Vec<SceneBox>,
     has_transparency: bool,
+    problems: Vec<String>,
 }
 
 impl Packer {
@@ -993,6 +1029,12 @@ impl Packer {
     /// Packs a texture, whose images can be shared with others.
     fn texture(&mut self, texture: &Texture) -> u32 {
         let levels = texture.levels();
+        if levels.is_empty() {
+            let problem = format!("The image {} cannot be read", texture.name());
+            if !self.problems.contains(&problem) {
+                self.problems.push(problem);
+            }
+        }
         let mut images = Vec::new();
         self.has_transparency |= levels
             .first()

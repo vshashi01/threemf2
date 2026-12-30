@@ -2,22 +2,21 @@
 
 use std::io::Cursor;
 use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use glam::{Vec2, Vec3};
 use threemf2::model::domain::boolean::BooleanOperation;
-use threemf2::model::domain::build::Item;
 use threemf2::model::domain::model::Unit;
 use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::Scene;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-use crate::objects::metadata_entries;
 use crate::{
-    Camera, DirectionKind, Error, LayerData, LayerKind, LineColors, NodeRole, ObjectInfo,
-    ObjectTree, Platform, PlatformOrigin, PlatformShape, Renderer, SceneBounds, SceneBox,
-    SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface, has_slices,
-    has_toolpaths, list_objects, request_device,
+    Camera, Content, DirectionKind, Error, LayerKind, LineColors, NodeDetails, NodeRole,
+    ObjectInfo, ObjectTree, Platform, PlatformOrigin, PlatformShape, Renderer, SceneBounds,
+    SceneBox, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface, Shown,
+    has_slices, has_toolpaths, list_objects, list_problems, request_device,
 };
 
 /// A strong blue, which is easy to tell from the default color of meshes.
@@ -45,10 +44,14 @@ pub struct Viewer {
     configuration: wgpu::SurfaceConfiguration,
     renderer: Renderer,
     camera: Option<Camera>,
-    /// The file that is shown, unless it is a surface.
-    package: Option<ThreemfPackage>,
-    objects: Vec<ObjectInfo>,
+    /// The last angles, to look at the next thing from there.
+    angles: Option<Vec<f32>>,
+    /// Why the browser took the GPU away, once it did.
+    lost: Arc<Mutex<Option<String>>>,
+    unit: Unit,
     tree: ObjectTree,
+    /// More about the nodes of the tree.
+    details: Vec<NodeDetails>,
     selection: Selection,
     /// Boxes around the nodes of the tree, to look at them.
     boxes: Vec<SceneBox>,
@@ -108,6 +111,12 @@ impl Viewer {
             .map_err(|error| no_gpu(&error))?;
         let (device, queue) = request_device(&adapter).await?;
 
+        let lost = Arc::new(Mutex::new(None));
+        let set_lost = Arc::clone(&lost);
+        device.set_device_lost_callback(move |_, reason| {
+            *set_lost.lock().unwrap_or_else(PoisonError::into_inner) = Some(reason);
+        });
+
         let (width, height) = (canvas.width().max(1), canvas.height().max(1));
         let mut configuration = surface
             .get_default_config(&adapter, width, height)
@@ -121,9 +130,11 @@ impl Viewer {
             renderer: Renderer::new(device, queue, configuration.format),
             configuration,
             camera: None,
-            package: None,
-            objects: Vec::new(),
+            angles: None,
+            lost,
+            unit: Unit::default(),
             tree: ObjectTree::default(),
+            details: Vec::new(),
             selection: Selection::default(),
             boxes: Vec::new(),
             bounds: None,
@@ -145,71 +156,14 @@ impl Viewer {
         })
     }
 
-    /// Loads a 3MF file and shows its build, see `showBuild`.
+    /// Shows what a `Loader` prepared, given by the `description` and `words` of its result.
     ///
-    /// If only the build cannot be shown, this fails but `objects` and `showObject` still work.
-    pub async fn load(&mut self, file: Vec<u8>) -> Result<(), JsValue> {
-        self.package = None;
-        self.objects.clear();
-        self.camera = None;
-        let package =
-            ThreemfPackage::from_reader(Cursor::new(file), true).map_err(Error::Package)?;
-        self.objects = list_objects(&package);
-        self.package = Some(package);
-        self.show_build().await
-    }
-
-    /// Shows the final result: everything in the build, placed, clipped and with boolean operations done.
-    #[wasm_bindgen(js_name = showBuild)]
-    pub async fn show_build(&mut self) -> Result<(), JsValue> {
-        let package = self.package.as_ref().ok_or(Error::Empty)?;
-        let scene = Scene::from_package(package).map_err(Error::Package)?;
-        let data = SceneData::new(&scene, &[])?;
-        drop(scene);
-        self.shows_object = false;
-        self.show(&data).await
-    }
-
-    /// Returns a description of every object in the file, also of those that are not in the build.
-    pub fn objects(&self) -> Vec<String> {
-        self.objects.iter().map(ToString::to_string).collect()
-    }
-
-    /// Shows the data of an object as it is stored: in its own coordinates, without clipping and with all
-    /// parts of boolean shapes. `index` is its position in `objects`.
-    #[wasm_bindgen(js_name = showObject)]
-    pub async fn show_object(&mut self, index: usize) -> Result<(), JsValue> {
-        let package = self.package.as_ref().ok_or(Error::Empty)?;
-        let object = self.objects.get(index).ok_or(Error::Empty)?;
-        let scene = object.scene(package)?;
-        let data = SceneData::new(&scene, &[])?;
-        drop(scene);
-        self.shows_object = true;
-        self.show(&data).await
-    }
-
-    #[wasm_bindgen(js_name = hasSlices)]
-    pub fn has_slices(&self) -> bool {
-        self.package.as_ref().is_some_and(has_slices)
-    }
-
-    #[wasm_bindgen(js_name = hasToolpaths)]
-    pub fn has_toolpaths(&self) -> bool {
-        self.package.as_ref().is_some_and(has_toolpaths)
-    }
-
-    /// Shows the slices of everything in the build. There is no tree for them, and nothing to select.
-    #[wasm_bindgen(js_name = showSlices)]
-    pub fn show_slices(&mut self) -> Result<(), JsValue> {
-        let package = self.package.as_ref().ok_or(Error::Empty)?;
-        self.show_layers(&LayerData::from_slices(package)?)
-    }
-
-    /// Shows the toolpaths of the build. There is no tree for them, and nothing to select.
-    #[wasm_bindgen(js_name = showToolpaths)]
-    pub fn show_toolpaths(&mut self) -> Result<(), JsValue> {
-        let package = self.package.as_ref().ok_or(Error::Empty)?;
-        self.show_layers(&LayerData::from_toolpaths(package)?)
+    /// Fails without changing anything if it is larger than the GPU allows. If the graphics memory is full, nothing
+    /// is shown anymore.
+    pub async fn show(&mut self, description: Vec<u8>, words: Vec<u32>) -> Result<(), JsValue> {
+        let content = Content::from_parts(&description, words)
+            .ok_or_else(|| JsError::new("the content is from another version of the viewer"))?;
+        self.show_content(content).await
     }
 
     /// Returns the top of every layer that is shown, from the bottom up. It is empty for other modes.
@@ -284,11 +238,13 @@ impl Viewer {
             surface = surface.with_max_slope(slope);
         }
         let data = SceneData::new(&Scene::new(), &[surface])?;
-        self.package = None;
-        self.objects.clear();
-        self.camera = None;
-        self.shows_object = false;
-        self.show(&data).await
+        self.show_content(Content {
+            shown: Shown::Scene(data),
+            unit: Unit::default(),
+            is_object: false,
+            details: Vec::new(),
+        })
+        .await
     }
 
     /// Returns the tree of the objects that are shown, as an array of `{ name, kind, description, role, depth, openEdges }`.
@@ -355,15 +311,12 @@ impl Viewer {
         }
 
         let object = &first.object;
-        let package = self.package.as_ref();
-        let mut part_number = object.part_number.clone();
-        let mut metadata = object.metadata.clone();
-        if let Some(item) = self.build_item(*nodes.first()?) {
-            // What the item says is about this copy
-            let own = item.partnumber.as_ref().map(ToString::to_string);
-            part_number = own.or(part_number);
-            metadata.splice(0..0, metadata_entries(item.metadatagroup.as_ref()));
-        }
+        let known = self.details.get(*nodes.first()?);
+        let NodeDetails {
+            part_number,
+            metadata,
+            material,
+        } = known.cloned().unwrap_or_default();
         let metadata = metadata.into_iter().map(|(name, value)| {
             js_sys::Array::from_iter([JsValue::from(name), JsValue::from(value)])
         });
@@ -372,7 +325,6 @@ impl Viewer {
             BooleanOperation::Difference => "difference",
             BooleanOperation::Intersection => "intersection",
         });
-        let material = package.and_then(|package| object.material(package));
         let single = js_object([
             ("id", object.id.into()),
             ("part", object.part.as_ref().map(ToString::to_string).into()),
@@ -539,7 +491,7 @@ impl Viewer {
 
     /// Returns the symbol of the unit that the file has.
     pub fn unit(&self) -> String {
-        let symbol = match self.file_unit() {
+        let symbol = match self.unit {
             Unit::Micron => "µm",
             Unit::Millimeter => "mm",
             Unit::Centimeter => "cm",
@@ -563,6 +515,12 @@ impl Viewer {
             Some((min, max)) => camera.fit_box(min, max, aspect_ratio),
             None => camera.fit(aspect_ratio),
         }
+    }
+
+    /// Removes everything that is shown and frees its memory. The next thing is shown from the same angles.
+    pub fn clear(&mut self) {
+        self.renderer.clear();
+        self.forget();
     }
 
     /// Draws the scene in the size of the canvas.
@@ -631,6 +589,21 @@ impl Viewer {
                 let _ = resolve.call0(&JsValue::UNDEFINED);
             });
         })
+    }
+
+    /// Returns a promise for whether the graphics memory was enough for the images since the last call. If not, they
+    /// can be empty, and a canvas with fewer pixels can help.
+    #[wasm_bindgen(js_name = checkMemory)]
+    pub fn check_memory(&mut self) -> js_sys::Promise {
+        let check = self.renderer.check_memory();
+        wasm_bindgen_futures::future_to_promise(async move { Ok(check.await.into()) })
+    }
+
+    /// Returns why the browser took the GPU away, or nothing if it did not. Only a new viewer can draw again then.
+    #[wasm_bindgen(js_name = lostReason)]
+    pub fn lost_reason(&self) -> Option<String> {
+        let lost = self.lost.lock();
+        lost.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Turns the camera around the scene, by angles in degrees.
@@ -838,6 +811,88 @@ impl Viewer {
     }
 }
 
+/// Reads a 3MF file and prepares what to show of it. This can take long, so it is best done in a web worker,
+/// see `web/loader.js`.
+///
+/// The functions that prepare something return `{ description, words, problems }`. The first two are typed arrays
+/// for `Viewer.show`, whose buffers can be transferred. The others are texts for the user, see `problems`.
+#[wasm_bindgen]
+pub struct Loader {
+    package: ThreemfPackage,
+    objects: Vec<ObjectInfo>,
+}
+
+#[wasm_bindgen]
+impl Loader {
+    /// Reads a file.
+    #[wasm_bindgen(constructor)]
+    pub fn new(file: Vec<u8>) -> Result<Loader, JsValue> {
+        if !file.starts_with(b"PK") {
+            return Err(JsError::new("this is not a 3MF file").into());
+        }
+        let package =
+            ThreemfPackage::from_reader(Cursor::new(file), true).map_err(Error::Package)?;
+        let objects = list_objects(&package);
+        Ok(Self { package, objects })
+    }
+
+    /// Returns a description of every object in the file, also of those that are not in the build.
+    pub fn objects(&self) -> Vec<String> {
+        self.objects.iter().map(ToString::to_string).collect()
+    }
+
+    #[wasm_bindgen(js_name = hasSlices)]
+    pub fn has_slices(&self) -> bool {
+        has_slices(&self.package)
+    }
+
+    #[wasm_bindgen(js_name = hasToolpaths)]
+    pub fn has_toolpaths(&self) -> bool {
+        has_toolpaths(&self.package)
+    }
+
+    /// Returns what is ignored or shown differently than the file intends, as texts for the user.
+    pub fn problems(&self) -> Vec<String> {
+        list_problems(&self.package)
+    }
+
+    /// Prepares the final result: everything in the build, placed, clipped and with boolean operations done.
+    pub fn build(&self) -> Result<js_sys::Object, JsValue> {
+        Ok(content_object(Content::from_build(&self.package)?))
+    }
+
+    /// Prepares the data of an object as it is stored: in its own coordinates, without clipping and with all
+    /// parts of boolean shapes. `index` is its position in `objects`.
+    pub fn object(&self, index: usize) -> Result<js_sys::Object, JsValue> {
+        let object = self.objects.get(index).ok_or(Error::Empty)?;
+        Ok(content_object(Content::from_object(&self.package, object)?))
+    }
+
+    /// Prepares the slices of everything in the build. There is no tree for them, and nothing to select.
+    pub fn slices(&self) -> Result<js_sys::Object, JsValue> {
+        Ok(content_object(Content::from_slices(&self.package)?))
+    }
+
+    /// Prepares the toolpaths of the build. There is no tree for them, and nothing to select.
+    pub fn toolpaths(&self) -> Result<js_sys::Object, JsValue> {
+        Ok(content_object(Content::from_toolpaths(&self.package)?))
+    }
+}
+
+fn content_object(content: Content) -> js_sys::Object {
+    let problems = content.problems().iter().map(JsValue::from);
+    let problems = js_sys::Array::from_iter(problems);
+    let (description, words) = content.into_parts();
+    js_object([
+        (
+            "description",
+            js_sys::Uint8Array::from(&description[..]).into(),
+        ),
+        ("words", js_sys::Uint32Array::from(&words[..]).into()),
+        ("problems", problems.into()),
+    ])
+}
+
 /// Creates a JavaScript object.
 fn js_object<const N: usize>(fields: [(&str, JsValue); N]) -> js_sys::Object {
     let result = js_sys::Object::new();
@@ -849,40 +904,62 @@ fn js_object<const N: usize>(fields: [(&str, JsValue); N]) -> js_sys::Object {
 }
 
 impl Viewer {
-    /// Shows a scene from the angles of the last one, if there is one.
-    async fn show(&mut self, data: &SceneData) -> Result<(), JsValue> {
-        self.renderer.set_scene(data).await?;
-        self.tree = data.tree().clone();
-        self.boxes = data.boxes().to_vec();
-        self.layers = None;
-        self.look_at(data.bounds());
+    /// Shows something from the angles of the last one, if there is one.
+    async fn show_content(&mut self, content: Content) -> Result<(), JsValue> {
+        let shown = match &content.shown {
+            Shown::Scene(data) => self.renderer.set_scene(data).await,
+            Shown::Layers(data) => self.renderer.set_layers(data).await,
+        };
+        if let Err(error) = shown {
+            if let Error::OutOfMemory(_) = error {
+                // The last one is gone too
+                self.forget();
+            }
+            return Err(error.into());
+        }
+
+        self.forget();
+        self.unit = content.unit;
+        self.shows_object = content.is_object;
+        self.details = content.details;
+        match content.shown {
+            Shown::Scene(data) => {
+                self.tree = data.tree().clone();
+                self.boxes = data.boxes().to_vec();
+                self.look_at(data.bounds());
+            }
+            Shown::Layers(data) => {
+                // All of them at first
+                self.set_layers(0, usize::MAX);
+                let colors = [LineColors::Profile, LineColors::Laser, LineColors::Kind];
+                self.layers = Some(Layers {
+                    kind: data.kind(),
+                    heights: data.heights().to_vec(),
+                    notes: data.notes().to_vec(),
+                    legends: colors.map(|colors| data.legend(colors).to_vec()),
+                });
+                self.look_at(data.bounds());
+            }
+        }
         Ok(())
     }
 
-    /// Shows slices or toolpaths, all of them at first.
-    fn show_layers(&mut self, data: &LayerData) -> Result<(), JsValue> {
-        self.renderer.set_layers(data)?;
-        self.shows_object = false;
+    /// Forgets what is shown, except for the angles of the camera.
+    fn forget(&mut self) {
+        self.angles = self.angles().or(self.angles.take());
+        self.camera = None;
         self.tree = ObjectTree::default();
+        self.details.clear();
         self.boxes.clear();
-        self.set_layers(0, usize::MAX);
-        let colors = [LineColors::Profile, LineColors::Laser, LineColors::Kind];
-        self.layers = Some(Layers {
-            kind: data.kind(),
-            heights: data.heights().to_vec(),
-            notes: data.notes().to_vec(),
-            legends: colors.map(|colors| data.legend(colors).to_vec()),
-        });
-        self.look_at(data.bounds());
-        Ok(())
+        self.layers = None;
+        self.bounds = None;
     }
 
     /// Points the camera at something new, which has nothing selected yet.
     fn look_at(&mut self, bounds: &SceneBounds) {
         let mut camera = Camera::around(bounds);
-        if let Some(last) = &self.camera {
-            let [yaw, pitch] = last.angles();
-            camera.set_angles(yaw, pitch);
+        if let Some([yaw, pitch]) = self.angles.as_deref() {
+            camera.set_angles(*yaw, *pitch);
         }
         camera.set_perspective(self.perspective);
         camera.fit(self.aspect_ratio());
@@ -934,22 +1011,10 @@ impl Viewer {
         }))
     }
 
-    /// Returns the item of the build that a node stands for.
-    fn build_item(&self, node: usize) -> Option<&Item> {
-        let nodes = self.tree.nodes();
-        if self.shows_object || nodes.get(node)?.role != NodeRole::Item {
-            return None;
-        }
-        // There is a node for every item, in the same order
-        let before = nodes[..node].iter();
-        let index = before.filter(|node| node.role == NodeRole::Item).count();
-        self.package.as_ref()?.root.build.item.get(index)
-    }
-
     /// Objects have coordinates of their own, which say nothing about their place on the platform.
     fn update_platform(&mut self) {
         let platform = self.platform.filter(|_| !self.shows_object);
-        let millimeters = match self.file_unit() {
+        let millimeters = match self.unit {
             Unit::Micron => 0.001,
             Unit::Millimeter => 1.0,
             Unit::Centimeter => 10.0,
@@ -958,13 +1023,6 @@ impl Viewer {
             Unit::Meter => 1000.0,
         };
         self.settings.platform = platform.map(|platform| platform.scaled(1.0 / millimeters));
-    }
-
-    fn file_unit(&self) -> Unit {
-        let package = self.package.as_ref();
-        package
-            .and_then(|package| package.root.unit.clone())
-            .unwrap_or_default()
     }
 
     /// Returns how many pixels the canvas has for each one of the page: more on some screens, or fewer while the

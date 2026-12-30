@@ -105,8 +105,17 @@ The page is light or dark like the system, unless another theme is chosen in the
   and boolean shapes as their uncut base and operands. The list has every object in the file, also those that are
   not in the build. Turn off the surface and turn on the wireframe to see parts inside of others.
 
-In JavaScript these are `showBuild()`, `objects()` and `showObject(index)`. In Rust, use `Scene::from_package`, or
-`list_objects` and `ObjectInfo::scene`.
+In JavaScript, a `Loader` prepares these with `build()`, `objects()` and `object(index)`. In Rust, use
+`Content::from_build`, or `list_objects` and `Content::from_object`.
+
+## Problems
+
+Files are shown as well as possible. If something in a file is ignored or shown differently than intended, a list in the
+corner of the view tells what: missing or unreadable images, colors that do not exist, triangles without an area, and
+extensions that are not supported. In JavaScript, use `problems()` of the `Loader` and of what it prepares. In Rust, use
+`list_problems` and `Content::problems`.
+
+If the graphics memory is full, the image gets fewer pixels, and the page says so.
 
 ## Supports
 
@@ -138,8 +147,8 @@ shown, which stands out from the others, or only that one.
 - **Toolpaths** are drawn as lines, as wide as the bead or laser spot of their profile, but at least one pixel.
   Their colors stand for the profile, the laser or the kind of line. Jumps between lines are not shown.
 
-There is no selection, section or see-through in these modes. In JavaScript, use `hasSlices()`, `showSlices()`,
-`hasToolpaths()`, `showToolpaths()`, `layerHeights()`, `layerNotes()`, `setLayers(first, last)`,
+There is no selection, section or see-through in these modes. In JavaScript, use `hasSlices()`, `slices()`,
+`hasToolpaths()` and `toolpaths()` of the `Loader`, and `layerHeights()`, `layerNotes()`, `setLayers(first, last)`,
 `setLineColors(colors)` and `legend()`. In Rust, use `LayerData`, `Renderer::set_layers` and `Settings::layers`.
 
 ## Tree and selection
@@ -179,11 +188,13 @@ In JavaScript, use `setSection(x, y, z, position)`, `setSectionFilled(enable)`, 
 `examples/serve.rs` builds the module into `web/pkg`. [`web/main.js`](web/main.js) is a complete example.
 
 ```js
-import init, { Viewer } from "./pkg/threemf2_viewer.js";
+import init, { Loader, Viewer } from "./pkg/threemf2_viewer.js";
 
 await init();
 const viewer = await Viewer.create(canvas);
-await viewer.load(new Uint8Array(await file.arrayBuffer()));
+const loader = new Loader(new Uint8Array(await file.arrayBuffer()));
+const content = loader.build();
+await viewer.show(content.description, content.words);
 viewer.orbit(20, 0);
 viewer.render();
 ```
@@ -193,7 +204,13 @@ stay responsive, call `renderPass(0)`, `renderPass(1)` and so on in separate fra
 start again with 0 when something changes. `finished()` tells when the GPU is done; call
 `checkFinished()` every few milliseconds while waiting for it, as Firefox otherwise only checks every 100 ms. In Rust, these are `Settings::smoothing` and `Renderer::render_pass`.
 
-Wait for `load` before calling anything else: the viewer cannot be used while it loads.
+Reading and preparing large files takes seconds, in which the page does not react. [`web/loader.js`](web/loader.js)
+does it in a web worker instead, and can be stopped at any time. The viewer keeps what it shows until `show` is called.
+Wait for `show` before calling anything else.
+
+If the graphics memory is not enough for an image, the browser shows an empty one. After `finished()`, `checkMemory()`
+tells whether that happened; draw with a smaller canvas then. `lostReason()` tells whether the browser stopped the GPU,
+which needs a new viewer.
 
 ## Implicit surfaces
 

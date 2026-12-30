@@ -317,4 +317,24 @@ canvas:focus-visible { outline-offset: -2px; }
   pointer-events: none;
 }
 #message.error { color: var(--error); }
-#message:empty { display: none; }
+#message:has(#message-text:empty) { display: none; }
+#message button { margin-left: 8px; color: var(--text); pointer-events: auto; }
+/* What is shown stays usable */
+.shown ~ #message { top: 12px; translate: -50% 0; border: 1px solid var(--line); }
+#floating > #problems {
+  display: block;
+  padding: 0;
+  width: 300px;
+  max-width: 100%;
+  max-height: 40vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 13px;
+}
+#problems summary { padding: 6px 10px; font-weight: 600; cursor: pointer; }
+#problems summary::before { content: "⚠ "; color: #d98200; }
+#problems summary:focus-visible { outline-offset: -2px; }
+#problems ul { margin: 0; padding: 0 12px 8px 26px; }
+#problems li { overflow-wrap: anywhere; }

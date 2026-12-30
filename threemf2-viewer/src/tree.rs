@@ -6,6 +6,7 @@ use std::ops::Range;
 use glam::Vec3;
 use threemf2_thumbnail::parts::{NodeRole, SceneNode};
 
+use crate::transfer::transfer_struct;
 use crate::{Counts, ObjectInfo, ObjectKind, SceneBox};
 
 // Flags for the shaders, see `shaders/common.wgsl`
@@ -29,6 +30,14 @@ pub struct TreeNode {
     /// [`Settings::open_edge_color`](crate::Settings::open_edge_color). It is 0 for objects that can be open.
     pub open_edges: usize,
 }
+
+transfer_struct!(TreeNode {
+    object,
+    role,
+    depth,
+    open_edges,
+});
+transfer_struct!(ObjectTree { nodes });
 
 /// The objects in a scene. A node is given by its position in [`Self::nodes`].
 #[derive(Debug, Clone, Default)]

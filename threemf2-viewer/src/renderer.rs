@@ -1,12 +1,12 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::ops::Deref;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec3, Vec4};
-use wgpu::util::DeviceExt;
 
 use crate::Error;
 use crate::camera::{Camera, CameraUniform};
@@ -340,7 +340,14 @@ pub struct Renderer {
     /// Only created for the first layers.
     layer_pipelines: OnceCell<LayerPipelines>,
     target: Option<Target>,
+    /// Tells whether the memory was enough for the target, until someone asks.
+    target_error: Option<MemoryCheck>,
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+type MemoryCheck = Pin<Box<dyn Future<Output = Option<wgpu::Error>> + Send>>;
+#[cfg(target_arch = "wasm32")]
+type MemoryCheck = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
 
 /// The pipelines for scenes. Each is only created when something is drawn with it for the first time, as
 /// browsers can take seconds for one.
@@ -552,6 +559,7 @@ impl Renderer {
             layers: None,
             layer_pipelines: OnceCell::new(),
             target: None,
+            target_error: None,
         }
     }
 
@@ -565,8 +573,8 @@ impl Renderer {
 
     /// Replaces the scene, or the layers.
     ///
-    /// Fails without changing it if the new one is too large for the GPU, or if the code of one of its
-    /// surfaces does not compile.
+    /// Fails without changing it if the new one is larger than the GPU allows, or if the code of one of its
+    /// surfaces does not compile. If the memory of the GPU is full, nothing is shown anymore.
     pub async fn set_scene(&mut self, data: &SceneData) -> Result<(), Error> {
         self.check_size(data.size_in_bytes())?;
 
@@ -580,11 +588,11 @@ impl Renderer {
             surfaces.push((*draw, pipelines));
         }
 
-        let words = self.words_buffer(&data.words);
-        let nodes = self.words_buffer(&Selection::default().flags(data.tree()));
+        self.clear();
+        let nodes = Selection::default().flags(data.tree());
+        let [words, nodes] = self.words_buffers([&data.words, &nodes]).await?;
         let bind_group = |globals: &wgpu::Buffer| self.bind_group(globals, &words, &nodes);
         let bind_groups = self.globals.each_ref().map(bind_group);
-        self.layers = None;
         self.scene = Some(GpuScene {
             bind_groups,
             has_selection: false,
@@ -604,12 +612,11 @@ impl Renderer {
 
     /// Shows slices or toolpaths instead of a scene. [`Settings::layers`] has the layers to draw.
     ///
-    /// Fails without changing anything if they are too large for the GPU.
-    pub fn set_layers(&mut self, data: &LayerData) -> Result<(), Error> {
+    /// Fails like [`Self::set_scene`].
+    pub async fn set_layers(&mut self, data: &LayerData) -> Result<(), Error> {
         self.check_size(data.size_in_bytes())?;
-        let words = self.words_buffer(&data.words);
-        let nodes = self.words_buffer(&[0]);
-        self.scene = None;
+        self.clear();
+        let [words, nodes] = self.words_buffers([&data.words, &[0]]).await?;
         self.layers = Some(GpuLayers {
             bind_group: self.bind_group(&self.globals[MAIN], &words, &nodes),
             _buffers: [words, nodes],
@@ -618,6 +625,25 @@ impl Renderer {
             copies: data.ranges(),
         });
         Ok(())
+    }
+
+    /// Removes the scene or layers, and frees their memory.
+    pub fn clear(&mut self) {
+        self.scene = None;
+        self.layers = None;
+        self.target = None;
+    }
+
+    /// Tells whether the memory was enough for the images drawn since the last call. If not, they are not what
+    /// they should be, and drawing in a smaller size can help.
+    pub fn check_memory(&mut self) -> impl Future<Output = bool> + 'static {
+        let error = self.target_error.take();
+        async move {
+            match error {
+                Some(error) => error.await.is_none(),
+                None => true,
+            }
+        }
     }
 
     fn check_size(&self, needed: u64) -> Result<(), Error> {
@@ -631,13 +657,28 @@ impl Renderer {
         Ok(())
     }
 
-    fn words_buffer(&self, words: &[u32]) -> OwnedBuffer {
-        let descriptor = wgpu::util::BufferInitDescriptor {
-            label: Some("scene"),
-            contents: bytemuck::cast_slice(words),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        };
-        OwnedBuffer(self.device.create_buffer_init(&descriptor))
+    async fn words_buffers<const N: usize>(
+        &self,
+        contents: [&[u32]; N],
+    ) -> Result<[OwnedBuffer; N], Error> {
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let buffers = contents.map(|words| {
+            OwnedBuffer(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("scene"),
+                size: size_of_val(words) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }))
+        });
+        if scope.pop().await.is_some() {
+            let needed = contents.map(|words| size_of_val(words) as u64).iter().sum();
+            return Err(Error::OutOfMemory(needed));
+        }
+        for (buffer, words) in buffers.iter().zip(contents) {
+            self.queue
+                .write_buffer(buffer, 0, bytemuck::cast_slice(words));
+        }
+        Ok(buffers)
     }
 
     fn bind_group(
@@ -931,7 +972,9 @@ impl Renderer {
         if !self.target.as_ref().is_some_and(fits) {
             // Frees the memory of the last one first
             self.target = None;
+            let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
             self.target = Some(self.create_target(size, has_outline, is_see_through));
+            self.target_error = Some(Box::pin(scope.pop()));
         }
         let Some(target) = &self.target else {
             return;

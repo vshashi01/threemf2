@@ -1,5 +1,6 @@
 import init, { Viewer } from "./pkg/threemf2_viewer.js";
 import { createIndicator } from "./indicator.js";
+import { FileLoader } from "./loader.js";
 import { createRuler } from "./ruler.js";
 import { createScaleRuler } from "./scale-ruler.js";
 import { createViewCube } from "./view-cube.js";
@@ -20,12 +21,17 @@ const TURN_TIME = 300;
 // longer than this, the page says so
 const NOTICE_TIME = 700;
 const NOTICE = "Preparing the view…";
+// If the graphics memory is full, the image gets fewer pixels, down to this scale
+const MIN_LIMIT = 0.2;
+const START = "Open a 3MF file, or drop one here.";
 
 let viewer;
 // The viewer cannot be used while it loads or draws. Changes are kept until it is ready
 let busy = true;
 let changes = [];
 let scale = 1;
+// The largest scale that the graphics memory was enough for
+let limit = 1;
 let lastChange = 0;
 let isSmooth = true;
 // The next pass of the smooth image. Each makes it smoother, and movements can start in between
@@ -34,11 +40,24 @@ let pass = 0;
 let passCount = 1;
 // The first image of a scene takes longer, as the browser prepares the shaders for it
 let isFirst = true;
+// Nothing can be drawn anymore once the browser took the GPU away
+let isLost = false;
 
-function showMessage(text, isError = false) {
-  element("message").textContent = text;
+/// Shows a text over the view, with a button if there is an `action` of `{ name, run }`.
+function showMessage(text, isError = false, action = undefined) {
+  const button = element("message-action");
+  // Only what changes is touched, as the button may be about to be clicked
+  if (messageText() !== text) element("message-text").textContent = text;
   element("message").classList.toggle("error", isError);
+  button.hidden = !action;
+  if (action && button.textContent !== action.name) button.textContent = action.name;
+  button.onclick = action?.run;
 }
+
+const messageText = () => element("message-text").textContent;
+
+const RELOAD = { name: "Reload the page", run: () => location.reload() };
+const CLOSE = { name: "Close", run: () => showMessage("") };
 
 /// Changes something in the view, and draws it again.
 function change(apply) {
@@ -59,12 +78,35 @@ function resize(scale) {
   }
 }
 
+/// Fails if the browser took the GPU away, for example after a crash of its driver.
+function checkGpu() {
+  const reason = viewer.lostReason();
+  if (reason === undefined) return;
+  isLost = true;
+  throw new Error(reason || "the browser stopped the GPU");
+}
+
+/// Draws with fewer pixels if there was not enough graphics memory, as the image can be empty then.
+async function checkMemory() {
+  if (await viewer.checkMemory()) return;
+  if (limit <= MIN_LIMIT) {
+    isSmooth = true;
+    throw new Error("the graphics memory is full. Close other programs or tabs, or open a smaller file");
+  }
+  limit = Math.max(MIN_LIMIT, limit / 2);
+  isSmooth = false;
+  pass = 0;
+  passCount = 1;
+  showMessage("The graphics memory is full, so the image is less sharp.", false, CLOSE);
+}
+
 /// Waits until the GPU is done with everything drawn so far.
 async function finished() {
   let isDone = false;
   const done = viewer.finished().then(() => (isDone = true));
   while (!isDone) {
     await Promise.race([done, new Promise((resolve) => setTimeout(resolve, CHECK_TIME))]);
+    checkGpu();
     if (!isDone) viewer.checkFinished();
   }
 }
@@ -74,14 +116,14 @@ async function draw() {
   if (!busy && (changes.length > 0 || (settled && !isSmooth))) {
     busy = true;
     const notice = setTimeout(() => {
-      if (element("message").textContent === "") showMessage(NOTICE);
+      if (messageText() === "") showMessage(NOTICE);
     }, NOTICE_TIME);
     try {
       const start = performance.now();
       const smooth = settled && changes.length === 0;
       changes.splice(0).forEach((apply) => apply(viewer));
       updateCube(viewer.angles());
-      resize(smooth ? 1 : scale);
+      resize(Math.min(limit, smooth ? 1 : scale));
       viewer.setSmoothing(smooth ? SMOOTHING : 1);
       if (smooth) {
         for (let i = 0; i < passCount && !isSmooth; i++) {
@@ -96,7 +138,8 @@ async function draw() {
       const isPerspective = element("perspective").checked;
       scaleRuler.update(viewer.visibleHeight(), canvas.clientHeight, viewer.unit(), isPerspective);
       await finished();
-      if (element("message").textContent === NOTICE) showMessage("");
+      if (messageText() === NOTICE) showMessage("");
+      await checkMemory();
       const time = performance.now() - start;
       if (isFirst) {
         isFirst = false;
@@ -108,43 +151,147 @@ async function draw() {
         scale = Math.min(1, Math.max(0.2, scale * Math.min(1.1, factor)));
       }
     } catch (error) {
-      showMessage(`Drawing failed: ${error.message ?? error}`, true);
+      showMessage(`Drawing failed: ${error.message ?? error}`, true, isLost ? RELOAD : CLOSE);
     }
     clearTimeout(notice);
     busy = false;
   }
-  requestAnimationFrame(draw);
+  if (!isLost) requestAnimationFrame(draw);
 }
 
-/// Shows something new. `load` gets the viewer and returns a promise. `isNew` is false for another
-/// look at the same file.
-async function show(name, load, isNew = true) {
-  if (busy && !viewer) return;
+// ---- Files
+
+let wasmModule;
+// The file that is shown. Its other modes are prepared from it
+let source;
+// What is prepared in the background, with a function to cancel it
+let loading;
+// What the lists were set to for what is shown
+let shownChoice = ["build", ""];
+// What a file has besides the build
+const NO_FILE = { objects: [], hasSlices: false, hasToolpaths: false, problems: [] };
+// Those of the whole file, while others belong to what is shown of it
+let fileProblems = [];
+
+/// Prepares something of a file in the background, and shows it. The last one stays usable until then.
+async function load(name, from, method, ...values) {
+  const isNew = from !== source;
+  // Another file does not have to be read to its end, but this one is needed again
+  if (loading?.source === source) loading?.end();
+  else loading?.cancel();
+
+  const start = performance.now();
+  let step = isNew ? "Reading" : "Preparing";
+  const update = () => {
+    const seconds = Math.floor((performance.now() - start) / 1000);
+    const time = seconds > 1 ? ` ${seconds} s` : "";
+    showMessage(`${step} ${name}…${time}`, false, { name: "Cancel", run: task.cancel });
+  };
+  const task = {
+    source: from,
+    end() {
+      clearInterval(timer);
+      if (loading === task) loading = undefined;
+    },
+    cancel() {
+      task.end();
+      from.stop();
+      restoreChoice();
+      showMessage(hasScene() ? "" : START);
+    },
+  };
+  loading = task;
+  const timer = setInterval(update, 1000);
+  update();
+  if (isNew) element("mode").disabled = element("object").disabled = true;
+
+  let summary;
+  let content;
+  let failure;
+  try {
+    await from.idle();
+    if (loading !== task) return;
+    if (isNew) summary = await from.open();
+    step = "Preparing";
+    if (loading === task) update();
+    content = await from.prepare(method, ...values);
+  } catch (error) {
+    failure = error;
+  }
+  // Something else was chosen in the meantime
+  if (loading !== task) return;
+  task.end();
+
+  if (isNew && !summary) {
+    from.stop();
+    restoreChoice();
+    showMessage(`${name}: ${failure.message}`, true, hasScene() ? CLOSE : undefined);
+    return;
+  }
+  if (isNew) {
+    source?.stop();
+    source = from;
+  }
+  const showContent = () => {
+    // A file can have objects to look at even if its build cannot be shown
+    if (failure) throw failure;
+    return viewer.show(content.description, content.words);
+  };
+  await show(name, showContent, summary, content?.problems);
+}
+
+const hasScene = () => canvas.classList.contains("shown");
+
+/// Sets the lists back to what is shown.
+function restoreChoice() {
+  const list = element("object");
+  [element("mode").value, list.value] = shownChoice;
+  list.hidden = shownChoice[0] !== "objects";
+  list.disabled = false;
+  element("mode").disabled = list.options.length === 0;
+}
+
+/// Shows something with a function that returns a promise. `summary` tells what a new file has, and is left out for
+/// another look at the same one.
+async function show(name, showContent, summary, problems = []) {
   while (busy) await new Promise(requestAnimationFrame);
+  if (isLost) return;
   busy = true;
-  showMessage(`Loading ${name}…`);
+  showMessage(`Showing ${name}…`);
   // Lets the browser show the message first
   await new Promise((resolve) => setTimeout(resolve, 30));
+  limit = 1;
   try {
     resize(1);
-    await load(viewer);
+    await showContent();
     // The first image can take a while. The message stays until then
-    if (isNew) viewer.clearSection();
+    if (summary) viewer.clearSection();
     viewer.render();
     await finished();
-    if (isNew) resetSection();
+    if (summary) resetSection();
     scale = 1;
     isFirst = true;
     showMessage("");
     canvas.classList.remove("outdated");
+    canvas.classList.add("shown");
   } catch (error) {
-    showMessage(`${name}: ${error.message ?? error}`, true);
     // The canvas still has what was shown before
     canvas.classList.add("outdated");
+    canvas.classList.remove("shown");
+    viewer.clear();
+    showMessage(`${name}: ${error.message ?? error}`, true, isLost ? RELOAD : undefined);
   }
+  if (summary) {
+    document.title = `${name} – 3MF viewer`;
+    fileProblems = summary.problems;
+    listObjects(summary);
+  }
+  shownChoice = [element("mode").value, element("object").value];
+  restoreChoice();
   document.body.classList.toggle("shows-object", element("mode").value === "objects");
   showTree();
   showLayers();
+  showProblems([...fileProblems, ...problems]);
   // The points were on something else
   ruler.clear();
   indicator.clear();
@@ -152,12 +299,23 @@ async function show(name, load, isNew = true) {
   // The tree leaves less space than there was before
   resize(1);
   viewer.fit();
-  if (isNew) {
-    document.title = `${name} – 3MF viewer`;
-    listObjects();
-  }
   busy = false;
   change(() => {});
+}
+
+/// Lists what is ignored or shown differently than the file intends.
+function showProblems(problems) {
+  const list = element("problems");
+  list.hidden = problems.length === 0;
+  list.open = false;
+  const count = problems.length === 1 ? "1 problem" : `${problems.length} problems`;
+  list.querySelector("summary").textContent = `${count} in this file`;
+  const items = problems.map((text) => {
+    const item = document.createElement("li");
+    item.textContent = text;
+    return item;
+  });
+  list.querySelector("ul").replaceChildren(...items);
 }
 
 // ---- Slices and toolpaths
@@ -453,13 +611,13 @@ async function selectAt(x, y, adds) {
 }
 
 /// Starts in the build mode, and offers the others that the file has something for.
-function listObjects() {
-  const objects = viewer.objects();
+function listObjects(summary) {
+  const { objects } = summary;
   element("object").replaceChildren(...objects.map((name, index) => new Option(name, index)));
   element("object").hidden = true;
   element("mode").value = "build";
   element("mode").disabled = objects.length === 0;
-  const isMissing = { slices: !viewer.hasSlices(), toolpaths: !viewer.hasToolpaths() };
+  const isMissing = { slices: !summary.hasSlices, toolpaths: !summary.hasToolpaths };
   for (const option of element("mode").options) option.disabled = isMissing[option.value] ?? false;
 }
 
@@ -468,20 +626,18 @@ function showChoice() {
   const list = element("object");
   const mode = element("mode").value;
   list.hidden = mode !== "objects";
-  const index = Number(list.value);
-  const [name, load] = {
-    build: ["Build", (viewer) => viewer.showBuild()],
-    objects: [list.selectedOptions[0].text, (viewer) => viewer.showObject(index)],
-    slices: ["Slices", async (viewer) => viewer.showSlices()],
-    toolpaths: ["Toolpaths", async (viewer) => viewer.showToolpaths()],
+  const [name, ...request] = {
+    build: ["the build", "build"],
+    objects: [list.selectedOptions[0].text, "object", Number(list.value)],
+    slices: ["the slices", "slices"],
+    toolpaths: ["the toolpaths", "toolpaths"],
   }[mode];
-  show(name, load, false);
+  load(name, source, ...request);
 }
 
-const openFile = (file) =>
-  show(file.name, async (viewer) =>
-    viewer.load(new Uint8Array(await file.arrayBuffer())),
-  );
+function openFile(file) {
+  if (viewer) load(file.name, new FileLoader(file, wasmModule), "build");
+}
 
 // ---- The toolbar
 
@@ -516,8 +672,12 @@ fn surface_value(p: vec3f) -> f32 {
     return max(abs(dot(sin(q), cos(q.yzx))) - wall, length(p - 25.0) - 25.0);
 }`;
 element("example").addEventListener("click", () =>
-  show("Gyroid", (viewer) => viewer.loadSurface(GYROID, [0, 0, 0], [50, 50, 50], 1)),
-);
+{
+  loading?.cancel();
+  source?.stop();
+  source = undefined;
+  show("Gyroid", () => viewer.loadSurface(GYROID, [0, 0, 0], [50, 50, 50], 1), NO_FILE);
+});
 
 element("mode").addEventListener("change", showChoice);
 element("object").addEventListener("change", showChoice);
@@ -1037,7 +1197,8 @@ new ResizeObserver(() => change(() => {})).observe(canvas);
 // ---- Start
 
 try {
-  await init();
+  wasmModule = await WebAssembly.compileStreaming(fetch(new URL("pkg/threemf2_viewer_bg.wasm", import.meta.url)));
+  await init({ module_or_path: wasmModule });
   if (!navigator.gpu) {
     throw new Error("this browser has no WebGPU, or the page was not opened over HTTPS or localhost");
   }
@@ -1051,10 +1212,11 @@ try {
   if (link) {
     const url = new URL(link, location.href);
     if (url.origin !== location.origin) throw new Error("only files of this server can be linked");
+    showMessage(`Downloading ${link}…`);
     const response = await fetch(url);
     if (!response.ok) throw new Error(`${link} cannot be loaded (${response.status})`);
     const name = url.pathname.split("/").pop();
-    await openFile(new File([await response.blob()], name));
+    openFile(new File([await response.blob()], name));
   }
 } catch (error) {
   showMessage(`The viewer cannot start: ${error.message ?? error}`, true);

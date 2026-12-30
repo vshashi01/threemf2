@@ -11,6 +11,8 @@ use threemf2::model::domain::material::{Filter, Texture2D, TileStyle};
 
 /// A texture image. It is only decoded when it is first needed.
 pub struct Texture {
+    /// The path of the image in the package.
+    name: String,
     bytes: Vec<u8>,
     /// The image, followed by versions of half the size each. Empty if it cannot be decoded.
     levels: OnceLock<Vec<RgbaImage>>,
@@ -31,6 +33,7 @@ impl fmt::Debug for Texture {
 impl Texture {
     pub fn new(texture: &Texture2D, bytes: Vec<u8>) -> Self {
         Self {
+            name: texture.path.to_string(),
             bytes,
             levels: OnceLock::new(),
             tile_styles: [&texture.tilestyleu, &texture.tilestylev]
@@ -48,6 +51,7 @@ impl Texture {
             Some(displacement::TileStyle::None) => TileStyle::None,
         };
         Self {
+            name: displacement.path.to_string(),
             bytes,
             levels: OnceLock::new(),
             tile_styles: [&displacement.tilestyleu, &displacement.tilestylev].map(tile_style),
@@ -57,6 +61,11 @@ impl Texture {
                 Some(displacement::Filter::Nearest) => Filter::Nearest,
             },
         }
+    }
+
+    /// Returns the path of the image in the package.
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn tile_styles(&self) -> [TileStyle; 2] {

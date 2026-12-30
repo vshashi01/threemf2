@@ -21,6 +21,7 @@ use threemf2_thumbnail::parts::is_root_part;
 
 use crate::Error;
 use crate::scene_data::SceneBounds;
+use crate::transfer::{transfer_enum, transfer_struct};
 
 /// Colors that are easy to tell apart, on a light and a dark background.
 const PALETTE: [[u8; 3]; 10] = [
@@ -88,6 +89,7 @@ pub enum LayerKind {
 }
 
 /// Slices or toolpaths, packed for the GPU.
+#[derive(Debug)]
 pub struct LayerData {
     pub(crate) words: Vec<u32>,
     pub(crate) kind: LayerKind,
@@ -100,7 +102,36 @@ pub struct LayerData {
     notes: Vec<String>,
 }
 
+// The words are transferred on their own
+transfer_struct!(
+    LayerData {
+        kind,
+        copies,
+        stacks,
+        heights,
+        bounds,
+        legends,
+        notes,
+    } + { words }
+);
+transfer_enum!(LayerKind { Slices, Toolpaths });
+transfer_struct!(LegendEntry { name, color });
+transfer_struct!(LayerCopy { stack, layers });
+transfer_struct!(Stack {
+    layers,
+    outlines,
+    fills,
+    min,
+    max,
+});
+transfer_struct!(StackLayer {
+    top,
+    outlines_end,
+    fills_end,
+});
+
 /// A stack of layers at one of its places.
+#[derive(Debug)]
 pub(crate) struct LayerCopy {
     stack: usize,
     /// The place of every layer of the stack among those of the whole file, in increasing order.
@@ -359,7 +390,7 @@ pub fn has_toolpaths(package: &ThreemfPackage) -> bool {
 }
 
 /// Layers above each other, in their own coordinates.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Stack {
     /// From the bottom up.
     layers: Vec<StackLayer>,
@@ -371,6 +402,7 @@ struct Stack {
     max: DVec3,
 }
 
+#[derive(Debug)]
 struct StackLayer {
     top: f64,
     outlines_end: u32,

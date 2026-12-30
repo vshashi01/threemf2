@@ -11,6 +11,7 @@ use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::Scene;
 
 use crate::Error;
+use crate::transfer::{transfer_enum, transfer_struct};
 
 /// What an object is made of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +58,33 @@ pub struct ObjectInfo {
     pub operation: Option<BooleanOperation>,
     pub counts: Counts,
 }
+
+transfer_enum!(ObjectKind {
+    Mesh,
+    BeamLattice,
+    DisplacementMesh,
+    BooleanShape,
+    Components,
+    Unknown,
+});
+transfer_struct!(ObjectInfo {
+    part,
+    id,
+    name,
+    kind,
+    object_type,
+    part_number,
+    uuid,
+    metadata,
+    operation,
+    counts,
+});
+transfer_struct!(Counts {
+    vertices,
+    triangles,
+    beams,
+    balls,
+});
 
 /// How much something is made of.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
