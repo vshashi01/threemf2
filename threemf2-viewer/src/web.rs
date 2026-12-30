@@ -14,11 +14,12 @@ use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
 use crate::{
-    Camera, Content, DirectionKind, Error, FieldKey, FieldKind, FieldPage, Graph, GraphNodeKind,
-    LayerKind, LineColors, NodeDetails, NodeRole, ObjectInfo, ObjectTree, Platform, PlatformOrigin,
-    PlatformShape, Renderer, SceneBounds, SceneBox, SceneData, Section, Selection, SelectionMode,
-    Settings, ShaderSurface, Shown, has_slices, has_toolpaths, list_losses, list_objects,
-    list_problems, request_device, restore_field, save_package, set_field,
+    Camera, Change, Content, DirectionKind, Error, FieldKey, FieldKind, FieldPage, Graph,
+    GraphNodeKind, LayerKind, LineColors, LinkKey, NewNode, NodeDetails, NodeKey, NodeRole,
+    ObjectInfo, ObjectTree, Platform, PlatformOrigin, PlatformShape, Renderer, SceneBounds,
+    SceneBox, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface, Shown, Undo,
+    apply_change, has_slices, has_toolpaths, list_losses, list_objects, list_problems,
+    request_device, save_package,
 };
 
 /// A strong blue, which is easy to tell from the default color of meshes.
@@ -876,6 +877,17 @@ impl Viewer {
 pub struct Loader {
     package: ThreemfPackage,
     objects: Vec<ObjectInfo>,
+    /// How to undo the changes, with the last one at the end.
+    undo: Vec<Undo>,
+}
+
+impl Loader {
+    fn apply(&mut self, change: Change, uuid: &str) -> Result<Option<NodeKey>, Error> {
+        let (undo, created) = apply_change(&mut self.package, &change, uuid)?;
+        self.undo.push(undo);
+        self.objects = list_objects(&self.package);
+        Ok(created)
+    }
 }
 
 #[wasm_bindgen]
@@ -889,7 +901,11 @@ impl Loader {
         let package =
             ThreemfPackage::from_reader(Cursor::new(file), true).map_err(Error::Package)?;
         let objects = list_objects(&package);
-        Ok(Self { package, objects })
+        Ok(Self {
+            package,
+            objects,
+            undo: Vec::new(),
+        })
     }
 
     /// Returns a description of every object in the file, also of those that are not in the build.
@@ -967,9 +983,8 @@ impl Loader {
     /// Returns what can be changed about a node of the graph as `{ fields, groupCount }`, for up to `count` groups of
     /// fields from `first`. `part` and `id` are those of the node.
     ///
-    /// Fields are `{ group, label, kind, value, part, id, key }`. The `kind` is `text`, `type`, `color`, `position` or
-    /// `rotation`.
-    /// The last three are for `set`.
+    /// Fields are `{ group, label, kind, value, part, id, key }`. The `kind` is `text`, `type`, `operation`, `number`,
+    /// `color`, `position` or `rotation`. The last three are for `set`.
     pub fn fields(
         &self,
         part: Option<String>,
@@ -983,6 +998,8 @@ impl Loader {
             let kind = match field.kind {
                 FieldKind::Text => "text",
                 FieldKind::ObjectType => "type",
+                FieldKind::Operation => "operation",
+                FieldKind::ColorNumber => "number",
                 FieldKind::Color => "color",
                 FieldKind::Position => "position",
                 FieldKind::Rotation => "rotation",
@@ -1005,18 +1022,120 @@ impl Loader {
         ]))
     }
 
-    /// Changes a value, and returns the one before for `restore`. Fails without changing anything if the new one is
-    /// not valid. What was prepared before does not change.
+    /// Changes a value. Fails without changing anything if the new one is not valid. What was prepared before does
+    /// not change.
     pub fn set(
         &mut self,
         part: Option<String>,
         id: Option<u32>,
         key: String,
         value: String,
-    ) -> Result<String, JsValue> {
-        let old = set_field(&mut self.package, &field_key(part, id, key)?, &value)?;
-        self.objects = list_objects(&self.package);
-        Ok(old)
+    ) -> Result<(), JsValue> {
+        let key = field_key(part, id, key)?;
+        self.apply(Change::Set { key, value }, "")?;
+        Ok(())
+    }
+
+    /// Lets a node use another one, such as an assembly an object, or a mesh colors. Nodes are named by their `part`
+    /// and `id`. `uuid` is for what is new, and only used in files that have them.
+    pub fn connect(
+        &mut self,
+        source_part: Option<String>,
+        source_id: Option<u32>,
+        user_part: Option<String>,
+        user_id: Option<u32>,
+        uuid: &str,
+    ) -> Result<(), JsValue> {
+        let source = node_key(source_part, source_id)?;
+        let user = node_key(user_part, user_id)?;
+        self.apply(Change::Connect { source, user }, uuid)?;
+        Ok(())
+    }
+
+    /// Lets a node use a new one instead of `source`, in all places with the `role`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reconnect(
+        &mut self,
+        source_part: Option<String>,
+        source_id: Option<u32>,
+        user_part: Option<String>,
+        user_id: Option<u32>,
+        role: String,
+        new_part: Option<String>,
+        new_id: Option<u32>,
+    ) -> Result<(), JsValue> {
+        let link = LinkKey {
+            source: node_key(source_part, source_id)?,
+            user: node_key(user_part, user_id)?,
+            role,
+        };
+        let source = node_key(new_part, new_id)?;
+        self.apply(Change::Reconnect { link, source }, "")?;
+        Ok(())
+    }
+
+    /// Removes a link, with all places that have its `role`.
+    pub fn disconnect(
+        &mut self,
+        source_part: Option<String>,
+        source_id: Option<u32>,
+        user_part: Option<String>,
+        user_id: Option<u32>,
+        role: String,
+    ) -> Result<(), JsValue> {
+        let link = LinkKey {
+            source: node_key(source_part, source_id)?,
+            user: node_key(user_part, user_id)?,
+            role,
+        };
+        self.apply(Change::Disconnect(link), "")?;
+        Ok(())
+    }
+
+    /// Removes the single place that a field with this `key` belongs to.
+    #[wasm_bindgen(js_name = removePlace)]
+    pub fn remove_place(
+        &mut self,
+        part: Option<String>,
+        id: Option<u32>,
+        key: String,
+    ) -> Result<(), JsValue> {
+        self.apply(Change::RemovePlace(field_key(part, id, key)?), "")?;
+        Ok(())
+    }
+
+    /// Adds a `material`, `assembly` or `boolean` shape, and returns its id. The last two start with the object that is
+    /// named by `part` and `id`. A material only needs the `part`.
+    pub fn create(
+        &mut self,
+        kind: &str,
+        part: Option<String>,
+        id: Option<u32>,
+        uuid: &str,
+    ) -> Result<Option<u32>, JsValue> {
+        let node = match kind {
+            "material" => NewNode::Material,
+            "assembly" => NewNode::Assembly,
+            _ => NewNode::BooleanShape,
+        };
+        let from = node_key(part, id)?;
+        let created = self.apply(Change::Create { node, from }, uuid)?;
+        Ok(created.and_then(|node| node.id))
+    }
+
+    /// Deletes a node and all links to it.
+    #[wasm_bindgen(js_name = deleteNode)]
+    pub fn delete_node(&mut self, part: Option<String>, id: Option<u32>) -> Result<(), JsValue> {
+        self.apply(Change::Delete(node_key(part, id)?), "")?;
+        Ok(())
+    }
+
+    /// Takes the last change back that was not undone yet.
+    pub fn undo(&mut self) {
+        if let Some(undo) = self.undo.pop() {
+            undo.apply(&mut self.package);
+            self.objects = list_objects(&self.package);
+        }
     }
 
     /// Writes the file with all changes.
@@ -1027,19 +1146,6 @@ impl Loader {
     /// Returns what the file loses when it is saved, as texts for the user.
     pub fn losses(&self) -> Vec<String> {
         list_losses(&self.package)
-    }
-
-    /// Sets a value back to what `set` returned.
-    pub fn restore(
-        &mut self,
-        part: Option<String>,
-        id: Option<u32>,
-        key: String,
-        value: String,
-    ) -> Result<(), JsValue> {
-        restore_field(&mut self.package, &field_key(part, id, key)?, &value)?;
-        self.objects = list_objects(&self.package);
-        Ok(())
     }
 
     /// Prepares the final result: everything in the build, placed, clipped and with boolean operations done.
@@ -1069,6 +1175,11 @@ fn field_key(part: Option<String>, id: Option<u32>, name: String) -> Result<Fiel
     let part = part.map(PathResource::try_from).transpose();
     let part = part.map_err(|error| Error::InvalidEdit(error.to_string()))?;
     Ok(FieldKey { part, id, name })
+}
+
+fn node_key(part: Option<String>, id: Option<u32>) -> Result<NodeKey, Error> {
+    let FieldKey { part, id, .. } = field_key(part, id, String::new())?;
+    Ok(NodeKey { part, id })
 }
 
 fn content_object(content: Content) -> js_sys::Object {

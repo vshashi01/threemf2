@@ -109,10 +109,12 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 #graph-bar .split button:last-child { margin-left: -1px; padding: 3px 6px; border-radius: 0 5px 5px 0; }
 #graph-search { font: inherit; padding: 3px 8px; width: 150px; margin-left: 6px; }
 #graph-count { flex: 1; color: var(--muted); }
-#edit-error { color: var(--error); }
-#graph-body { display: flex; flex: 1; min-height: 0; }
+/* On top of the graph, so that nothing moves while links are drawn */
+#edit-error { position: absolute; left: 8px; bottom: 8px; max-width: min(420px, calc(100% - 40px)); padding: 4px 10px; border: 1px solid; border-radius: 5px; color: var(--error); background: var(--panel); pointer-events: none; }
+#edit-error:empty { display: none; }
+#graph-body { position: relative; display: flex; flex: 1; min-height: 0; }
 #graph-fields { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 6px; flex: none; width: 290px; padding: 10px 12px; overflow: auto; border-left: 1px solid var(--line); }
-#graph-fields h3 { margin: 8px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+#graph-fields h3 { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin: 8px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .field { display: grid; grid-template-columns: 82px minmax(0, 1fr); align-items: center; gap: 6px; }
 .field.numbers { grid-template-columns: 56px repeat(3, minmax(0, 1fr)); }
 .field :is(input, select) { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; }
@@ -127,8 +129,14 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 .graph-links { position: absolute; width: 1px; height: 1px; overflow: visible; }
 .graph-links path { fill: none; stroke: var(--control-line); stroke-width: 1.5; }
 .graph-links text { fill: var(--muted); font-size: 11px; text-anchor: middle; }
-.graph-links .active path { stroke: var(--focus); stroke-width: 2.5; }
-.graph-links .circular path { stroke: var(--error); stroke-dasharray: 6 4; }
+#graph-fields h3 button { flex: none; padding: 1px 7px; font-size: 12px; }
+.graph-links .graph-grip { stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+.graph-links g:hover path:not(.graph-grip) { stroke: var(--focus); }
+.graph-links .moved { opacity: 0.25; }
+.graph-links .graph-wire { stroke: var(--focus); stroke-width: 2.5; stroke-dasharray: 6 4; pointer-events: none; }
+.graph-links .chosen path:not(.graph-grip) { stroke: var(--focus); stroke-width: 4; }
+.graph-links .active path:not(.graph-grip) { stroke: var(--focus); stroke-width: 2.5; }
+.graph-links .circular path:not(.graph-grip) { stroke: var(--error); stroke-dasharray: 6 4; }
 .graph-node { --kind: var(--graph-object); position: absolute; width: 210px; height: 58px; }
 .graph-node.build { --kind: var(--graph-build); }
 .graph-node.colors { --kind: var(--graph-colors); }
@@ -155,6 +163,24 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 .graph-node.found .graph-main { box-shadow: 0 0 0 3px #e0b400; }
 .graph-node:is(.marked, .chosen) .graph-main { background: var(--selected); }
 .graph-node.chosen .graph-main { border-color: var(--focus); }
+.graph-node.target .graph-main { box-shadow: 0 0 0 3px var(--focus); }
+.graph-plug {
+  position: absolute;
+  top: 20px;
+  right: -9px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 2px solid var(--kind);
+  border-radius: 9px;
+  cursor: crosshair;
+  touch-action: none;
+}
+/* Easier to hit with a finger */
+.graph-plug::after { content: ""; position: absolute; inset: -9px; }
+.graph-plug:hover, .graph-plug:focus-visible { background: var(--kind); }
+#graph-area.wiring, #graph-area.wiring .graph-main { cursor: crosshair; }
+.graph-hint { position: absolute; top: 8px; left: 50%; translate: -50%; padding: 4px 10px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); pointer-events: none; }
 .graph-fold {
   position: absolute;
   top: 18px;

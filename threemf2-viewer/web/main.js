@@ -221,6 +221,8 @@ async function load(name, from, [method, ...values], isUpdate = false) {
   let summary;
   let content;
   let failure;
+  // Its position in the list can change with the file
+  const shownObject = !isNew && method === "object" ? graphView.nodes().find((node) => node.object === values[0]) : undefined;
   try {
     await from.idle();
     if (loading !== task) return false;
@@ -232,6 +234,12 @@ async function load(name, from, [method, ...values], isUpdate = false) {
       if (loading === task) update();
     } else if (count !== shownCount) {
       summary = await from.summary();
+      if (shownObject) {
+        const key = objectKey(shownObject);
+        const object = summary.graph.nodes.find((node) => node.kind === "object" && objectKey(node) === key);
+        [method, values] = object ? ["object", [object.object]] : ["build", []];
+        summary.choice = object ? ["objects", object.object] : ["build", 0];
+      }
     }
     content = await from.call(method, ...values);
   } catch (error) {
@@ -407,11 +415,19 @@ function showProblems(problems) {
 
 // ---- The graph of the file
 
-const graphView = createGraphView(element("graph-area"), { choose: chooseInGraph, open: openFromGraph });
+const graphView = createGraphView(element("graph-area"), {
+  choose: chooseInGraph,
+  open: openFromGraph,
+  chooseLink: chooseLinkInGraph,
+  connect: connectNodes,
+  reconnect: reconnectNodes,
+});
 // The nodes of the graph for objects, by where they are in the file
 let graphObjects = new Map();
 // What was searched for, and which of the results is shown
 let search = { text: "", indices: [], next: 0 };
+// The part and id of a new node that is chosen once it is there
+let createdNode;
 
 const objectKey = ({ part, id }) => `${part ?? ""}#${id}`;
 
@@ -424,6 +440,9 @@ function showGraph(graph, isNew) {
     element("graph-search").value = "";
   } else {
     graphView.update(graph);
+    const index = createdNode && graphView.indexOf(createdNode.part, createdNode.id);
+    if (index !== undefined) graphView.mark([index], index);
+    createdNode = undefined;
   }
   findInGraph();
   showGraphInfo();
@@ -437,7 +456,11 @@ const nodeFields = createNodeFields(element("graph-fields"), {
     const node = shownFields.index === undefined ? undefined : graphView.node(shownFields.index);
     const place = [node?.name, group].filter(Boolean).join(", ");
     const note = { text: describeEdit(field, value), place };
-    edit((source) => source.edit({ part, id, key, value, note }));
+    edit((source) => source.edit({ method: "set", values: [part, id, key, value], note }));
+  },
+  remove: ({ part, id, key, group }) => {
+    const note = { text: "Remove a place", place: group };
+    edit((source) => source.edit({ method: "removePlace", values: [part, id, key], note }));
   },
   turn: showFields,
 });
@@ -466,13 +489,14 @@ async function showFields(first = 0) {
   }
 }
 
-/// Changes the file with a function, and then the view.
+/// Changes the file with a function, and then the view. Returns the result, or nothing if it was refused.
 async function edit(apply) {
   const from = source;
   if (!from) return;
   element("edit-error").textContent = "";
+  let result;
   try {
-    await apply(from);
+    result = await apply(from);
     if (source !== from) return;
     changeCount += 1;
   } catch (error) {
@@ -483,7 +507,95 @@ async function edit(apply) {
   // Also shows the value from before if the new one was refused
   showFields(shownFields.first);
   if (changeCount !== shownCount) refresh();
+  return result;
 }
+
+const partAndId = (index) => {
+  const { part, id } = graphView.node(index);
+  return [part, id];
+};
+
+/// Lets a node use another one, such as an assembly an object.
+function connectNodes(index, user) {
+  const [node, target] = [graphView.node(index), graphView.node(user)];
+  const note = { text: `Link: ${node.name}`, place: `to ${target.name}` };
+  const values = [...partAndId(index), ...partAndId(user), crypto.randomUUID()];
+  edit((source) => source.edit({ method: "connect", values, note }));
+}
+
+/// Lets all places of a link use another node.
+function reconnectNodes(link, index) {
+  const { source: old, user, role } = graphView.link(link);
+  const [before, target, node] = [old, user, index].map(graphView.node);
+  const note = { text: `Link: ${node.name} instead of ${before.name}`, place: `to ${target.name}` };
+  const values = [...partAndId(old), ...partAndId(user), role, ...partAndId(index)];
+  edit((source) => source.edit({ method: "reconnect", values, note }));
+}
+
+/// Deletes the chosen link, or the chosen node with all links to it.
+function deleteChosen() {
+  const link = graphView.chosenLink();
+  if (link !== undefined) {
+    if (!graphView.isChangeable(link)) return;
+    const { source: index, user, role } = graphView.link(link);
+    const note = { text: `Remove the link: ${graphView.node(index).name}`, place: `to ${graphView.node(user).name}` };
+    const values = [...partAndId(index), ...partAndId(user), role];
+    edit((source) => source.edit({ method: "disconnect", values, note }));
+    return;
+  }
+  const index = graphView.chosen();
+  if (!canDelete(index)) return;
+  const { name, description } = graphView.node(index);
+  const users = [...new Set(graphView.users(index).map(({ user }) => graphView.node(user).name))];
+  if (users.length > 0) {
+    const names = users.slice(0, 5).join(", ") + (users.length > 5 ? ` and ${users.length - 5} more` : "");
+    if (!confirm(`"${name}" is used by: ${names}.\n\nDelete it, and remove it from there?`)) return;
+  }
+  const note = { text: `Delete ${name}`, place: description };
+  edit((source) => source.edit({ method: "deleteNode", values: partAndId(index), note }));
+}
+
+/// Whether a node can be deleted. For something that is missing, this removes the links to it.
+function canDelete(index) {
+  const node = index === undefined ? undefined : graphView.node(index);
+  return Boolean(node && node.id !== undefined && ["object", "colors", "slices", "missing"].includes(node.kind));
+}
+
+/// Adds a node, and chooses it. All except materials start with the chosen object.
+async function createNode(kind) {
+  const chosen = graphView.chosen();
+  const node = chosen === undefined ? undefined : graphView.node(chosen);
+  const names = { material: "New material", assembly: "New assembly", boolean: "New boolean shape" };
+  const note = { text: names[kind], place: kind === "material" ? "" : `with ${node.name}` };
+  const values = [kind, node?.part, node?.id, crypto.randomUUID()];
+  const from = source;
+  await edit(async (source) => {
+    const id = await source.edit({ method: "create", values, note });
+    if (source === from) createdNode = { part: node?.part, id };
+  });
+}
+
+element("graph-new-menu").addEventListener("beforetoggle", ({ newState }) => {
+  if (newState !== "open") return;
+  const chosen = graphView.chosen();
+  const node = chosen === undefined ? undefined : graphView.node(chosen);
+  const isObject = node?.kind === "object";
+  const isMesh = isObject && /mesh|beam lattice/.test(node.description);
+  const [, assembly, boolean] = element("graph-new-menu").querySelectorAll("button");
+  assembly.disabled = !isObject;
+  assembly.lastChild.textContent = isObject ? `Starts with ${node.name}` : "Choose an object first";
+  boolean.disabled = !isMesh;
+  boolean.lastChild.textContent = isMesh ? `Starts with ${node.name} as base and operand` : "Choose a mesh first";
+});
+element("graph-new-menu").addEventListener("click", ({ target }) => {
+  if (target.matches("button")) createNode(target.value);
+});
+element("graph-delete").addEventListener("click", deleteChosen);
+element("graph").addEventListener("keydown", (event) => {
+  if (event.key !== "Delete" || event.target.matches("input, select")) return;
+  event.preventDefault();
+  deleteChosen();
+});
 
 /// Shows the file with its last changes. Those made in the meantime are shown together.
 async function refresh() {
@@ -712,6 +824,7 @@ function objectsUsing(index) {
 
 /// Selects the objects of a node wherever they are in the 3D view, or nothing.
 function chooseInGraph(index) {
+  element("edit-error").textContent = "";
   const objects = index === undefined ? new Set() : objectsUsing(index);
   const isWanted = (node) => objects.has(graphObjects.get(objectKey(node)));
   selected = new Set(nodes.filter(isWanted).map((node) => node.index));
@@ -729,12 +842,28 @@ function openFromGraph(index) {
   showChoice();
 }
 
-/// Lists what is known about the chosen node.
+/// Chooses a link, and selects the objects of what it is used for.
+function chooseLinkInGraph(link) {
+  chooseInGraph(undefined);
+  graphView.markLink(link);
+  showGraphInfo();
+  // For the keyboard
+  element("graph-delete").focus({ preventScroll: true });
+}
+
+/// Lists what is known about the chosen node or link.
 function showGraphInfo() {
   const index = graphView.chosen();
+  const link = graphView.chosenLink();
   showFields(index === shownFields.index ? shownFields.first : 0);
+  element("graph-new").disabled = !source;
+  element("graph-delete").disabled = !source || !(link === undefined ? canDelete(index) : graphView.isChangeable(link));
   const info = element("graph-info");
   info.replaceChildren();
+  if (link !== undefined) {
+    showGraphEntries(info, describeLink(link));
+    return;
+  }
   if (index === undefined) return;
   const node = graphView.node(index);
   const others = (links, side) => {
@@ -758,6 +887,22 @@ function showGraphInfo() {
     ["Uses", others(graphView.inputs(index), "source")],
     ["Used by", usedBy || (index > 0 ? "nothing" : "")],
   ];
+  showGraphEntries(info, entries);
+}
+
+function describeLink(index) {
+  const { source: used, user, role, count, places } = graphView.link(index);
+  const rest = count > places.length && places.length > 0 ? `, and ${(count - places.length).toLocaleString("en")} more` : "";
+  return [
+    ["Link", `${graphView.node(used).name} → ${graphView.node(user).name}`],
+    ["Used as", role],
+    ["Times", count > 1 ? count.toLocaleString("en") : ""],
+    ["Places", places.join("; ") + rest],
+    ["To change it", graphView.isChangeable(index) ? "drag the link to another node" : "not possible yet"],
+  ];
+}
+
+function showGraphEntries(info, entries) {
   for (const [name, value] of entries) {
     if (value === undefined || value === "") continue;
     const entry = document.createElement("div");
@@ -1153,7 +1298,8 @@ function listObjects(summary, isNew) {
     element("object").hidden = true;
     element("mode").value = "build";
   } else {
-    element("object").value = chosen;
+    element("object").value = Math.min(chosen, objects.length - 1);
+    if (summary.choice) [element("mode").value, element("object").value] = summary.choice;
   }
   element("mode").disabled = objects.length === 0;
   const isMissing = { slices: !summary.hasSlices, toolpaths: !summary.hasToolpaths };

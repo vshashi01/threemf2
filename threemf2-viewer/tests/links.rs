@@ -1,0 +1,515 @@
+//! Changing links between nodes, and adding and deleting nodes.
+
+use std::io::Cursor;
+
+use pretty_assertions::assert_eq;
+use threemf2::model::builder::{ModelBuilder, ObjectId};
+use threemf2::model::domain::beamlattice::ClippingMode;
+use threemf2::model::domain::boolean::BooleanOperation;
+use threemf2::model::domain::model::Unit;
+use threemf2::model::domain::slice::SliceStack;
+use threemf2::model::domain::types::{OptionalResourceId, OptionalResourceIndex, PathResource};
+use threemf2::package::ThreemfPackage;
+use threemf2::package::builder::ThreemfPackageBuilder;
+use threemf2::threemf_namespaces::ThreemfNamespace;
+use threemf2_viewer::{
+    Change, Content, FieldKey, FieldPage, Graph, LinkKey, NewNode, NodeKey, Undo, apply_change,
+    save_package,
+};
+
+const PART: &str = "/3D/part.model";
+const UUID: &str = "11111111-2222-4333-8444-555555555550";
+
+const RED: u32 = 1;
+const TWO: u32 = 2;
+const MESH: u32 = 3;
+const PAINTED: u32 = 4;
+const LATTICE: u32 = 5;
+const SHAPE: u32 = 6;
+const ASSEMBLY: u32 = 7;
+const OUTER: u32 = 8;
+const SLICES: u32 = 20;
+/// The mesh of the other model part.
+const OTHER: u32 = 1;
+
+fn add_mesh(model: &mut ModelBuilder, name: &str, colors: &[(u32, u32)]) -> ObjectId {
+    let mesh = model.add_mesh_object(|mesh| {
+        mesh.name(name)
+            .add_vertices(&[[0.0; 3], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]]);
+        for (group, index) in colors {
+            let index = OptionalResourceIndex::new(*index);
+            let group = OptionalResourceId::new(*group);
+            mesh.add_triangle_with_properties(&[0, 1, 2], index, index, index, group);
+        }
+        mesh.add_triangle(&[0, 1, 2]);
+        Ok(())
+    });
+    mesh.unwrap()
+}
+
+fn package() -> ThreemfPackage {
+    let mut model = ModelBuilder::new(Unit::Millimeter, true);
+    let red = model.add_base_materials(|group| {
+        group.add_base("Red", "#FF0000");
+    });
+    let two = model.add_base_materials(|group| {
+        group
+            .add_base("Green", "#00FF00")
+            .add_base("Blue", "#0000FF");
+    });
+    let mesh = add_mesh(&mut model, "Mesh", &[]);
+    add_mesh(&mut model, "Painted", &[(red, 0), (two, 1), (red, 0)]);
+    let lattice = model.add_mesh_object(|object| {
+        object
+            .name("Lattice")
+            .add_vertices(&[[0.0; 3], [20.0, 0.0, 0.0]])
+            .add_beam_lattice(|lattice| {
+                lattice
+                    .radius(1.0)
+                    .add_beams(&[(0, 1)])
+                    .clippingmode(ClippingMode::Inside)
+                    .clippingmesh(mesh);
+            });
+        Ok(())
+    });
+    lattice.unwrap();
+    let shape = model.add_booleanshape_object(|shape| {
+        shape
+            .name("Shape")
+            .base_object(mesh, BooleanOperation::Difference);
+        shape.add_boolean(mesh);
+        Ok(())
+    });
+    let shape = shape.unwrap();
+    let mut assembly = |name: &str, parts: &[ObjectId]| {
+        let assembly = model.add_components_object(|components| {
+            components.name(name);
+            for part in parts {
+                components.add_component(*part);
+            }
+            Ok(())
+        });
+        assembly.unwrap()
+    };
+    let inner = assembly("Assembly", &[mesh, shape, mesh]);
+    let outer = assembly("Outer", &[inner]);
+    model.add_build(None).unwrap();
+    for object in [outer, mesh, outer] {
+        model.add_build_item(object).unwrap();
+    }
+
+    let mut other = ModelBuilder::new(Unit::Millimeter, false);
+    add_mesh(&mut other, "Other", &[]);
+    let mut package = ThreemfPackageBuilder::new();
+    package.set_root_model(model.build().unwrap());
+    package.add_model(PART, other.build().unwrap()).unwrap();
+    let mut package = package.build().unwrap();
+    package.root.resources.slicestack.push(SliceStack {
+        id: SLICES,
+        zbottom: None,
+        slice: Vec::new(),
+        sliceref: Vec::new(),
+        any_extensions: Default::default(),
+    });
+    package
+}
+
+fn node(id: impl Into<Option<u32>>) -> NodeKey {
+    NodeKey {
+        part: None,
+        id: id.into(),
+    }
+}
+
+fn other() -> NodeKey {
+    NodeKey {
+        part: Some(PathResource::try_from(PART).unwrap()),
+        id: Some(OTHER),
+    }
+}
+
+fn link(source: u32, user: impl Into<Option<u32>>, role: &str) -> LinkKey {
+    LinkKey {
+        source: node(source),
+        user: node(user),
+        role: role.into(),
+    }
+}
+
+fn connect(source: u32, user: impl Into<Option<u32>>) -> Change {
+    Change::Connect {
+        source: node(source),
+        user: node(user),
+    }
+}
+
+fn reconnect(link: LinkKey, source: u32) -> Change {
+    Change::Reconnect {
+        link,
+        source: node(source),
+    }
+}
+
+fn place(id: impl Into<Option<u32>>, name: &str) -> Change {
+    Change::RemovePlace(FieldKey {
+        part: None,
+        id: id.into(),
+        name: name.into(),
+    })
+}
+
+/// Returns what a node uses as `role: name × count`, sorted.
+fn inputs(package: &ThreemfPackage, id: impl Into<Option<u32>>) -> Vec<String> {
+    let graph = Graph::new(package);
+    let id = id.into();
+    let nodes = &graph.nodes;
+    let user = nodes.iter().position(|n| n.id == id && n.part.is_none());
+    let links = graph.links.iter().filter(|link| Some(link.user) == user);
+    let mut inputs: Vec<_> = links
+        .map(|link| {
+            format!(
+                "{}: {} × {}",
+                link.role, nodes[link.source].name, link.count
+            )
+        })
+        .collect();
+    inputs.sort();
+    inputs
+}
+
+/// Applies a change, and checks that it can be undone and saved.
+fn apply(package: &mut ThreemfPackage, change: &Change) -> Option<NodeKey> {
+    let before = package.root.clone();
+    let (undo, _) = apply_change(package, change, UUID).unwrap();
+    assert!(package.root != before, "{change:?} changes nothing");
+    undo.apply(package);
+    assert!(package.root == before, "{change:?} is not undone");
+    let (_, created) = apply_change(package, change, UUID).unwrap();
+
+    let file = save_package(package).unwrap();
+    let saved = ThreemfPackage::from_reader(Cursor::new(file), true).unwrap();
+    let mut seen = Vec::new();
+    for object in &saved.root.resources.object {
+        for component in object
+            .get_components_object()
+            .iter()
+            .flat_map(|c| &c.component)
+        {
+            assert!(component.path.is_some() || seen.contains(&component.objectid));
+        }
+        seen.push(object.id);
+    }
+    assert_eq!(
+        Graph::new(&saved).links.len(),
+        Graph::new(package).links.len()
+    );
+    created
+}
+
+fn error(package: &mut ThreemfPackage, change: &Change) -> String {
+    let before = package.root.clone();
+    let result = apply_change(package, change, UUID);
+    assert!(package.root == before, "{change:?} changes something");
+    match result {
+        Ok(_) => panic!("{change:?} is possible"),
+        Err(error) => error.to_string(),
+    }
+}
+
+#[test]
+fn test_objects_can_be_added() {
+    let mut package = package();
+    apply(&mut package, &connect(SHAPE, None));
+    assert_eq!(
+        inputs(&package, None),
+        ["item: Mesh × 1", "item: Outer × 2", "item: Shape × 1"]
+    );
+    apply(&mut package, &connect(PAINTED, SHAPE));
+    assert_eq!(
+        inputs(&package, SHAPE),
+        [
+            "base: Mesh × 1",
+            "operand: Mesh × 1",
+            "operand: Painted × 1"
+        ]
+    );
+    apply(&mut package, &connect(LATTICE, ASSEMBLY));
+    assert_eq!(
+        inputs(&package, ASSEMBLY),
+        [
+            "component: Lattice × 1",
+            "component: Mesh × 2",
+            "component: Shape × 1"
+        ]
+    );
+    Content::from_build(&package).unwrap();
+}
+
+#[test]
+fn test_objects_can_be_replaced() {
+    let mut package = package();
+    apply(&mut package, &reconnect(link(OUTER, None, "item"), LATTICE));
+    assert_eq!(
+        inputs(&package, None),
+        ["item: Lattice × 2", "item: Mesh × 1"]
+    );
+    // Only the places with the same role
+    apply(&mut package, &reconnect(link(MESH, SHAPE, "base"), PAINTED));
+    assert_eq!(
+        inputs(&package, SHAPE),
+        ["base: Painted × 1", "operand: Mesh × 1"]
+    );
+    let clipping = link(MESH, LATTICE, "clipping mesh");
+    apply(&mut package, &reconnect(clipping, PAINTED));
+    assert_eq!(inputs(&package, LATTICE), ["clipping mesh: Painted × 1"]);
+    apply(
+        &mut package,
+        &reconnect(link(MESH, ASSEMBLY, "component"), LATTICE),
+    );
+    assert_eq!(
+        inputs(&package, ASSEMBLY),
+        ["component: Lattice × 2", "component: Shape × 1"]
+    );
+}
+
+#[test]
+fn test_links_and_places_can_be_removed() {
+    let mut package = package();
+    apply(&mut package, &place(None, "item.0.position"));
+    assert_eq!(
+        inputs(&package, None),
+        ["item: Mesh × 1", "item: Outer × 1"]
+    );
+    apply(
+        &mut package,
+        &Change::Disconnect(link(MESH, ASSEMBLY, "component")),
+    );
+    assert_eq!(inputs(&package, ASSEMBLY), ["component: Shape × 1"]);
+    let clipping = link(MESH, LATTICE, "clipping mesh");
+    apply(&mut package, &Change::Disconnect(clipping));
+    let lattice = package.root.resources.object[2].get_mesh().unwrap();
+    assert_eq!(lattice.beamlattice.as_ref().unwrap().clippingmode, None);
+}
+
+#[test]
+fn test_objects_of_other_model_files_can_be_used() {
+    let mut package = package();
+    let change = Change::Connect {
+        source: other(),
+        user: node(ASSEMBLY),
+    };
+    let extensions = package.root.requiredextensions.clone();
+    assert!(!extensions.get().contains(&ThreemfNamespace::Prod));
+    apply(&mut package, &change);
+    assert!(inputs(&package, ASSEMBLY).contains(&"component: Other × 1".to_string()));
+    let extensions = package.root.requiredextensions.get();
+    assert!(extensions.contains(&ThreemfNamespace::Prod));
+    let assembly = package.root.resources.object[4].get_components_object();
+    let component = assembly.unwrap().component.last().unwrap();
+    let uuid = component.uuid.as_ref().and_then(|uuid| uuid.to_string());
+    assert_eq!(uuid.as_deref(), Some(UUID));
+}
+
+#[test]
+fn test_colors_can_be_changed() {
+    let mut package = package();
+    apply(&mut package, &connect(TWO, MESH));
+    assert_eq!(inputs(&package, MESH), ["colors: Green + 1 × 1"]);
+    let mut pindex = FieldKey {
+        part: None,
+        id: Some(MESH),
+        name: "pindex".into(),
+    };
+    let fields = FieldPage::new(&package, None, Some(MESH), 0, 1).fields;
+    let field = fields.iter().find(|field| field.key == pindex);
+    assert_eq!(field.unwrap().value, "1");
+    let set = |key: &FieldKey, value: &str| Change::Set {
+        key: key.clone(),
+        value: value.into(),
+    };
+    apply(&mut package, &set(&pindex, "2"));
+    for wrong in ["0", "3", "", "x"] {
+        let text = error(&mut package, &set(&pindex, wrong));
+        assert_eq!(text, "the number has to be between 1 and 2");
+    }
+    pindex.id = Some(PAINTED);
+    error(&mut package, &set(&pindex, "1"));
+
+    // The other colors of the triangles stay
+    apply(&mut package, &reconnect(link(RED, PAINTED, "colors"), TWO));
+    assert_eq!(inputs(&package, PAINTED), ["colors: Green + 1 × 1"]);
+    let too_few = reconnect(link(TWO, PAINTED, "colors"), RED);
+    assert!(error(&mut package, &too_few).contains("more colors than there are"));
+    apply(
+        &mut package,
+        &Change::Disconnect(link(TWO, PAINTED, "colors")),
+    );
+    assert_eq!(inputs(&package, PAINTED), [""; 0]);
+}
+
+#[test]
+fn test_slices_can_be_changed() {
+    let mut package = package();
+    apply(&mut package, &connect(SLICES, MESH));
+    assert_eq!(
+        inputs(&package, MESH),
+        [format!("slices: Slices {SLICES} × 1")]
+    );
+    apply(
+        &mut package,
+        &Change::Disconnect(link(SLICES, MESH, "slices")),
+    );
+    assert_eq!(inputs(&package, MESH), [""; 0]);
+}
+
+#[test]
+fn test_nodes_can_be_created() {
+    let mut package = package();
+    let create = |node, from| Change::Create { node, from };
+    let assembly = create(NewNode::Assembly, node(OUTER));
+    let assembly = apply(&mut package, &assembly).unwrap();
+    // Slices have the highest id
+    assert_eq!(assembly, node(SLICES + 1));
+    assert_eq!(inputs(&package, SLICES + 1), ["component: Outer × 1"]);
+    // It comes later in the file than what uses it now
+    apply(&mut package, &create(NewNode::Assembly, node(MESH)));
+    apply(&mut package, &connect(SLICES + 2, ASSEMBLY));
+
+    let shape = create(NewNode::BooleanShape, node(PAINTED));
+    let shape = apply(&mut package, &shape).unwrap().id;
+    assert_eq!(
+        inputs(&package, shape),
+        ["base: Painted × 1", "operand: Painted × 1"]
+    );
+    let set = Change::Set {
+        key: FieldKey {
+            part: None,
+            id: shape,
+            name: "operation".into(),
+        },
+        value: "intersection".into(),
+    };
+    apply(&mut package, &set);
+
+    let material = create(NewNode::Material, node(None));
+    let material = apply(&mut package, &material).unwrap().id.unwrap();
+    apply(&mut package, &connect(material, MESH));
+    assert_eq!(inputs(&package, MESH), ["colors: New material × 1"]);
+
+    let in_part = create(NewNode::Assembly, other());
+    let (_, in_part) = apply_change(&mut package, &in_part, UUID).unwrap();
+    let in_part = in_part.unwrap();
+    assert_eq!((in_part.part, in_part.id), (other().part, Some(OTHER + 1)));
+}
+
+#[test]
+fn test_nodes_can_be_deleted() {
+    let mut package = package();
+    apply(&mut package, &Change::Delete(node(RED)));
+    assert_eq!(inputs(&package, PAINTED), ["colors: Green + 1 × 1"]);
+    apply(&mut package, &Change::Delete(node(OUTER)));
+    assert_eq!(inputs(&package, None), ["item: Mesh × 1"]);
+    // Everything stays if a part of it is not possible
+    let text = error(&mut package, &Change::Delete(node(MESH)));
+    assert!(text.contains("it is still used by Shape"), "{text}");
+    for id in [ASSEMBLY, SHAPE, MESH, SLICES] {
+        apply(&mut package, &Change::Delete(node(id)));
+    }
+    assert_eq!(inputs(&package, None), [""; 0]);
+
+    // Also links to something that is missing
+    package.root.resources.object[0].pid = OptionalResourceId::new(77);
+    apply(&mut package, &Change::Delete(node(77)));
+    error(&mut package, &Change::Delete(node(None)));
+    error(&mut package, &Change::Delete(node(77)));
+}
+
+#[test]
+fn test_wrong_links_change_nothing() {
+    let mut package = package();
+    let from_part = Change::Connect {
+        source: node(MESH),
+        user: other(),
+    };
+    let base = |user| link(MESH, user, "base");
+    for (change, text) in [
+        (connect(OUTER, ASSEMBLY), "cannot contain itself"),
+        (connect(ASSEMBLY, ASSEMBLY), "cannot contain itself"),
+        (
+            reconnect(link(SHAPE, ASSEMBLY, "component"), OUTER),
+            "cannot contain itself",
+        ),
+        (connect(ASSEMBLY, SHAPE), "cannot contain itself"),
+        (reconnect(base(SHAPE), ASSEMBLY), "has to be a mesh or"),
+        (reconnect(base(SHAPE), RED), "cannot be used as base"),
+        (
+            reconnect(link(MESH, LATTICE, "clipping mesh"), SHAPE),
+            "has to be a mesh",
+        ),
+        (
+            reconnect(link(MESH, LATTICE, "clipping mesh"), LATTICE),
+            "cannot contain itself",
+        ),
+        (connect(SHAPE, MESH), "a mesh cannot contain"),
+        (connect(RED, ASSEMBLY), "only meshes have colors"),
+        (connect(SLICES, ASSEMBLY), "only meshes can have slices"),
+        (connect(RED, None), "cannot be linked"),
+        (connect(99, None), "missing"),
+        (from_part, "a mesh cannot contain"),
+        (Change::Disconnect(base(SHAPE)), "needs a base"),
+        (
+            Change::Disconnect(link(MESH, SHAPE, "operand")),
+            "at least one operand",
+        ),
+        (
+            Change::Disconnect(link(RED, None, "item")),
+            "not there anymore",
+        ),
+        (place(OUTER, "component.0"), "at least one object"),
+        (place(ASSEMBLY, "component.9"), "not there anymore"),
+        (
+            Change::Create {
+                node: NewNode::BooleanShape,
+                from: node(SHAPE),
+            },
+            "have to be meshes",
+        ),
+        (
+            Change::Create {
+                node: NewNode::Assembly,
+                from: node(RED),
+            },
+            "needs an object",
+        ),
+    ] {
+        let error = error(&mut package, &change);
+        assert!(error.contains(text), "{change:?}: {error}");
+    }
+}
+
+#[test]
+fn test_all_changes_can_be_undone() {
+    let mut package = package();
+    let before = package.root.clone();
+    let changes = [
+        Change::Disconnect(link(OUTER, None, "item")),
+        connect(LATTICE, ASSEMBLY),
+        place(ASSEMBLY, "component.1"),
+        Change::Create {
+            node: NewNode::Assembly,
+            from: node(MESH),
+        },
+        connect(SLICES + 1, None),
+        connect(TWO, PAINTED),
+        Change::Delete(node(TWO)),
+        Change::Delete(node(SLICES + 1)),
+    ];
+    let undo: Vec<Undo> = changes
+        .iter()
+        .map(|change| apply_change(&mut package, change, UUID).unwrap().0)
+        .collect();
+    undo.into_iter()
+        .rev()
+        .for_each(|undo| undo.apply(&mut package));
+    assert!(package.root == before);
+}

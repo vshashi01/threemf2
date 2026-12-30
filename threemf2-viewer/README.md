@@ -193,19 +193,33 @@ goes from what is used on the left to its user on the right, and says how often 
 
 The fields next to the nodes change the chosen one, and the 3D view follows after each change:
 
-- **Objects**: name, part number, type, and the position and rotation in each place that uses them or that they use.
+- **Objects**: name, part number, type, and the position and rotation in each place that uses them or that they use. Also
+  the operation of boolean shapes, and which color of a group is the default one.
 - **Build**: position, rotation and part number of every item.
 - **Colors**: each color, and the names of materials.
 
 Rotations are angles in degrees around the X, Y and Z axis of the build or the object that contains it, one after the
 other. They turn an object around its own origin, so its position stays. Scale and mirroring are kept as well.
 
+Links can be changed as well:
+
+- **Add**: drag the round handle on the right of a node to what should use it, or click both. An object can go to the
+  build, an assembly or a boolean shape, and colors and slices to a mesh.
+- **Replace**: drag a link to another node to use that instead. This changes all places that the link stands for, which
+  keep their position.
+- **Remove**: click a link and press `Del`. The "✕" next to a place in the fields removes only that one.
+- **New** adds a material, or an assembly or boolean shape that starts with the chosen object. **Delete** removes the
+  chosen node and all links to it.
+
+What 3MF does not allow is refused with a reason, such as an object that would contain itself. Only the main model file
+can use objects of other ones. Links to textures, displacements and images cannot be changed yet.
+
 `Ctrl+Z` and `Ctrl+Y` undo and redo changes. The arrows next to "Undo" and "Redo" list them all, with the latest first.
 Choosing one also undoes or redoes those above it.
 
-In JavaScript, use `fields(part, id, first, count)`, `set(part, id, key, value)` and
-`restore(part, id, key, value)` of the `Loader`, prepare the content again, and show it with `update` of the `Viewer`,
-which keeps the camera and the section. In Rust, use `FieldPage::new`, `set_field`, `restore_field` and
+In JavaScript, use `fields(part, id, first, count)` of the `Loader`, and change the file with `set`, `connect`,
+`reconnect`, `disconnect`, `removePlace`, `create`, `deleteNode` and `undo`. Then prepare the content again, and show it
+with `update` of the `Viewer`, which keeps the camera and the section. In Rust, use `FieldPage::new`, `apply_change` and
 `Camera::keep_view`.
 
 What is used but missing is red, and so are links that lead in a circle. In JavaScript, use `graph()` of the `Loader`, which returns `{ nodes, links }`. In Rust, use `Graph::new`.
@@ -214,6 +228,7 @@ What is used but missing is red, and so are links that lead in a circle. In Java
 
 The disk icon, or `Ctrl+S`, saves the file with all changes. A window asks for the name and the folder. Firefox and Safari
 do not offer that window to pages, so the page only asks for the name there, and the file is saved like a download. Content of unknown extensions and other files in the archive, such as the settings of slicers, are kept.
+Objects are put after those that they use, because 3MF requires this order.
 
 If something cannot be kept, the page lists it and asks first. That can be:
 

@@ -7,6 +7,7 @@
 //! [`LayerData`] shows the slices or toolpaths of a file instead, layer by layer.
 
 mod camera;
+mod change;
 mod content;
 mod edit;
 mod error;
@@ -28,6 +29,7 @@ mod tree;
 mod web;
 
 pub use camera::Camera;
+pub use change::{Change, LinkKey, NewNode, NodeKey, Undo, apply_change};
 pub use content::{Content, NodeDetails, Shown};
 pub use edit::{Field, FieldKey, FieldKind, FieldPage, restore_field, set_field};
 pub use error::Error;

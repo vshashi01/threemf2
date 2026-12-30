@@ -9,6 +9,9 @@ const MAX_ZOOM = 2;
 const READABLE_ZOOM = 0.45;
 // Larger graphs start with everything folded except the build
 const MAX_OPEN = 1500;
+// What can be used by others, and links that can be changed
+const SOURCES = ["object", "colors", "slices", "toolpath"];
+const ROLES = ["item", "component", "base", "operand", "colors", "slices", "toolpath", "clipping mesh", "representation mesh"];
 // How far the pointer can move for a click
 const CLICK_DISTANCE = 4;
 
@@ -18,6 +21,15 @@ const create = (name, className, text = "") => {
   element.textContent = text;
   return element;
 };
+
+/// Names a node or link, whatever else changes in the graph.
+const keyOfNode = ({ kind, part, id, details }) =>
+  kind === "build" ? "build" : id === undefined ? `file ${details[0]?.[1]}` : `${part ?? ""}#${id}`;
+const keyOfLink = (graph, { source, user, role }) =>
+  [graph.nodes[source], graph.nodes[user]].map(keyOfNode).concat(role).join(">");
+
+/// Whether a link can lead to something else.
+export const isChangeable = (graph, { role, user }) => ROLES.includes(role) && graph.nodes[user].kind !== "slices";
 
 /// Returns the first detail of a node as text, such as `1 item`.
 function countText({ kind, details: [detail] }) {
@@ -36,13 +48,17 @@ function linkText({ role, count, isCircular }) {
 /// Fills an element with the graph.
 ///
 /// `choose` is called with the node that was clicked, or nothing for the background, and `open` with one that was
-/// clicked twice.
-export function createGraphView(area, { choose, open }) {
+/// clicked twice. `chooseLink` is called with the link that was clicked. When the user draws a new link, `connect` is
+/// called with the node to use and its user, and `reconnect` with a link and the node that it should use from now on.
+export function createGraphView(area, { choose, open, chooseLink, connect: addLink, reconnect }) {
   const scene = create("div", "graph-scene");
   const drawing = svg("svg", "graph-links");
   const list = create("div", "graph-nodes");
+  const wirePath = svg("path", "graph-wire");
+  const hint = create("div", "graph-hint");
+  hint.hidden = true;
   scene.append(drawing, list);
-  area.replaceChildren(scene);
+  area.replaceChildren(scene, hint);
 
   let graph = { nodes: [], links: [] };
   // The links of each node to what it uses, and to its users
@@ -54,6 +70,10 @@ export function createGraphView(area, { choose, open }) {
   let view = { x: 0, y: 0, zoom: 1 };
   let marked = new Set();
   let chosen;
+  let chosenLink;
+  // The link that the user draws: `{ source }` for a new one, or `{ link }` to let one use something else. While the button
+  // is down, it also has the `pointer`
+  let wire;
   let found = new Set();
   let isWaiting = false;
   // Everything stays in view until the user moves it
@@ -74,6 +94,7 @@ export function createGraphView(area, { choose, open }) {
   function createNode(index) {
     const node = graph.nodes[index];
     const element = create("div", `graph-node ${node.kind}`);
+    element.dataset.index = index;
     const place = places.get(index);
     element.style.translate = `${place.x}px ${place.y}px`;
     const main = create("button", "graph-main");
@@ -92,9 +113,18 @@ export function createGraphView(area, { choose, open }) {
       );
       main.append(colors);
     }
-    main.addEventListener("click", () => choose(index));
+    main.addEventListener("click", () => (wire ? finishWire(index) : choose(index)));
     main.addEventListener("dblclick", () => open(index));
     element.append(main);
+    if (SOURCES.includes(node.kind)) {
+      const plug = create("button", "graph-plug");
+      plug.title = "Drag to what should use it, or click both";
+      plug.setAttribute("aria-label", `Link ${node.name} to what should use it`);
+      plug.addEventListener("pointerdown", (event) => startWire({ source: index }, event));
+      // Only from the keyboard, as the pointer is captured
+      plug.addEventListener("click", () => setWire({ source: index }));
+      element.append(plug);
+    }
     if (inputs[index].length > 0) {
       const fold = create("button", "graph-fold");
       fold.addEventListener("click", () => toggle(index));
@@ -127,8 +157,18 @@ export function createGraphView(area, { choose, open }) {
     const path = svg("path", "");
     path.setAttribute("d", route);
     const title = svg("title", "");
-    title.textContent = [`${graph.nodes[link.source].name} → ${graph.nodes[link.user].name}`, link.role, ...link.places].join("\n");
-    group.append(path, title);
+    const help = isChangeable(graph, link) ? ["Drag it to another node to use that instead"] : [];
+    title.textContent = [
+      `${graph.nodes[link.source].name} → ${graph.nodes[link.user].name}`,
+      link.role,
+      ...link.places,
+      ...help,
+    ].join("\n");
+    // Easier to hit than the line
+    const grip = path.cloneNode();
+    grip.setAttribute("class", "graph-grip");
+    grip.addEventListener("pointerdown", (event) => startWire({ link: index }, event));
+    group.append(path, grip, title);
     const text = linkText(link);
     if (text) {
       const label = svg("text", "");
@@ -198,13 +238,102 @@ export function createGraphView(area, { choose, open }) {
     for (const [index, element] of linkElements) {
       const link = graph.links[index];
       element.classList.toggle("active", link.source === chosen || link.user === chosen);
+      element.classList.toggle("chosen", index === chosenLink);
+      element.classList.toggle("moved", index === wire?.link && Boolean(wire.end));
       element.classList.toggle("circular", link.isCircular);
     }
   }
 
-  /// Places all nodes again. One of them can stay where it is on the screen.
-  function place(fixed) {
-    const before = places.get(fixed);
+  // ---- Drawing a link
+
+  const nodeAt = (event) => {
+    const element = document.elementFromPoint(event.clientX, event.clientY)?.closest(".graph-node");
+    return element && area.contains(element) ? Number(element.dataset.index) : undefined;
+  };
+
+  function setWire(next) {
+    wire = next;
+    for (const element of nodeElements.values()) element.classList.remove("target");
+    area.classList.toggle("wiring", Boolean(wire));
+    hint.hidden = !wire || wire.link !== undefined;
+    if (wire?.source !== undefined) {
+      hint.textContent = `Choose what should use "${graph.nodes[wire.source].name}", or press Esc`;
+    }
+    drawWire();
+    update();
+  }
+
+  function startWire(next, event) {
+    // Another finger or button moves the view
+    if (event.button !== 0 || pointers.size > 0 || wire?.pointer !== undefined) return;
+    event.stopPropagation();
+    area.setPointerCapture(event.pointerId);
+    wire = { ...next, pointer: event.pointerId, start: position(event) };
+  }
+
+  function moveWire(event) {
+    const now = position(event);
+    if (!wire.end) {
+      if (Math.hypot(now.x - wire.start.x, now.y - wire.start.y) < CLICK_DISTANCE) return;
+      if (wire.link !== undefined && !isChangeable(graph, graph.links[wire.link])) return;
+    }
+    wire.end = { x: (now.x - view.x) / view.zoom, y: (now.y - view.y) / view.zoom };
+    const target = nodeAt(event);
+    for (const [index, element] of nodeElements) element.classList.toggle("target", index === target);
+    drawWire();
+    update();
+  }
+
+  /// Draws the line from the end of the link that stays to the pointer.
+  function drawWire() {
+    if (!wire?.end) {
+      wirePath.remove();
+      return;
+    }
+    const isNew = wire.source !== undefined;
+    const fixed = places.get(isNew ? wire.source : graph.links[wire.link].user);
+    const middle = fixed.y + NODE_HEIGHT / 2;
+    const [from, to] = isNew ? [{ x: fixed.x + NODE_WIDTH, y: middle }, wire.end] : [wire.end, { x: fixed.x, y: middle }];
+    const bend = Math.max(45, Math.abs(to.x - from.x) / 2);
+    wirePath.setAttribute("d", `M${from.x} ${from.y}C${from.x + bend} ${from.y} ${to.x - bend} ${to.y} ${to.x} ${to.y}`);
+    drawing.append(wirePath);
+  }
+
+  function finishWire(target) {
+    const { source, link } = wire;
+    setWire(undefined);
+    if (target === undefined) return;
+    if (link !== undefined) {
+      if (target !== graph.links[link].source) reconnect(link, target);
+    } else if (target !== source) {
+      addLink(source, target);
+    }
+  }
+
+  function dropWire(event) {
+    const { source, link, end } = wire;
+    if (event.type === "pointercancel") setWire(undefined);
+    else if (end) finishWire(nodeAt(event));
+    // Without moving, it was a click
+    else if (link !== undefined) {
+      setWire(undefined);
+      chooseLink(link);
+    } else setWire({ source });
+  }
+
+  // Before others that react to the key
+  addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key !== "Escape" || !wire) return;
+      event.stopPropagation();
+      setWire(undefined);
+    },
+    { capture: true },
+  );
+
+  /// Places all nodes again. One of them can stay where it is on the screen, which was at `before`.
+  function place(fixed, before = places.get(fixed)) {
     const sources = inputs.map((links) => [
       ...new Set(links.filter((link) => !link.isCircular).map((link) => link.source)),
     ]);
@@ -308,6 +437,10 @@ export function createGraphView(area, { choose, open }) {
     start = pointers.size === 1 ? position(event) : undefined;
   });
   area.addEventListener("pointermove", (event) => {
+    if (wire?.pointer === event.pointerId) {
+      moveWire(event);
+      return;
+    }
     if (!pointers.has(event.pointerId)) return;
     const now = position(event);
     if (start && Math.hypot(now.x - start.x, now.y - start.y) < CLICK_DISTANCE) return;
@@ -325,8 +458,15 @@ export function createGraphView(area, { choose, open }) {
   });
   for (const type of ["pointerup", "pointercancel"]) {
     addEventListener(type, (event) => {
+      if (wire?.pointer === event.pointerId) {
+        dropWire(event);
+        return;
+      }
       if (!pointers.delete(event.pointerId)) return;
-      if (type === "pointerup" && start && !event.target.closest?.(".graph-node")) choose(undefined);
+      if (type === "pointerup" && start && !event.target.closest?.(".graph-node")) {
+        if (wire) setWire(undefined);
+        else choose(undefined);
+      }
       start = undefined;
     });
   }
@@ -359,7 +499,9 @@ export function createGraphView(area, { choose, open }) {
   return {
     /// Shows another graph, as from `Loader.graph`.
     show: (other) => {
+      setWire(undefined);
       connect(other);
+      chosenLink = undefined;
       marked = new Set();
       chosen = undefined;
       found = new Set();
@@ -372,11 +514,42 @@ export function createGraphView(area, { choose, open }) {
       place();
       fit();
     },
-    /// Shows the same nodes and links with other values. Everything stays where it is.
+    /// Shows the graph after a change. What is still there stays folded or chosen.
     update: (other) => {
+      setWire(undefined);
+      const before = graph;
+      const indices = new Map(other.nodes.map((node, index) => [keyOfNode(node), index]).reverse());
+      const find = (index) => (index === undefined ? undefined : indices.get(keyOfNode(before.nodes[index])));
+      const findAll = (all) => new Set([...all].map(find).filter((index) => index !== undefined));
+      // The chosen node stays where it is, or else the build
+      const fixed = find(chosen) !== undefined && places.has(chosen) ? chosen : 0;
+      const place0 = places.get(fixed);
+      const link = chosenLink === undefined ? undefined : keyOfLink(before, before.links[chosenLink]);
+      const next = [find(fixed) ?? 0, find(chosen)];
+      [folded, marked, found] = [folded, marked, found].map(findAll);
       connect(other);
-      place(0);
+      chosen = next[1];
+      const linkIndex = link === undefined ? -1 : graph.links.findIndex((other) => keyOfLink(graph, other) === link);
+      chosenLink = linkIndex < 0 ? undefined : linkIndex;
+      place(next[0], place0);
+      if (isFitted) fit();
     },
+    /// Returns the index of a node by its model part and id.
+    indexOf: (part, id) => {
+      const index = graph.nodes.findIndex((node) => (node.part ?? undefined) === (part ?? undefined) && node.id === id);
+      return index < 0 ? undefined : index;
+    },
+    link: (index) => graph.links[index],
+    isChangeable: (index) => isChangeable(graph, graph.links[index]),
+    chosenLink: () => chosenLink,
+    /// Highlights a link instead of a node.
+    markLink: (index) => {
+      marked = new Set();
+      chosen = undefined;
+      chosenLink = index;
+      update();
+    },
+    nodes: () => graph.nodes,
     node: (index) => graph.nodes[index],
     /// The links to what a node uses, and to its users.
     inputs: (index) => inputs[index],
@@ -386,6 +559,7 @@ export function createGraphView(area, { choose, open }) {
     mark: (indices, one) => {
       marked = new Set(indices);
       chosen = one;
+      if (one !== undefined || marked.size > 0) chosenLink = undefined;
       if (one !== undefined) reveal(one);
       update();
     },

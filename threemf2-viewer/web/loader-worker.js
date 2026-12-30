@@ -6,7 +6,7 @@ let loader;
 async function read({ module, file, edits }) {
   await init({ module_or_path: module });
   loader = new Loader(new Uint8Array(await file.arrayBuffer()));
-  for (const { part, id, key, value } of edits) loader.set(part, id, key, value);
+  for (const { method, values } of edits) loader[method](...values);
   return summary();
 }
 
