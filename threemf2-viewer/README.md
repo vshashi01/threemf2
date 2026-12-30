@@ -28,6 +28,9 @@ a link such as `http://localhost:8080/?file=files/model.3mf`.
 The browser needs WebGPU, and only offers it to pages from `localhost` or over HTTPS. Without it, the page tells what is
 missing.
 
+**Open a demo file** in the toolbar offers some of the test files of this repository. [`web/demos.json`](web/demos.json)
+lists them. To add one, enter its path in the repository. It cannot be on Git LFS, as those files are not published.
+
 The page is only files, without a server of its own. The workflow
 [`viewer-pages.yml`](../.github/workflows/viewer-pages.yml) builds it and publishes it to GitHub Pages when the viewer
 changes on `main`, or when it is started by hand. For this, choose "GitHub Actions" as the source under Settings > Pages

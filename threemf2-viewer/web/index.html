@@ -20,6 +20,7 @@
   <symbol id="icon-open" viewBox="0 0 24 24"><path d="M3 19V6a1 1 0 0 1 1-1h5l2 3h8a1 1 0 0 1 1 1v2M3 19l3-8h16l-3 8z"/></symbol>
   <symbol id="icon-save-file" viewBox="0 0 24 24"><path d="M4 4h12.5L20 7.5V20H4z"/><path d="M8 4v5h7V4M7.5 20v-7h9v7"/></symbol>
   <symbol id="icon-clear" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6zM14 3v5h5M9.5 12l5.5 5.5M15 12l-5.5 5.5"/></symbol>
+  <symbol id="icon-demos" viewBox="0 0 24 24"><path d="M3 4h7v7H3zM14 4h7v7h-7zM3 14h7v7H3z"/><circle cx="17.5" cy="17.5" r="3.5"/></symbol>
   <symbol id="icon-example" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.5 9.5c4-4 5 4 9 1s5-3 7.5-2.5M4 16c4-4 6 3 9 0s5-2 7.5-1"/></symbol>
   <symbol id="icon-fit" viewBox="0 0 24 24"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><path d="M8 8h8v8H8z"/></symbol>
   <symbol id="icon-view" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></symbol>
@@ -36,6 +37,7 @@
 </svg>
 <header>
   <label class="button" title="Open a 3MF file"><svg class="icon"><use href="#icon-open"/></svg>Open<input id="file" type="file" accept=".3mf"></label>
+  <button id="demos" class="tool menu-button" popovertarget="demos-menu" title="Open a demo file" aria-label="Open a demo file" hidden><svg class="icon"><use href="#icon-demos"/></svg></button>
   <button id="save-file" class="tool" disabled title="Save as… (Ctrl+S)" aria-label="Save as"><svg class="icon"><use href="#icon-save-file"/></svg></button>
   <button id="clear" class="tool" disabled title="Clear: close the file and start again" aria-label="Clear"><svg class="icon"><use href="#icon-clear"/></svg></button>
   <button id="example" class="tool" hidden title="Example of an implicit surface" aria-label="Example of an implicit surface"><svg class="icon"><use href="#icon-example"/></svg></button>
@@ -63,6 +65,7 @@
   <button id="settings-toggle" class="tool" aria-controls="settings" aria-expanded="false" aria-label="Settings" title="Settings"><svg class="icon"><use href="#icon-settings"/></svg></button>
   <button id="about-button" class="tool" aria-haspopup="dialog" aria-label="About" title="About"><svg class="icon"><use href="#icon-about"/></svg></button>
 </header>
+<form id="demos-menu" class="menu steps" popover aria-label="Demo files"><b>Demo files</b></form>
 <form id="view-menu" class="menu" popover aria-label="Look from">
   <button type="button" value="120,30">Default</button>
   <button type="button" value="90,0">Front</button>
@@ -95,8 +98,8 @@
   <label><input name="plane" type="radio" value="view"> Across the view</label>
   <label><input name="plane" type="radio" value="any"> Any direction…</label>
 </form>
-<form id="undo-menu" class="menu history" popover aria-label="Changes to undo"></form>
-<form id="redo-menu" class="menu history" popover aria-label="Changes to redo"></form>
+<form id="undo-menu" class="menu steps history" popover aria-label="Changes to undo"></form>
+<form id="redo-menu" class="menu steps history" popover aria-label="Changes to redo"></form>
 <form id="save-menu" class="menu" popover aria-label="Save as image">
   <b>Save as PNG image</b>
   <button type="button" value="1"></button>
@@ -163,7 +166,7 @@
     <summary></summary>
     <dl></dl>
   </details>
-  <div id="message" role="status"><span id="message-text">Open a 3MF file, or drop one here.</span> <button id="message-action" hidden></button></div>
+  <div id="message" role="status"><span id="message-text">Open a 3MF file or a demo file, or drop one here.</span> <button id="message-action" hidden></button></div>
   </div>
   <div id="scale-ruler" role="img" aria-label="Scale"></div>
   </div>

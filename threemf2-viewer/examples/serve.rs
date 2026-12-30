@@ -14,6 +14,7 @@ use std::process::Command;
 const ADDRESS: &str = "127.0.0.1:8080";
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
     let files = std::env::args().nth(1).map(PathBuf::from);
     build(&page)?;
@@ -21,10 +22,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let listener = TcpListener::bind(ADDRESS)?;
     println!("Open http://localhost:8080");
     for stream in listener.incoming() {
-        let (page, files) = (page.clone(), files.clone());
+        let (page, workspace, files) = (page.clone(), workspace.clone(), files.clone());
         std::thread::spawn(move || {
             // A closed connection only concerns the browser
-            let _ = answer(stream?, &page, files.as_deref());
+            let _ = answer(stream?, &page, &workspace, files.as_deref());
             Ok::<_, std::io::Error>(())
         });
     }
@@ -54,7 +55,12 @@ fn run(command: &mut Command) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn answer(mut stream: TcpStream, page: &Path, files: Option<&Path>) -> std::io::Result<()> {
+fn answer(
+    mut stream: TcpStream,
+    page: &Path,
+    workspace: &Path,
+    files: Option<&Path>,
+) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request = String::new();
     reader.read_line(&mut request)?;
@@ -69,6 +75,10 @@ fn answer(mut stream: TcpStream, page: &Path, files: Option<&Path>) -> std::io::
     let path = path.trim_start_matches('/');
     let file = match (path.strip_prefix("files/"), files) {
         (Some(file), Some(files)) => files.join(inside(file)),
+        // The demo files of `web/demos.json` stay where they are in the repository
+        _ if path.starts_with("demos/") && path.ends_with(".3mf") => {
+            workspace.join(inside(&path["demos/".len()..]))
+        }
         _ if path.is_empty() => page.join("index.html"),
         _ => page.join(inside(path)),
     };

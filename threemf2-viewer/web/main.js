@@ -25,7 +25,7 @@ const NOTICE_TIME = 700;
 const NOTICE = "Preparing the view…";
 // If the graphics memory is full, the image gets fewer pixels, down to this scale
 const MIN_LIMIT = 0.2;
-const START = "Open a 3MF file, or drop one here.";
+const START = "Open a 3MF file or a demo file, or drop one here.";
 
 let viewer;
 // The viewer cannot be used while it loads or draws. Changes are kept until it is ready
@@ -266,6 +266,7 @@ async function load(name, from, [method, ...values], isUpdate = false) {
 async function clear() {
   if (isLost || !shownName) return;
   if (source?.isUnsaved && !confirm("The changes to the current file are not saved. Close it anyway?")) return;
+  latestLink = undefined;
   loading?.cancel();
   // Something may be about to be shown
   while (busy || isShowing) await new Promise(requestAnimationFrame);
@@ -1171,10 +1172,53 @@ function showChoice() {
   load(names[mode] ?? list.selectedOptions[0].text, source, requestFor(mode, list.value));
 }
 
+// The latest download, which is the only one that is still opened when it is there
+let latestLink;
+
+const mayClose = () =>
+  !source?.isUnsaved || confirm("The changes to the current file are not saved. Open the other file anyway?");
+
 function openFile(file) {
-  if (!viewer) return;
-  if (source?.isUnsaved && !confirm("The changes to the current file are not saved. Open the other file anyway?")) return;
+  if (!viewer || !mayClose()) return;
+  latestLink = undefined;
   load(file.name, new FileLoader(file, wasmModule), ["build"]);
+}
+
+/// Opens a file of the server that the page is from.
+async function openLink(link, title) {
+  const url = new URL(link, location.href);
+  if (url.origin !== location.origin) throw new Error("only files of this server can be linked");
+  if (!viewer || !mayClose()) return;
+  const current = (latestLink = {});
+  showMessage(`Downloading ${title}…`);
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`the server answered with ${response.status}`);
+    const content = await response.blob();
+    if (latestLink !== current) return;
+    latestLink = undefined;
+    load(title, new FileLoader(new File([content], url.pathname.split("/").pop()), wasmModule), ["build"]);
+  } catch (error) {
+    if (latestLink === current) showMessage(`${title} cannot be downloaded: ${error.message ?? error}`, true);
+  }
+}
+
+/// Lists the demo files. They are test files of the repository, which are served in `demos/`.
+async function listDemos() {
+  const response = await fetch(new URL("demos.json", import.meta.url));
+  if (!response.ok) return;
+  for (const { name, about, path } of await response.json()) {
+    const button = document.createElement("button");
+    button.type = "button";
+    for (const text of [name, about]) {
+      const line = document.createElement("span");
+      line.textContent = text;
+      button.append(line);
+    }
+    button.addEventListener("click", () => openLink(new URL(`demos/${path}`, import.meta.url), name));
+    element("demos-menu").append(button);
+  }
+  element("demos").hidden = false;
 }
 
 // ---- The toolbar
@@ -1928,17 +1972,12 @@ try {
   busy = false;
   requestAnimationFrame(draw);
 
+  // The viewer also works without them
+  listDemos().catch((error) => console.warn("The demo files cannot be listed.", error));
+
   // For links to a file on the same server: ?file=path/to/model.3mf
   const link = new URLSearchParams(location.search).get("file");
-  if (link) {
-    const url = new URL(link, location.href);
-    if (url.origin !== location.origin) throw new Error("only files of this server can be linked");
-    showMessage(`Downloading ${link}…`);
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`${link} cannot be loaded (${response.status})`);
-    const name = url.pathname.split("/").pop();
-    openFile(new File([await response.blob()], name));
-  }
+  if (link) await openLink(link, link.split("/").pop());
 } catch (error) {
   if (!viewer) disablePage();
   showMessage(`The viewer cannot start. ${error.message ?? error}`, true, viewer || gpuProblem ? undefined : RELOAD);
