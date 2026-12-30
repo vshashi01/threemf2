@@ -18,6 +18,7 @@
 <body>
 <svg id="icons" aria-hidden="true">
   <symbol id="icon-open" viewBox="0 0 24 24"><path d="M3 19V6a1 1 0 0 1 1-1h5l2 3h8a1 1 0 0 1 1 1v2M3 19l3-8h16l-3 8z"/></symbol>
+  <symbol id="icon-save-file" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 16v4h16v-4"/></symbol>
   <symbol id="icon-example" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.5 9.5c4-4 5 4 9 1s5-3 7.5-2.5M4 16c4-4 6 3 9 0s5-2 7.5-1"/></symbol>
   <symbol id="icon-fit" viewBox="0 0 24 24"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><path d="M8 8h8v8H8z"/></symbol>
   <symbol id="icon-view" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></symbol>
@@ -34,6 +35,7 @@
 </svg>
 <header>
   <label class="button" title="Open a 3MF file"><svg class="icon"><use href="#icon-open"/></svg>Open<input id="file" type="file" accept=".3mf"></label>
+  <button id="save-file" class="tool" disabled title="Save the changes as a new 3MF file (Ctrl+S)" aria-label="Save the changes as a new 3MF file"><svg class="icon"><use href="#icon-save-file"/></svg></button>
   <button id="example" class="tool" hidden title="Example of an implicit surface" aria-label="Example of an implicit surface"><svg class="icon"><use href="#icon-example"/></svg></button>
   <span class="divider"></span>
   <select id="mode" aria-label="What to show" title="What to show" disabled>
@@ -250,6 +252,14 @@
     </section>
   </aside>
 </main>
+<dialog id="losses" aria-labelledby="losses-title">
+  <form method="dialog">
+    <h2 id="losses-title">Some content cannot be saved</h2>
+    <p>The new file differs from the opened one in more than your changes. The opened file stays as it is.</p>
+    <ul id="losses-list"></ul>
+    <div class="actions"><button value="">Cancel</button><button value="save" class="button">Save anyway</button></div>
+  </form>
+</dialog>
 <dialog id="about" aria-labelledby="about-name">
   <form method="dialog"><button class="tool" aria-label="Close" title="Close">✕</button></form>
   <h1 id="about-name">Threemf2-Viewer</h1>
@@ -272,7 +282,7 @@
       </tbody>
     </table>
   </div>
-  <p>Content of other extensions is ignored, and listed as a problem of the file.</p>
+  <p>Content of other extensions is not shown, and listed as a problem of the file.</p>
   <p>
     <a href="https://github.com/vshashi01/threemf2" target="_blank" rel="noopener">Source code</a> ·
     <a href="https://3mf.io/spec/" target="_blank" rel="noopener">3MF specifications</a> ·

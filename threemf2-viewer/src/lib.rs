@@ -10,6 +10,7 @@ mod camera;
 mod content;
 mod edit;
 mod error;
+mod foreign;
 mod graph;
 mod layers;
 mod objects;
@@ -17,6 +18,7 @@ mod open_edges;
 mod platform;
 mod problems;
 mod renderer;
+mod save;
 mod scene_data;
 mod surface;
 mod transfer;
@@ -38,6 +40,7 @@ pub use problems::list_problems;
 pub use renderer::{
     DirectionKind, Renderer, Section, Settings, SurfaceDirection, SurfacePoint, request_device,
 };
+pub use save::{list_losses, save_package};
 pub use scene_data::{SceneBounds, SceneBox, SceneData};
 pub use surface::ShaderSurface;
 pub use threemf2_thumbnail::parts::NodeRole;

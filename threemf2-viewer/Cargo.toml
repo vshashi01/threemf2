@@ -17,7 +17,7 @@ readme = "README.md"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-threemf2 = { path = "../threemf2", default-features = false, features = ["package-read"] }
+threemf2 = { path = "../threemf2", default-features = false, features = ["package-read", "package-write", "any-unbounded-read", "package-any"] }
 threemf2-thumbnail = { path = "../threemf2-thumbnail", features = ["scene-parts"] }
 bytemuck = { version = "1.24.0", features = ["derive"] }
 glam = { version = "0.34.3", features = ["bytemuck"] }
@@ -35,7 +35,6 @@ web-sys = { version = "0.3.108", features = ["HtmlCanvasElement", "console"] }
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan"] }
 
 [dev-dependencies]
-threemf2 = { path = "../threemf2", features = ["package-write"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 pollster = { version = "0.4.0" }
 pretty_assertions = { version = "1.4.1" }

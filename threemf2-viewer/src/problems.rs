@@ -9,6 +9,7 @@ use threemf2::model::domain::types::{Color, PathResource, ResourceId};
 use threemf2::package::ThreemfPackage;
 use threemf2::threemf_namespaces::ThreemfNamespace;
 
+use crate::foreign::collect_namespaces;
 use crate::{ObjectInfo, ObjectKind};
 
 /// Returns everything in a package that is ignored or drawn differently than the file intends, as texts for the
@@ -38,12 +39,17 @@ pub fn list_problems(package: &ThreemfPackage) -> Vec<String> {
             }
         }
     }
-    let skipped = package.skipped_content.values();
-    let namespaces: BTreeSet<&str> = skipped.flat_map(|skipped| skipped.namespaces()).collect();
+    let mut namespaces = BTreeSet::new();
+    for skipped in package.skipped_content.values() {
+        namespaces.extend(skipped.namespaces().map(ToString::to_string));
+    }
+    for (_, model) in models() {
+        collect_namespaces(model, &mut namespaces);
+    }
     for namespace in namespaces {
-        if !required.contains(namespace) {
+        if !required.contains(&namespace) {
             problems.add(format!(
-                "Content of an unknown extension is ignored: {namespace}"
+                "Content of an unknown extension is not shown: {namespace}"
             ));
         }
     }

@@ -17,8 +17,8 @@ use crate::{
     Camera, Content, DirectionKind, Error, FieldKey, FieldKind, FieldPage, Graph, GraphNodeKind,
     LayerKind, LineColors, NodeDetails, NodeRole, ObjectInfo, ObjectTree, Platform, PlatformOrigin,
     PlatformShape, Renderer, SceneBounds, SceneBox, SceneData, Section, Selection, SelectionMode,
-    Settings, ShaderSurface, Shown, has_slices, has_toolpaths, list_objects, list_problems,
-    request_device, restore_field, set_field,
+    Settings, ShaderSurface, Shown, has_slices, has_toolpaths, list_losses, list_objects,
+    list_problems, request_device, restore_field, save_package, set_field,
 };
 
 /// A strong blue, which is easy to tell from the default color of meshes.
@@ -1006,6 +1006,16 @@ impl Loader {
         let old = set_field(&mut self.package, &field_key(part, id, key)?, &value)?;
         self.objects = list_objects(&self.package);
         Ok(old)
+    }
+
+    /// Writes the file with all changes.
+    pub fn save(&self) -> Result<Vec<u8>, JsValue> {
+        Ok(save_package(&self.package)?)
+    }
+
+    /// Returns what the file loses when it is saved, as texts for the user.
+    pub fn losses(&self) -> Vec<String> {
+        list_losses(&self.package)
     }
 
     /// Sets a value back to what `set` returned.

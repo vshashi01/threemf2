@@ -194,13 +194,28 @@ The fields next to the nodes change the chosen one, and the 3D view follows afte
 - **Build**: position and part number of every item.
 - **Colors**: each color, and the names of materials.
 
-`Ctrl+Z` and `Ctrl+Y` undo and redo changes. They only exist in the page: they cannot be saved yet, and the file on the
-disk stays as it is. In JavaScript, use `fields(part, id, first, count)`, `set(part, id, key, value)` and
+`Ctrl+Z` and `Ctrl+Y` undo and redo changes. In JavaScript, use `fields(part, id, first, count)`, `set(part, id, key, value)` and
 `restore(part, id, key, value)` of the `Loader`, prepare the content again, and show it with `update` of the `Viewer`,
 which keeps the camera and the section. In Rust, use `FieldPage::new`, `set_field`, `restore_field` and
 `Camera::keep_view`.
 
 What is used but missing is red, and so are links that lead in a circle. In JavaScript, use `graph()` of the `Loader`, which returns `{ nodes, links }`. In Rust, use `Graph::new`.
+
+## Save as 3MF
+
+The button next to "Open", or `Ctrl+S`, downloads the file with all changes under a new name. The opened file stays as it
+is. Content of unknown extensions and other files in the archive, such as the settings of slicers, are kept.
+
+If something cannot be kept, the page lists it and asks first. That can be:
+
+- Unknown values that name no extension.
+- Digits of positions and rotations after the sixth decimal, see
+  [issue 92](https://github.com/vshashi01/threemf2/issues/92).
+- The type of files that `[Content_Types].xml` only gives for a single file, see
+  [issue 58](https://github.com/vshashi01/threemf2/issues/58).
+
+A file cannot be saved if several of its model files point to the same image or other part. In JavaScript, use `save()` and
+`losses()` of the `Loader`, and in Rust `save_package` and `list_losses`.
 
 ## See inside
 

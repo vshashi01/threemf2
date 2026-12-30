@@ -1,7 +1,7 @@
 import init, { Viewer, version } from "./pkg/threemf2_viewer.js";
 import { createGraphView } from "./graph-view.js";
 import { createIndicator } from "./indicator.js";
-import { FileLoader } from "./loader.js";
+import { FileLoader, STOPPED } from "./loader.js";
 import { createNodeFields, PAGE_SIZE } from "./node-fields.js";
 import { createRuler } from "./ruler.js";
 import { createScaleRuler } from "./scale-ruler.js";
@@ -445,9 +445,80 @@ async function refresh() {
 }
 
 function updateHistory() {
+  element("save-file").disabled = !source?.isUnsaved || isSaving;
+  if (shownName) document.title = `${source?.isUnsaved ? "• " : ""}${shownName} – 3MF viewer`;
   element("undo").disabled = !source?.canUndo;
   element("redo").disabled = !source?.canRedo;
 }
+
+// Whether a file is being written
+let isSaving = false;
+
+/// Asks whether to save a file without some of its content.
+function acceptLosses(losses) {
+  const dialog = element("losses");
+  element("losses-list").replaceChildren(
+    ...losses.map((text) => Object.assign(document.createElement("li"), { textContent: text })),
+  );
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "save"), { once: true });
+  });
+}
+
+/// Downloads the file with all changes under a new name.
+async function saveFile() {
+  const from = source;
+  // The last change may not have arrived yet
+  await from?.edited();
+  if (isSaving || source !== from || !from?.isUnsaved) return;
+  isSaving = true;
+  updateHistory();
+  const name = `${shownName.replace(/\.3mf$/i, "")}-edited.3mf`;
+  const start = performance.now();
+  let isWriting = true;
+  let notice;
+  const update = () => {
+    // Other messages are more important
+    if (!isWriting || loading || (messageText() && messageText() !== notice)) return;
+    const seconds = Math.floor((performance.now() - start) / 1000);
+    notice = `Writing ${name}…${seconds > 1 ? ` ${seconds} s` : ""}`;
+    showMessage(notice, false, { name: "Cancel", run: () => from.stop() });
+  };
+  const timer = setInterval(update, 500);
+  try {
+    const file = await from.save(async (losses) => {
+      isWriting = false;
+      const isAccepted = await acceptLosses(losses);
+      isWriting = true;
+      return isAccepted;
+    });
+    if (file) {
+      download(new Blob([file.bytes], { type: "model/3mf" }), name);
+      from.markSaved(file.last);
+    }
+    if (messageText() === notice) showMessage("");
+  } catch (error) {
+    // Nothing to say if the user has stopped it, or has opened another file
+    const isStopped = error.message === STOPPED;
+    if (source === from && !isStopped) showMessage(`The file was not saved: ${error.message}`, true, CLOSE);
+    else if (messageText() === notice) showMessage("");
+  }
+  clearInterval(timer);
+  isSaving = false;
+  updateHistory();
+}
+element("save-file").addEventListener("click", saveFile);
+addEventListener("keydown", (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return;
+  // Not the page itself
+  event.preventDefault();
+  if (document.querySelector("dialog[open]")) return;
+  // What is typed only counts once the field is left
+  if (event.target.matches?.("#graph-fields input")) event.target.blur();
+  saveFile();
+});
 
 const undo = () => edit((source) => source.undo());
 const redo = () => edit((source) => source.redo());
@@ -463,7 +534,7 @@ addEventListener("keydown", (event) => {
   action();
 });
 addEventListener("beforeunload", (event) => {
-  if (source?.canUndo) event.preventDefault();
+  if (source?.isUnsaved) event.preventDefault();
 });
 
 // ---- Choosing nodes
@@ -959,7 +1030,7 @@ function showChoice() {
 
 function openFile(file) {
   if (!viewer) return;
-  if (source?.canUndo && !confirm("The changes to the current file get lost. Open the other file anyway?")) return;
+  if (source?.isUnsaved && !confirm("The changes to the current file are not saved. Open the other file anyway?")) return;
   load(file.name, new FileLoader(file, wasmModule), ["build"]);
 }
 
@@ -1256,6 +1327,16 @@ async function drawImage([width, height]) {
   return file;
 }
 
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  // The browser may still be reading it
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
 async function saveImage(factor) {
   while (busy) await new Promise(requestAnimationFrame);
   if (isLost || !hasScene()) return;
@@ -1263,13 +1344,7 @@ async function saveImage(factor) {
   const notice = "Saving the image…";
   showMessage(notice);
   try {
-    const url = URL.createObjectURL(await drawImage(imageSize(factor)));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${shownName.replace(/\.3mf$/i, "")}.png`;
-    link.click();
-    // The browser may still be reading it
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    download(await drawImage(imageSize(factor)), `${shownName.replace(/\.3mf$/i, "")}.png`);
     if (messageText() === notice) showMessage("");
   } catch (error) {
     showMessage(`Saving the image failed: ${error.message ?? error}`, true, isLost ? RELOAD : CLOSE);

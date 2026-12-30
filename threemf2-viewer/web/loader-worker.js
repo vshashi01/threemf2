@@ -27,7 +27,8 @@ async function answer(data) {
       return;
     }
     const result = data.method === "summary" ? summary() : loader[data.method](...data.values);
-    postMessage({ result }, result?.words ? [result.description.buffer, result.words.buffer] : []);
+    const buffers = result instanceof Uint8Array ? [result.buffer] : [];
+    postMessage({ result }, result?.words ? [result.description.buffer, result.words.buffer] : buffers);
   } catch (error) {
     // Nothing can be used anymore after a crash
     const isCrash = error instanceof WebAssembly.RuntimeError || error instanceof RangeError;

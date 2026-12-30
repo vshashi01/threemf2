@@ -1,5 +1,7 @@
 // Reads a 3MF file in a web worker, and changes it there.
 
+/// The error of requests that did not finish because of `stop`.
+export const STOPPED = "it was stopped";
 const CRASH = "it cannot be read. It may be too large for the memory of the browser";
 
 /// A file, and the worker that has read it. The worker only runs once it is needed, and starts again after a stop.
@@ -15,6 +17,8 @@ export class FileLoader {
   /// was, and gets the changes again.
   #edits = [];
   #undone = [];
+  /// The last change that is in a saved file.
+  #saved;
   /// Settles once the last change is done, but never fails.
   #lastEdit = Promise.resolve();
 
@@ -81,6 +85,25 @@ export class FileLoader {
     });
   }
 
+  /// Writes the file with all changes. `accept` gets the texts about what would be lost, and returns whether to go on.
+  /// Returns the bytes, or nothing if it was not accepted. Call `markSaved` with the same `last` once they are stored.
+  save(accept) {
+    return this.#inOrder(async () => {
+      const losses = await this.call("losses");
+      if (losses.length > 0 && !(await accept(losses))) return undefined;
+      return { bytes: await this.call("save"), last: this.#edits.at(-1) };
+    });
+  }
+
+  markSaved(last) {
+    this.#saved = last;
+  }
+
+  /// Whether there are changes that are not in a saved file.
+  get isUnsaved() {
+    return this.#edits.at(-1) !== this.#saved;
+  }
+
   get canUndo() {
     return this.#edits.length > 0;
   }
@@ -89,13 +112,18 @@ export class FileLoader {
     return this.#undone.length > 0;
   }
 
+  /// Waits for all changes so far.
+  edited() {
+    return this.#lastEdit;
+  }
+
   /// Waits for all requests so far, whatever their results are.
   idle() {
     return this.#last;
   }
 
   /// Frees the memory, and lets running requests fail.
-  stop(reason = "it was stopped") {
+  stop(reason = STOPPED) {
     this.#worker?.terminate();
     this.#worker = undefined;
     for (const { reject } of this.#waiting.splice(0)) reject(new Error(reason));

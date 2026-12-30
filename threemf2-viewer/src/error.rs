@@ -26,6 +26,9 @@ pub enum Error {
     /// A value of the file cannot be changed this way.
     #[error("{0}")]
     InvalidEdit(String),
+    /// The package cannot be written as a file.
+    #[error("{0}")]
+    Save(String),
     /// The scene does not fit in a buffer of this GPU.
     #[error("the scene needs {needed} bytes, but this GPU only allows {available}")]
     TooLarge { needed: u64, available: u64 },
