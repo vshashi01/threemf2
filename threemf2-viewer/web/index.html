@@ -77,6 +77,7 @@
   <label class="scene-only"><input id="surface" type="checkbox" checked> Surface</label>
   <label class="scene-only"><input id="wireframe" type="checkbox"> Wireframe</label>
   <button id="see-through" class="scene-only" title="For the selection, or everything if nothing is selected">See-through</button>
+  <button id="measure" class="scene-only" aria-pressed="false" title="Click two points to see their distance. Points next to a corner of a mesh are exactly on it (r)">Ruler</button>
   <label class="scene-only">Section
     <select id="section">
       <option value="" selected>Off</option>
@@ -105,6 +106,7 @@
   <div id="view-area">
   <canvas id="canvas" tabindex="0" aria-label="3D view. Drag to turn, drag with the right button or Shift to move, scroll to zoom."></canvas>
   <!-- The view list does the same for the keyboard and screen readers -->
+  <div id="ruler" hidden></div>
   <div id="view-cube" aria-hidden="true" hidden></div>
   <p id="message" role="status">Open a 3MF file, or drop one here.</p>
   </div>

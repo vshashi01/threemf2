@@ -57,6 +57,24 @@ fn vertex_mesh(
     return out;
 }
 
+// Finds the corner of a triangle that is nearest to the pixel in the image.
+fn find_corner(in: MeshOut) {
+    var nearest = globals.settings.line_width;
+    for (var i = 0u; i < 3u; i++) {
+        let corner = transform_point(in.object + OUTWARD, corner_position(in.object, in.triangle, i));
+        let clip = globals.camera.clip_from_world * vec4f(corner, 1.0);
+        if clip.w <= 0.0 || is_cut_off(corner) {
+            continue;
+        }
+        let place = (vec2f(0.5, -0.5) * clip.xy / clip.w + 0.5) * globals.settings.size;
+        let distance = distance(place, in.position.xy);
+        if distance <= nearest {
+            nearest = distance;
+            near_corner = bitcast<vec3u>(corner);
+        }
+    }
+}
+
 struct MeshPoint {
     @location(0) color: vec4f,
     @location(1) coverage: vec4f,
@@ -85,6 +103,9 @@ fn fragment_mesh(in: MeshOut) -> MeshPoint {
         normal = -normal;
     }
     let t = dot(in.world - globals.camera.eye.xyz, globals.camera.forward.xyz);
+    if globals.settings.output >= OUTPUT_CORNER {
+        find_corner(in);
+    }
     let drawn = draw_point(node, color, normal, view, t);
     return MeshPoint(drawn.color, drawn.coverage);
 }

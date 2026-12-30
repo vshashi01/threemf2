@@ -181,6 +181,8 @@ impl Section {
 // What to draw, see `shaders/common.wgsl`
 const OUTPUT_NODES: u32 = 1;
 const OUTPUT_SELECTION: u32 = 2;
+const OUTPUT_DEPTH: u32 = 3;
+const OUTPUT_CORNER: u32 = 4;
 
 // Which surfaces to draw
 const LAYER_OPAQUE: u32 = 1;
@@ -269,6 +271,15 @@ struct ResolveSettings {
     outline_width: f32,
     factor: u32,
     padding: [u32; 2],
+}
+
+/// A point on the surface of something, see [`Renderer::pick_point`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfacePoint {
+    /// In the coordinates of the file.
+    pub position: Vec3,
+    /// Whether it is exactly a corner of a mesh.
+    pub is_corner: bool,
 }
 
 /// Draws scenes on the GPU.
@@ -581,45 +592,73 @@ impl Renderer {
         settings: &Settings,
         [x, y]: [u32; 2],
     ) -> Result<Option<usize>, Error> {
+        let values = self
+            .pick_values(size, camera, settings, [x, y], 1.0, [OUTPUT_NODES])
+            .await?;
+        Ok(values.map(|[node]| node as usize - 1))
+    }
+
+    /// Returns the point of the surface that is visible at a pixel, or `None` for the background. What is visible
+    /// through a see-through surface comes first.
+    ///
+    /// If the triangle there has a corner at most `snap` pixels away, that corner is returned.
+    pub async fn pick_point(
+        &self,
+        size: [u32; 2],
+        camera: &Camera,
+        settings: &Settings,
+        pixel: [u32; 2],
+        snap: f32,
+    ) -> Result<Option<SurfacePoint>, Error> {
+        let outputs = [
+            OUTPUT_DEPTH,
+            OUTPUT_CORNER,
+            OUTPUT_CORNER + 1,
+            OUTPUT_CORNER + 2,
+        ];
+        let values = self
+            .pick_values(size, camera, settings, pixel, snap, outputs)
+            .await?;
+        Ok(values.map(|values| {
+            let [depth, x, y, z] = values.map(f32::from_bits);
+            let corner = Vec3::new(x, y, z);
+            // It has no numbers if there is none
+            let is_corner = corner.is_finite();
+            SurfacePoint {
+                position: if is_corner {
+                    corner - camera.origin()
+                } else {
+                    camera.point_at(size, pixel, depth)
+                },
+                is_corner,
+            }
+        }))
+    }
+
+    /// Draws a pixel once for each output and returns the values there, or `None` for the background, where the
+    /// first one is 0. `line_width` means what the outputs use it for.
+    async fn pick_values<const N: usize>(
+        &self,
+        size: [u32; 2],
+        camera: &Camera,
+        settings: &Settings,
+        [x, y]: [u32; 2],
+        line_width: f32,
+        outputs: [u32; N],
+    ) -> Result<Option<[u32; N]>, Error> {
         let Some(scene) = &self.scene else {
             return Ok(None);
         };
         if x >= size[0] || y >= size[1] {
             return Ok(None);
         }
-        let layers: &[u32] = if scene.is_see_through(settings) {
+        // Lines are hard to hit, so what is between them counts
+        let settings = settings.only_surfaces();
+        let layers: &[u32] = if scene.is_see_through(&settings) {
             &[LAYER_OPAQUE, LAYER_SEE_THROUGH]
         } else {
             &[0]
         };
-        for layer in layers {
-            let node = self.pick_layer(scene, size, camera, settings, [x, y], *layer);
-            if let Some(node) = node.await? {
-                return Ok(Some(node));
-            }
-        }
-        Ok(None)
-    }
-
-    async fn pick_layer(
-        &self,
-        scene: &GpuScene,
-        size: [u32; 2],
-        camera: &Camera,
-        settings: &Settings,
-        [x, y]: [u32; 2],
-        layer: u32,
-    ) -> Result<Option<usize>, Error> {
-        // Lines are hard to hit, so what is between them counts
-        let settings = settings.only_surfaces();
-        let globals = Globals {
-            output: OUTPUT_NODES,
-            layer,
-            transparency: scene.transparency(&settings),
-            ..Globals::new(camera, size, 1, &settings)
-        };
-        self.queue
-            .write_buffer(&self.globals[MAIN], 0, bytemuck::bytes_of(&globals));
 
         let texture = |format, usage| {
             self.device
@@ -627,38 +666,58 @@ impl Renderer {
         };
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let color = texture(COLOR_FORMAT, usage | wgpu::TextureUsages::COPY_SRC);
-        let depth = texture(DEPTH_FORMAT, usage).create_view(&Default::default());
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         let view = color.create_view(&Default::default());
-        let mut pass = scene_pass(&mut encoder, &view, &depth, wgpu::Color::TRANSPARENT);
-        pass.set_scissor_rect(x, y, 1, 1);
-        scene.draw(&mut pass, MAIN, &self.pipelines, &settings);
-        drop(pass);
-
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("node"),
-            size: 4,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                origin: wgpu::Origin3d { x, y, z: 0 },
-                ..color.as_image_copy()
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: Default::default(),
-            },
-            wgpu::Extent3d::default(),
-        );
-        self.queue.submit([encoder.finish()]);
-        self.wait_for(&buffer).await?;
-        let bytes = buffer
-            .get_mapped_range(..)
-            .map_err(|error| Error::NoGpu(error.to_string()))?;
-        let node: u32 = bytemuck::pod_read_unaligned(&bytes);
-        Ok((node as usize).checked_sub(1))
+        let depth = texture(DEPTH_FORMAT, usage).create_view(&Default::default());
+        for layer in layers {
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("picked"),
+                size: size_of::<[u32; N]>() as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            for (i, output) in outputs.into_iter().enumerate() {
+                let globals = Globals {
+                    output,
+                    line_width,
+                    layer: *layer,
+                    transparency: scene.transparency(&settings),
+                    ..Globals::new(camera, size, 1, &settings)
+                };
+                self.queue
+                    .write_buffer(&self.globals[MAIN], 0, bytemuck::bytes_of(&globals));
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                let mut pass = scene_pass(&mut encoder, &view, &depth, wgpu::Color::TRANSPARENT);
+                pass.set_scissor_rect(x, y, 1, 1);
+                scene.draw(&mut pass, MAIN, &self.pipelines, &settings);
+                drop(pass);
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        origin: wgpu::Origin3d { x, y, z: 0 },
+                        ..color.as_image_copy()
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &buffer,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 4 * i as u64,
+                            ..Default::default()
+                        },
+                    },
+                    wgpu::Extent3d::default(),
+                );
+                // The globals change for the next output
+                self.queue.submit([encoder.finish()]);
+            }
+            self.wait_for(&buffer).await?;
+            let bytes = buffer
+                .get_mapped_range(..)
+                .map_err(|error| Error::NoGpu(error.to_string()))?;
+            let values: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
+            let values = std::array::from_fn(|i| values[i]);
+            if values[0] != 0 {
+                return Ok(Some(values));
+            }
+        }
+        Ok(None)
     }
 
     /// Waits until a buffer can be read.

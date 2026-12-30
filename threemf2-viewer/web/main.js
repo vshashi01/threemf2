@@ -1,4 +1,5 @@
 import init, { Viewer } from "./pkg/threemf2_viewer.js";
+import { createRuler } from "./ruler.js";
 import { createViewCube } from "./view-cube.js";
 
 const element = (id) => document.getElementById(id);
@@ -63,6 +64,7 @@ async function draw() {
       resize(smooth ? 1 : scale);
       viewer.setSmoothing(smooth ? SMOOTHING : 1);
       viewer.render();
+      ruler.update(viewer);
       await viewer.finished();
       if (element("message").textContent === NOTICE) showMessage("");
       if (smooth) {
@@ -113,6 +115,9 @@ async function show(name, load, isNew = true) {
   document.body.classList.toggle("shows-object", element("mode").value === "objects");
   showTree();
   showLayers();
+  // The points were on something else
+  ruler.clear();
+  if (layerHeights.length > 0) setMeasuring(false);
   // The tree leaves less space than there was before
   resize(1);
   viewer.fit();
@@ -453,6 +458,67 @@ for (const [id, set] of [
 
 element("see-through").addEventListener("click", toggleSeeThrough);
 
+// ---- The ruler
+
+const ruler = createRuler(element("ruler"));
+let isMeasuring = false;
+// Where the pointer is, until the point there was found
+let hover;
+let isFinding = false;
+
+function setMeasuring(enable) {
+  isMeasuring = enable;
+  hover = undefined;
+  ruler.clear();
+  element("ruler").hidden = !enable;
+  element("measure").setAttribute("aria-pressed", String(enable));
+  canvas.classList.toggle("measures", enable);
+  change(() => {});
+}
+
+/// Returns the point of the model at a point of the window, if there is one.
+async function findPoint(x, y) {
+  const box = canvas.getBoundingClientRect();
+  while (busy) await new Promise(requestAnimationFrame);
+  busy = true;
+  try {
+    return await viewer.pickPoint((x - box.left) / box.width, (y - box.top) / box.height);
+  } catch (error) {
+    showMessage(`Measuring failed: ${error.message ?? error}`, true);
+  } finally {
+    busy = false;
+  }
+}
+
+async function measureAt(x, y) {
+  hover = undefined;
+  const point = await findPoint(x, y);
+  if (!point || !isMeasuring) return;
+  ruler.add(point);
+  ruler.update(viewer);
+}
+
+/// Shows the point below the pointer. Only the last one counts if it moves faster than they are found.
+async function hoverAt(x, y) {
+  hover = { x, y };
+  if (isFinding) return;
+  isFinding = true;
+  while (hover) {
+    const current = hover;
+    const point = await findPoint(current.x, current.y);
+    // It has moved on, or a click came first
+    if (hover === current) hover = undefined;
+    else if (!hover) break;
+    if (isMeasuring && !busy) {
+      ruler.hover(point);
+      ruler.update(viewer);
+    }
+  }
+  isFinding = false;
+}
+
+element("measure").addEventListener("click", () => setMeasuring(!isMeasuring));
+
 // ---- The view cube
 
 // The turn that is going on, until it is done or something else moves the camera
@@ -663,13 +729,16 @@ canvas.addEventListener("pointerdown", (event) => {
 for (const type of ["pointerup", "pointercancel"]) {
   canvas.addEventListener(type, (event) => {
     pointers.delete(event.pointerId);
-    if (type === "pointerup" && click && nodes.length > 0) {
+    if (type === "pointerup" && click && isMeasuring) {
+      measureAt(click.x, click.y);
+    } else if (type === "pointerup" && click && nodes.length > 0) {
       selectAt(click.x, click.y, event.ctrlKey || event.metaKey);
     }
     click = undefined;
   });
 }
 canvas.addEventListener("pointermove", (event) => {
+  if (isMeasuring && pointers.size === 0) hoverAt(event.clientX, event.clientY);
   if (!pointers.has(event.pointerId)) return;
   if (click && Math.hypot(event.clientX - click.x, event.clientY - click.y) < 4) return;
   click = undefined;
@@ -698,7 +767,13 @@ canvas.addEventListener("wheel", (event) => {
   const point = fromMiddle(event.clientX, event.clientY);
   change((viewer) => viewer.zoom(factor, ...point));
 }, { passive: false });
+canvas.addEventListener("pointerleave", () => {
+  hover = undefined;
+  ruler.hover(undefined);
+  if (isMeasuring && !busy) ruler.update(viewer);
+});
 canvas.addEventListener("dblclick", async () => {
+  if (isMeasuring) return;
   // The clicks select something first
   while (busy) await new Promise(requestAnimationFrame);
   change((viewer) => viewer.fitSelection());
@@ -721,7 +796,16 @@ canvas.addEventListener("keydown", (event) => {
     moveLayer(layerStep);
     return;
   }
+  if (event.key === "Escape" && isMeasuring) {
+    // First the points, then the ruler itself
+    setMeasuring(ruler.hasPoints());
+    return;
+  }
   if (event.key === "Escape") select(undefined, false);
+  if (event.key === "r" && !event.ctrlKey && !event.metaKey && layerHeights.length === 0) {
+    setMeasuring(!isMeasuring);
+    return;
+  }
   const action = event.ctrlKey || event.metaKey ? undefined : actions[event.key];
   if (action) {
     event.preventDefault();

@@ -18,7 +18,7 @@ struct Camera {
 
 struct Settings {
     size: vec2f,
-    // Width of the lines of the wireframe in pixels
+    // Width of the lines of the wireframe in pixels. For OUTPUT_CORNER, how near a corner has to be
     line_width: f32,
     // 1 to use the colors of the model
     model_colors: u32,
@@ -76,6 +76,10 @@ const LATTICE_COLOR: u32 = 8u;
 // What to draw: the image, the numbers of the nodes, or 1 where a selected object is
 const OUTPUT_NODES: u32 = 1u;
 const OUTPUT_SELECTION: u32 = 2u;
+// The bits of the depth in front of the camera
+const OUTPUT_DEPTH: u32 = 3u;
+// The bits of X of `near_corner`. Y and Z follow
+const OUTPUT_CORNER: u32 = 4u;
 
 // Which surfaces to draw. 0 stands for all of them
 const LAYER_OPAQUE: u32 = 1u;
@@ -329,6 +333,9 @@ struct Drawn {
     coverage: vec4f,
 }
 
+// The corner of a triangle near the pixel, if there is one.
+var<private> near_corner: vec3u = vec3u(NONE);
+
 // Returns what to draw for a point of an object at a depth.
 fn draw_point(node: u32, color: vec4f, normal: vec3f, view: vec3f, t: f32) -> Drawn {
     let opacity = surface_opacity(node, color.a);
@@ -338,6 +345,12 @@ fn draw_point(node: u32, color: vec4f, normal: vec3f, view: vec3f, t: f32) -> Dr
     }
     if globals.settings.output == OUTPUT_NODES {
         return Drawn(unpack4x8unorm(node), vec4f(1.0));
+    }
+    if globals.settings.output == OUTPUT_DEPTH {
+        return Drawn(unpack4x8unorm(bitcast<u32>(t)), vec4f(1.0));
+    }
+    if globals.settings.output >= OUTPUT_CORNER {
+        return Drawn(unpack4x8unorm(near_corner[globals.settings.output - OUTPUT_CORNER]), vec4f(1.0));
     }
     if globals.settings.output == OUTPUT_SELECTION {
         // The other parts of a boolean shape

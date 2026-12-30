@@ -146,6 +146,37 @@ impl Camera {
         self.height = self.height.max(self.bounds.radius() * 1e-3);
     }
 
+    /// Returns where a point in the coordinates of the file is in an image, as fractions of its size from the top
+    /// left corner. Points behind the camera are not in the image.
+    pub fn project(&self, point: Vec3, aspect_ratio: f32) -> Option<Vec2> {
+        let [right, up, back] = axes(self.yaw, self.pitch);
+        let offset = point - self.bounds.center() - self.target;
+        let mut place = Vec2::new(offset.dot(right), offset.dot(up)) / self.height;
+        if self.perspective {
+            // Relative to the distance between the camera and its target
+            let distance = 1.0 - offset.dot(back) * 2.0 * TAN_HALF_FOV / self.height;
+            if distance <= 0.0 {
+                return None;
+            }
+            place /= distance;
+        }
+        Some(Vec2::new(0.5 + place.x / aspect_ratio, 0.5 - place.y))
+    }
+
+    /// Returns the point at a depth behind the middle of a pixel, in the coordinates of the file.
+    pub(crate) fn point_at(&self, size: [u32; 2], pixel: [u32; 2], depth: f32) -> Vec3 {
+        let camera = self.uniform(size[0], size[1]);
+        let [x, y] = [0, 1].map(|i| 2.0 * (pixel[i] as f32 + 0.5) / size[i] as f32 - 1.0);
+        let offset = camera.right.truncate() * x - camera.up.truncate() * y;
+        let [eye, forward] = [camera.eye, camera.forward].map(Vec4::truncate);
+        let point = if self.perspective {
+            eye + (forward + offset) * depth
+        } else {
+            eye + offset + forward * depth
+        };
+        self.bounds.center() + point
+    }
+
     /// Returns where the origin of the file is, relative to the center of the scene.
     pub(crate) fn origin(&self) -> Vec3 {
         -self.bounds.center()

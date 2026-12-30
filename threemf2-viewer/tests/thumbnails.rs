@@ -1580,3 +1580,73 @@ fn test_platforms() {
         assert!(wrong == plain);
     });
 }
+
+/// Points for measuring are on the surface behind the pixel, or exactly on a corner of a mesh next to it
+#[test]
+fn test_points_on_surfaces() {
+    let package = package(None, |model| {
+        add_mesh(model, cuboid([110.0, 10.0, 0.0], [120.0, 20.0, 10.0]))
+    });
+    let mesh = SceneData::new(&Scene::from_package(&package).unwrap(), &[]).unwrap();
+    let surface = ShaderSurface::new(
+        "fn surface_value(p: vec3f) -> f32 { return length(p - vec3f(115.0, 15.0, 5.0)) - 5.0; }",
+        [110.0, 10.0, 0.0],
+        [120.0, 20.0, 10.0],
+    )
+    .with_max_slope(1.0);
+    let ball = SceneData::new(&Scene::new(), &[surface]).unwrap();
+    let center = [115.0, 15.0, 5.0];
+    let settings = Settings::default();
+
+    with_renderer(|renderer| {
+        let pick = |renderer: &Renderer, camera: &Camera, pixel: [u32; 2], snap: f32| {
+            let point = renderer.pick_point([SIZE; 2], camera, &settings, pixel, snap);
+            pollster::block_on(point).unwrap()
+        };
+        for (data, is_mesh) in [(&mesh, true), (&ball, false)] {
+            pollster::block_on(renderer.set_scene(data)).unwrap();
+            for perspective in [false, true] {
+                let mut camera = Camera::new(data);
+                camera.set_perspective(perspective);
+                camera.set_angles(120.0, 30.0);
+                camera.fit(1.0);
+                for pixel in [[128, 128], [90, 120], [160, 140], [128, 170]] {
+                    let point = pick(renderer, &camera, pixel, 0.0).unwrap();
+                    assert!(!point.is_corner);
+                    let offset = [0, 1, 2].map(|i| point.position[i] - center[i]);
+                    let distance = if is_mesh {
+                        offset.iter().fold(0.0_f32, |max, x| max.max(x.abs()))
+                    } else {
+                        offset.iter().map(|x| x * x).sum::<f32>().sqrt()
+                    };
+                    assert!((distance - 5.0).abs() < 0.01, "{pixel:?}: {point:?}");
+                    // The camera shows it at the same pixel
+                    let place = camera.project(point.position, 1.0).unwrap() * SIZE as f32;
+                    for i in 0..2 {
+                        assert!((place[i] - pixel[i] as f32 - 0.5).abs() < 0.05, "{place}");
+                    }
+                }
+                assert_eq!(pick(renderer, &camera, [2, 2], 10.0), None);
+                assert_eq!(pick(renderer, &camera, [SIZE, 2], 10.0), None);
+                if !is_mesh {
+                    continue;
+                }
+
+                // The corner of the top that is nearest to the camera
+                let corner = [120.0, 10.0, 10.0];
+                let place = camera.project(corner.into(), 1.0).unwrap() * SIZE as f32;
+                let pixel = [place.x as u32, place.y as u32 + 5];
+                let point = pick(renderer, &camera, pixel, 10.0).unwrap();
+                assert!(point.is_corner);
+                assert_eq!(point.position.to_array(), corner);
+                assert!(!pick(renderer, &camera, pixel, 3.0).unwrap().is_corner);
+            }
+        }
+
+        // Nothing is behind the camera
+        let mut camera = Camera::new(&mesh);
+        camera.set_perspective(true);
+        camera.set_angles(90.0, 0.0);
+        assert_eq!(camera.project([115.0, -10000.0, 5.0].into(), 1.0), None);
+    });
+}

@@ -27,6 +27,9 @@ const BACK_FACE_COLOR: [u8; 3] = [220, 30, 30];
 /// How long the axes at the origin are on the page.
 const AXES_LENGTH: f32 = 70.0;
 
+/// How near a corner has to be to measure from there, in pixels of the page.
+const SNAP_DISTANCE: f32 = 10.0;
+
 /// Easy to see on light and dark backgrounds.
 const GRID_COLOR: [u8; 3] = [128, 128, 128];
 
@@ -393,6 +396,58 @@ impl Viewer {
         Ok(picked.map(|node| self.tree.to_select(node, mode)))
     }
 
+    /// Returns the point of the surface at a point of the canvas as `{ position, isCorner }`, or nothing for the
+    /// background. The position is in the coordinates of the file, and is exactly a corner of a mesh if there is
+    /// one next to it. `x` and `y` are those of `pick`.
+    #[wasm_bindgen(js_name = pickPoint)]
+    pub async fn pick_point(&mut self, x: f32, y: f32) -> Result<JsValue, JsValue> {
+        let Some(camera) = &self.camera else {
+            return Ok(JsValue::UNDEFINED);
+        };
+        let size = [self.canvas.width(), self.canvas.height()];
+        let pixel = [x * size[0] as f32, y * size[1] as f32].map(|position| position as u32);
+        let snap = SNAP_DISTANCE * self.canvas_scale();
+        let point = self
+            .renderer
+            .pick_point(size, camera, &self.settings, pixel, snap)
+            .await?;
+        Ok(point.map_or(JsValue::UNDEFINED, |point| {
+            let position = js_sys::Float32Array::from(&point.position.to_array()[..]);
+            js_object([
+                ("position", position.into()),
+                ("isCorner", point.is_corner.into()),
+            ])
+            .into()
+        }))
+    }
+
+    /// Returns where points in the coordinates of the file are on the canvas, as fractions of its size from the
+    /// top left corner. Every point has 3 numbers and gets 2, which are `NaN` behind the camera.
+    pub fn project(&self, positions: &[f32]) -> Vec<f32> {
+        let (points, _) = positions.as_chunks::<3>();
+        let place = |point: &[f32; 3]| {
+            let camera = self.camera.as_ref();
+            camera.and_then(|camera| camera.project((*point).into(), self.aspect_ratio()))
+        };
+        let places = points.iter().map(place);
+        places
+            .flat_map(|place| place.unwrap_or(Vec2::NAN).to_array())
+            .collect()
+    }
+
+    /// Returns the symbol of the unit that the file has.
+    pub fn unit(&self) -> String {
+        let symbol = match self.file_unit() {
+            Unit::Micron => "µm",
+            Unit::Millimeter => "mm",
+            Unit::Centimeter => "cm",
+            Unit::Inch => "in",
+            Unit::Foot => "ft",
+            Unit::Meter => "m",
+        };
+        symbol.into()
+    }
+
     /// Shows the selected nodes as large as possible, or everything if there are none.
     #[wasm_bindgen(js_name = fitSelection)]
     pub fn fit_selection(&mut self) {
@@ -443,8 +498,7 @@ impl Viewer {
             _ => return,
         };
         let view = texture.texture.create_view(&Default::default());
-        // The canvas can have more pixels than the page, or fewer while the camera moves
-        let scale = size[0] as f32 / self.canvas.client_width().max(1) as f32;
+        let scale = self.canvas_scale();
         let settings = Settings {
             outline_width: (self.settings.outline_width * scale).max(1.0),
             origin_axes: self.settings.origin_axes.map(|length| length * scale),
@@ -738,19 +792,28 @@ impl Viewer {
     /// Objects have coordinates of their own, which say nothing about their place on the platform.
     fn update_platform(&mut self) {
         let platform = self.platform.filter(|_| !self.shows_object);
-        let unit = self
-            .package
-            .as_ref()
-            .and_then(|package| package.root.unit.as_ref());
-        let millimeters = match unit {
-            Some(Unit::Micron) => 0.001,
-            Some(Unit::Millimeter) | None => 1.0,
-            Some(Unit::Centimeter) => 10.0,
-            Some(Unit::Inch) => 25.4,
-            Some(Unit::Foot) => 304.8,
-            Some(Unit::Meter) => 1000.0,
+        let millimeters = match self.file_unit() {
+            Unit::Micron => 0.001,
+            Unit::Millimeter => 1.0,
+            Unit::Centimeter => 10.0,
+            Unit::Inch => 25.4,
+            Unit::Foot => 304.8,
+            Unit::Meter => 1000.0,
         };
         self.settings.platform = platform.map(|platform| platform.scaled(1.0 / millimeters));
+    }
+
+    fn file_unit(&self) -> Unit {
+        let package = self.package.as_ref();
+        package
+            .and_then(|package| package.root.unit.clone())
+            .unwrap_or_default()
+    }
+
+    /// Returns how many pixels the canvas has for each one of the page: more on some screens, or fewer while the
+    /// camera moves.
+    fn canvas_scale(&self) -> f32 {
+        self.canvas.width() as f32 / self.canvas.client_width().max(1) as f32
     }
 
     fn configure(&self) {

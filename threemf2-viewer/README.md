@@ -34,6 +34,7 @@ The browser needs WebGPU, and only offers it to pages from `localhost` or over H
 | Zoom | Wheel | Two fingers | `+` and `-` |
 | Select | Click, or Ctrl and click for several | Tap | `Esc` for nothing |
 | Look at the selection, or everything | Double click | Double tap | `f` |
+| Turn the ruler on or off | "Ruler" in the bar | "Ruler" in the bar | `r` |
 
 The cube in the corner shows from where the camera looks. Click a side, edge or corner of it to look from there, or
 drag it to turn the view. The zoom stays the same if you changed it. Otherwise, everything is fitted into the view.
@@ -42,6 +43,16 @@ drag it to turn the view. The zoom stays the same if you changed it. Otherwise, 
 size at every zoom, and are faint behind other things. **Grid** adds an endless grid on the XY plane through the origin.
 Its cells are 1, 10, 100 and so on units wide, depending on the zoom. In JavaScript, use `setAxes(enable)` and
 `setGrid(enable)`. In Rust, use `Settings::origin_axes` and `Settings::grid_color`, which are off by default.
+
+## Ruler
+
+**Ruler** shows the distance between two points on the model, in total and along each axis, in the unit of the file. Click
+both points; a third click starts again, and `Esc` removes them. A point next to a corner of a mesh is exactly on that
+corner, and is marked in magenta. Other points are where the center of the pixel meets the surface, so zoom in to place
+them more exactly. Points on see-through objects are on what is solid behind them.
+
+In JavaScript, use `pickPoint(x, y)`, `project(positions)` and `unit()`; [`web/ruler.js`](web/ruler.js) draws the ruler.
+In Rust, use `Renderer::pick_point` and `Camera::project`.
 
 ## Build platform
 
