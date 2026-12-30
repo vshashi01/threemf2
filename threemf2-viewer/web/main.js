@@ -434,7 +434,7 @@ async function selectAt(x, y, adds) {
   busy = true;
   let index;
   try {
-    index = await viewer.pick(...point, element("selection-mode").value);
+    index = await viewer.pick(...point, element("selection-menu").elements.unit.value);
   } catch (error) {
     showMessage(`Selecting failed: ${error.message ?? error}`, true);
   }
@@ -460,7 +460,7 @@ function listObjects() {
   for (const option of element("mode").options) option.disabled = isMissing[option.value] ?? false;
 }
 
-/// Shows what is chosen in the bar.
+/// Shows what is chosen in the toolbar.
 function showChoice() {
   const list = element("object");
   const mode = element("mode").value;
@@ -480,7 +480,23 @@ const openFile = (file) =>
     viewer.load(new Uint8Array(await file.arrayBuffer())),
   );
 
-// ---- The bar at the top
+// ---- The toolbar
+
+for (const button of document.querySelectorAll("[popovertarget]")) {
+  const menu = element(button.getAttribute("popovertarget"));
+  menu.addEventListener("beforetoggle", ({ newState }) => {
+    if (newState !== "open") return;
+    const box = button.getBoundingClientRect();
+    menu.style.top = `${box.bottom + 4}px`;
+    // All menus have a width of 200 pixels
+    menu.style.left = `${Math.max(4, Math.min(box.left, innerWidth - 204))}px`;
+  });
+  menu.addEventListener("submit", (event) => event.preventDefault());
+  // Boxes and choices leave it open, so that several can be changed
+  menu.addEventListener("click", ({ target }) => {
+    if (target.matches("button")) menu.hidePopover();
+  });
+}
 
 element("file").addEventListener("change", ({ target }) => {
   if (target.files[0]) openFile(target.files[0]);
@@ -503,15 +519,34 @@ element("example").addEventListener("click", () =>
 element("mode").addEventListener("change", showChoice);
 element("object").addEventListener("change", showChoice);
 
-element("view").addEventListener("change", ({ target }) => {
+element("view-menu").addEventListener("click", ({ target }) => {
+  if (!target.matches("button")) return;
   const [yaw, pitch] = target.value.split(",").map(Number);
   turn = undefined;
   change((viewer) => viewer.setView(yaw, pitch));
-  target.value = "";
 });
 element("only-selected").addEventListener("change", ({ target }) =>
   change((viewer) => viewer.setOnlySelected(target.checked)),
 );
+
+function showSettings(isShown) {
+  element("settings").hidden = !isShown;
+  element("settings-toggle").setAttribute("aria-expanded", String(isShown));
+}
+element("settings-toggle").addEventListener("click", () => {
+  const isShown = element("settings").hidden;
+  showSettings(isShown);
+  try {
+    localStorage.setItem("settings", isShown ? "shown" : "");
+  } catch {
+    // The browser does not let the page store anything
+  }
+});
+try {
+  showSettings(localStorage.getItem("settings") === "shown");
+} catch {
+  showSettings(false);
+}
 
 function collapseTree(isCollapsed) {
   element("tree-panel").classList.toggle("collapsed", isCollapsed);
@@ -658,6 +693,14 @@ const updateCube = createViewCube(element("view-cube"), {
 
 // Points to the side that is cut off, unless the other side is chosen
 let sectionNormal;
+const sectionPlane = element("section-menu").elements.plane;
+
+/// Shows the controls for the section only while there is one.
+function showSection() {
+  const isOn = sectionPlane.value !== "";
+  element("section-settings").hidden = !isOn;
+  element("section-button").classList.toggle("active", isOn);
+}
 
 function updateSection() {
   if (!sectionNormal) {
@@ -672,15 +715,15 @@ function updateSection() {
 }
 
 function resetSection() {
-  element("section").value = "";
-  element("section-settings").hidden = true;
+  sectionPlane.value = "";
+  showSection();
   sectionNormal = undefined;
   // After those that were chosen while the file was loading
   updateSection();
 }
 
-element("section").addEventListener("change", ({ target }) => {
-  element("section-settings").hidden = target.value === "";
+element("section-menu").addEventListener("change", ({ target }) => {
+  showSection();
   element("section-position").value = 0.5;
   element("section-flip").checked = false;
   if (target.value === "view") {

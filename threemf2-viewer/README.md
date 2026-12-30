@@ -34,7 +34,11 @@ The browser needs WebGPU, and only offers it to pages from `localhost` or over H
 | Zoom | Wheel | Two fingers | `+` and `-` |
 | Select | Click, or Ctrl and click for several | Tap | `Esc` for nothing |
 | Look at the selection, or everything | Double click | Double tap | `f` |
-| Turn the ruler on or off | "Ruler" in the bar | "Ruler" in the bar | `r` |
+| Turn the ruler on or off | "Ruler" in the toolbar | "Ruler" in the toolbar | `r` |
+
+The toolbar has what changes the view: where to look from, what to display, the selection, see-through, the section and
+the ruler. The gear opens the settings: the theme, axes, grid, scale, highlights and build platform. The browser
+remembers whether they are open.
 
 The cube in the corner shows from where the camera looks. Click a side, edge or corner of it to look from there, or
 drag it to turn the view. The zoom stays the same if you changed it. Otherwise, everything is fitted into the view.
@@ -65,7 +69,7 @@ In JavaScript, use `visibleHeight()`; [`web/scale-ruler.js`](web/scale-ruler.js)
 
 ## Build platform
 
-**Platform** shows the space that a printer can fill: a cuboid, one with round upright edges, or a cylinder. Its floor is on
+**Build platform** in the settings shows the space that a printer can fill: a cuboid, one with round upright edges, or a cylinder. Its floor is on
 the XY plane through the origin of the file, which is at the front left corner or in the center of the floor. The sizes
 are in millimeters, also for files in other units, and the browser remembers them. Objects as stored are shown without
 it, because they have no place on the platform.
@@ -74,7 +78,7 @@ In JavaScript, use `setPlatform(shape, width, depth, height, cornerRadius, isCen
 `cylinder` (whose diameter is the width), `clearPlatform()` and `fitPlatform()`. In Rust, use `Settings::platform`, whose
 sizes are in the unit of the file.
 
-The page is light or dark like the system, unless another theme is chosen in the bar.
+The page is light or dark like the system, unless another theme is chosen in the settings.
 
 ## Modes
 
@@ -125,9 +129,9 @@ There is no selection, section or see-through in these modes. In JavaScript, use
 ## Tree and selection
 
 The tree lists everything that is shown, with the components of assemblies and the parts of boolean shapes inside
-of them. Selected objects get an outline, which is also visible through other objects. The boxes hide objects, and "Only selection" hides all others.
+of them. Selected objects get an outline, which is also visible through other objects. The boxes hide objects, and "Only show selection" hides all others.
 
-What a click in the view selects depends on the mode:
+What a click in the view selects is chosen in the selection menu:
 
 - **Item**: the whole item of the build
 - **Object**: a single mesh, beam lattice or boolean shape
