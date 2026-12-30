@@ -241,6 +241,7 @@ function showTree() {
   selected = new Set();
   hidden = new Set();
   seeThrough = new Set();
+  element("details").hidden = true;
   const list = nodes.length > 0 ? [listNodes(0, nodes.length)] : [];
   element("tree").replaceChildren(...list);
   // A single item is only a wrapper
@@ -357,7 +358,53 @@ function select(index, adds) {
   }
   updateRows();
   const list = [...selected];
-  change((viewer) => viewer.select(list));
+  change((viewer) => {
+    viewer.select(list);
+    showDetails(viewer);
+  });
+}
+
+/// Shows what is known about the selection in the corner of the view.
+function showDetails(viewer) {
+  const details = viewer.selectionDetails();
+  element("details").hidden = !details;
+  if (!details) return;
+  const [first] = selected;
+  const isSingle = selected.size === 1;
+  const node = nodes[first];
+  const count = (value) => (value > 0 ? value.toLocaleString("en") : undefined);
+  const length = (value) => value.toLocaleString("en", { maximumFractionDigits: 3 });
+  const roles = { item: "build item", component: "component", base: "base", operand: "operand" };
+  // An object on its own is not in the build
+  const role = element("mode").value === "objects" && !node.parent ? undefined : roles[node.role];
+  const entries = [
+    ["Kind", isSingle ? node.kind : undefined],
+    ["Used as", isSingle ? role : undefined],
+    ["Operation", details.operation],
+    ["Size", details.size && `${details.size.map(length).join(" × ")} ${viewer.unit()}`],
+    ["Triangles", count(details.triangles)],
+    ["Vertices", count(details.vertices)],
+    ["Beams", count(details.beams)],
+    ["Balls", count(details.balls)],
+    ["Open edges", count(details.openEdges)],
+    ["Material", details.material],
+    ["Part number", details.partNumber],
+    ["Object ID", details.id],
+    ["Model file", details.part],
+    ["UUID", details.uuid],
+    ...(details.metadata ?? []),
+  ];
+  element("details").querySelector("summary").textContent = isSingle ? node.name : `${selected.size} selected`;
+  const list = element("details").querySelector("dl");
+  list.replaceChildren();
+  for (const [name, value] of entries) {
+    if (value === undefined || value === "") continue;
+    const term = document.createElement("dt");
+    const text = document.createElement("dd");
+    term.textContent = name;
+    text.textContent = value;
+    list.append(term, text);
+  }
 }
 
 /// Makes the selection see-through, or solid if it is see-through already. Without a selection, this
@@ -464,9 +511,27 @@ element("view").addEventListener("change", ({ target }) => {
 element("only-selected").addEventListener("change", ({ target }) =>
   change((viewer) => viewer.setOnlySelected(target.checked)),
 );
-element("show-tree").addEventListener("change", ({ target }) => {
-  element("tree").hidden = !target.checked;
+
+function collapseTree(isCollapsed) {
+  element("tree-panel").classList.toggle("collapsed", isCollapsed);
+  element("tree-toggle").setAttribute("aria-expanded", String(!isCollapsed));
+  element("tree-toggle").title = isCollapsed ? "Show the objects" : "Hide the objects";
+}
+element("tree-toggle").addEventListener("click", () => {
+  const isCollapsed = !element("tree-panel").classList.contains("collapsed");
+  collapseTree(isCollapsed);
+  try {
+    localStorage.setItem("tree", isCollapsed ? "collapsed" : "");
+  } catch {
+    // The browser does not let the page store anything
+  }
 });
+try {
+  collapseTree(localStorage.getItem("tree") === "collapsed");
+} catch {
+  collapseTree(false);
+}
+
 element("fit").addEventListener("click", () => change((viewer) => viewer.fit()));
 
 for (const [id, set] of [

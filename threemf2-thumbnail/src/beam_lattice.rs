@@ -91,7 +91,8 @@ impl BeamLatticeSurface {
 
     /// Returns a box around the lattice, placed with `transform`. It is tighter than the box around
     /// the transformed [`bounds`](ImplicitSurface::bounds).
-    pub(crate) fn bounding_box(&self, transform: &Mat4) -> BoundingBox {
+    #[doc(hidden)]
+    pub fn bounding_box(&self, transform: &Mat4) -> BoundingBox {
         // How far a ball with a radius of 1 reaches along each axis
         let reach = Vec3::from_array([0, 1, 2].map(|i| transform.row(i).truncate().length()));
         let mut bounds = BoundingBox::default();

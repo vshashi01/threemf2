@@ -45,7 +45,6 @@
     </select>
   </label>
   <label class="scene-only"><input id="only-selected" type="checkbox"> Only selection</label>
-  <label class="scene-only"><input id="show-tree" type="checkbox" checked> Tree</label>
   <label><input id="perspective" type="checkbox"> Perspective</label>
   <label title="At the origin of the file: X in red, Y in green and Z in blue"><input id="axes" type="checkbox" checked> Axes</label>
   <label title="How long things are on the screen. With perspective, this is only right in the middle of the scene"><input id="scale" type="checkbox" checked> Scale</label>
@@ -102,13 +101,20 @@
   </label>
 </header>
 <main>
-  <nav id="tree" aria-label="Objects"></nav>
+  <aside id="tree-panel">
+    <button id="tree-toggle" aria-controls="tree" aria-expanded="true"><span aria-hidden="true"></span><b>Objects</b></button>
+    <nav id="tree" aria-label="Objects"></nav>
+  </aside>
   <div id="content">
   <div id="view-area">
   <canvas id="canvas" tabindex="0" aria-label="3D view. Drag to turn, drag with the right button or Shift to move, scroll to zoom."></canvas>
   <!-- The view list does the same for the keyboard and screen readers -->
   <div id="ruler" hidden></div>
   <div id="view-cube" aria-hidden="true" hidden></div>
+  <details id="details" open hidden>
+    <summary></summary>
+    <dl></dl>
+  </details>
   <p id="message" role="status">Open a 3MF file, or drop one here.</p>
   </div>
   <div id="scale-ruler" role="img" aria-label="Scale"></div>

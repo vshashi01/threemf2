@@ -13,8 +13,8 @@ use threemf2::model::domain::boolean::BooleanOperation;
 use threemf2::model::domain::material::{BlendMethod, Filter, TileStyle};
 use threemf2::model::domain::mesh::Vertex;
 use threemf2_thumbnail::parts::{
-    Aabb, Base, BooleanSolid, Bvh, Cap, ColorKind, Group, Lattice, MeshPaint, Paint, Palette,
-    Shape, Texture, TriangleTree,
+    Aabb, Base, BooleanSolid, BoundingBox, Bvh, Cap, ColorKind, Group, Lattice, MeshPaint, Paint,
+    Palette, Shape, Texture, TriangleTree,
 };
 use threemf2_thumbnail::{BeamLatticeSurface, ImplicitSurface, Rgba, Scene};
 
@@ -85,7 +85,7 @@ pub struct SceneData {
     boxes: Vec<SceneBox>,
 }
 
-/// A box around something in a scene, relative to the center of the scene.
+/// The exact box around something in a scene, relative to the center of the scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SceneBox {
     /// The node of the tree that it belongs to.
@@ -235,6 +235,8 @@ impl SceneData {
                 record.paint = paint;
                 record.edges = edge_position;
                 record.node = entry.node as u32;
+                let transform = packer.world * entry.transform.as_dmat4();
+                packer.add_box(record.node, mesh_bounds(&tree, &transform));
                 packer.write(object, &record);
             }
             data.meshes.push(draw);
@@ -249,6 +251,8 @@ impl SceneData {
                 record.flags |= LATTICE_COLOR;
                 packed.apply(&mut record);
                 record.node = entry.node as u32;
+                let transform = packer.world * entry.transform.as_dmat4();
+                packer.add_box(record.node, lattice_bounds(lattice, &transform));
                 packer.write(object, &record);
             }
             // The uncut shapes come first in the list
@@ -329,7 +333,8 @@ impl SceneData {
         &self.tree
     }
 
-    /// Returns boxes around what the nodes of the tree have themselves, without those inside of them.
+    /// Returns boxes around what the nodes of the tree have themselves, without those inside of them. See
+    /// [`ObjectTree::bounds`].
     pub fn boxes(&self) -> &[SceneBox] {
         &self.boxes
     }
@@ -606,12 +611,11 @@ impl Packer {
     fn write(&mut self, object: u32, record: &Record) {
         let start = object as usize * OBJECT_SIZE;
         self.words[start..start + OBJECT_SIZE].copy_from_slice(&record.words());
-        self.add_box(record.node, outer_bounds(record));
     }
 
     fn add_box(&mut self, node: u32, bounds: Aabb) {
         // Meshes that only have a beam lattice are empty
-        if node > 0 && bounds.min.is_finite() && bounds.max.is_finite() {
+        if node > 0 && bounds.min.cmple(bounds.max).all() {
             self.boxes.push(SceneBox {
                 node: node as usize - 1,
                 min: bounds.min,
@@ -820,14 +824,26 @@ impl Packer {
         // operands, which start with those of the innermost shape
         let mut node = record.node + chain.len() as u32;
 
+        // Each shape has a box of its own, as its parts reach further than what is left of them
+        for (node, (solid, transform)) in (record.node..).zip(&chain) {
+            let transform = (record.world_from_local * *transform).as_mat4();
+            let bounds = solid.bounding_box(&transform);
+            self.add_box(node, to_aabb(&bounds));
+        }
+        let placed = record.world_from_local * transform;
+
         let mut parts = Vec::new();
-        parts.extend(self.mesh_part(triangles, paint.as_deref(), transform));
+        if let Some(part) = self.mesh_part(triangles, paint.as_deref(), transform) {
+            parts.push(part);
+            self.add_box(node, mesh_bounds(triangles, &placed));
+        }
         if let Some(lattice) = lattice {
             let bounds = Local::new(lattice.beams.tree().bounds());
             let mut part = Record::new(bounds.to(&transform), &bounds.bounds(&bounds.bounds));
             if !part.is_flat() {
                 self.lattice(lattice, &bounds).apply(&mut part);
                 parts.push(part);
+                self.add_box(node, lattice_bounds(lattice, &placed));
             }
         }
         parts.iter_mut().for_each(|part| part.node = node);
@@ -847,19 +863,19 @@ impl Packer {
                 let transform = transform * operand.transform.as_dmat4();
                 let part = self.mesh_part(&operand.triangles, operand.paint.as_deref(), transform);
                 node += 1;
-                parts.extend(part.map(|part| Record {
-                    level,
-                    node,
-                    ..part
-                }));
+                if let Some(part) = part {
+                    parts.push(Record {
+                        level,
+                        node,
+                        ..part
+                    });
+                    let placed = record.world_from_local * transform;
+                    self.add_box(node, mesh_bounds(&operand.triangles, &placed));
+                }
             }
         }
 
         let boxes: Vec<Aabb> = parts.iter().map(outer_bounds).collect();
-        for (part, bounds) in parts.iter().zip(&boxes) {
-            let placed = outer_bounds(&Record::new(record.world_from_local, bounds));
-            self.add_box(part.node, placed);
-        }
         let (tree, order) = Bvh::build(&boxes);
         record.data = self.position();
         for index in order {
@@ -1016,6 +1032,44 @@ impl Packer {
 }
 
 /// Returns a box around an object or part, in the coordinates that it is placed in.
+/// Returns the exact box around a mesh.
+fn mesh_bounds(mesh: &TriangleTree, transform: &DMat4) -> Aabb {
+    let bounds = mesh.tree().bounds();
+    if !(bounds.min.is_finite() && bounds.max.is_finite()) {
+        return Aabb::EMPTY;
+    }
+    // A box stays exact unless it is turned or skewed
+    let columns = [transform.x_axis, transform.y_axis, transform.z_axis];
+    let is_along_axes = |column: &glam::DVec4| {
+        let values = column.truncate().to_array();
+        values.iter().filter(|value| **value != 0.0).count() <= 1
+    };
+    if columns.iter().all(is_along_axes) {
+        return outer_bounds(&Record::new(*transform, &bounds));
+    }
+    let mut placed = Aabb::EMPTY;
+    for corner in mesh.triangles().iter().flatten() {
+        placed.include(transform.transform_point3(corner.as_dvec3()).as_vec3());
+    }
+    placed
+}
+
+/// Returns a box around a beam lattice. It is exact unless the lattice is cut or has flat ends.
+fn lattice_bounds(lattice: &Lattice, transform: &DMat4) -> Aabb {
+    let transform = transform.as_mat4();
+    let mut bounds = BoundingBox::default();
+    bounds.expand_to_include_bounds(&lattice.surface.bounds(), &transform);
+    bounds.intersect(&lattice.beams.bounding_box(&transform));
+    to_aabb(&bounds)
+}
+
+fn to_aabb(bounds: &BoundingBox) -> Aabb {
+    Aabb {
+        min: bounds.min,
+        max: bounds.max,
+    }
+}
+
 fn outer_bounds(part: &Record) -> Aabb {
     let mut bounds = Aabb::EMPTY;
     for corner in 0..8 {

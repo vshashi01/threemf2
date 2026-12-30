@@ -4,12 +4,15 @@ use std::io::Cursor;
 use std::ops::Range;
 
 use glam::{Vec2, Vec3};
+use threemf2::model::domain::boolean::BooleanOperation;
+use threemf2::model::domain::build::Item;
 use threemf2::model::domain::model::Unit;
 use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::Scene;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
+use crate::objects::metadata_entries;
 use crate::{
     Camera, Error, LayerData, LayerKind, LineColors, NodeRole, ObjectInfo, ObjectTree, Platform,
     PlatformOrigin, PlatformShape, Renderer, SceneBounds, SceneBox, SceneData, Section, Selection,
@@ -323,6 +326,65 @@ impl Viewer {
         self.renderer.select(&self.tree, &self.selection);
     }
 
+    /// Returns what is known about the selected nodes, or nothing if there are none.
+    ///
+    /// The result always has `vertices`, `triangles`, `beams`, `balls` and `openEdges` of everything in the
+    /// nodes, and their `size` along the axes as they are placed, unless they are empty. For a single node
+    /// there are also `id`, `metadata` as an array of names and values, and `part`, `partNumber`, `uuid`,
+    /// `material` and `operation` if the file has them.
+    #[wasm_bindgen(js_name = selectionDetails)]
+    pub fn selection_details(&self) -> Option<js_sys::Object> {
+        let nodes = &self.selection.selected;
+        let first = self.tree.nodes().get(*nodes.first()?)?;
+        let (counts, open_edges) = self.tree.counts(nodes);
+        let number = |count: usize| JsValue::from(count as f64);
+        let size = self.tree.bounds(nodes, &self.boxes).map(|(min, max)| {
+            let size = (max - min).to_array().map(JsValue::from);
+            js_sys::Array::from_iter(size)
+        });
+        let details = js_object([
+            ("vertices", number(counts.vertices)),
+            ("triangles", number(counts.triangles)),
+            ("beams", number(counts.beams)),
+            ("balls", number(counts.balls)),
+            ("openEdges", number(open_edges)),
+            ("size", size.into()),
+        ]);
+        if nodes.len() > 1 {
+            return Some(details);
+        }
+
+        let object = &first.object;
+        let package = self.package.as_ref();
+        let mut part_number = object.part_number.clone();
+        let mut metadata = object.metadata.clone();
+        if let Some(item) = self.build_item(*nodes.first()?) {
+            // What the item says is about this copy
+            let own = item.partnumber.as_ref().map(ToString::to_string);
+            part_number = own.or(part_number);
+            metadata.splice(0..0, metadata_entries(item.metadatagroup.as_ref()));
+        }
+        let metadata = metadata.into_iter().map(|(name, value)| {
+            js_sys::Array::from_iter([JsValue::from(name), JsValue::from(value)])
+        });
+        let operation = object.operation.map(|operation| match operation {
+            BooleanOperation::Union => "union",
+            BooleanOperation::Difference => "difference",
+            BooleanOperation::Intersection => "intersection",
+        });
+        let material = package.and_then(|package| object.material(package));
+        let single = js_object([
+            ("id", object.id.into()),
+            ("part", object.part.as_ref().map(ToString::to_string).into()),
+            ("partNumber", part_number.into()),
+            ("uuid", object.uuid.clone().into()),
+            ("material", material.into()),
+            ("operation", operation.into()),
+            ("metadata", js_sys::Array::from_iter(metadata).into()),
+        ]);
+        Some(js_sys::Object::assign(&details, &single))
+    }
+
     /// Hides nodes of the tree with everything inside of them, and shows all others.
     pub fn hide(&mut self, nodes: Vec<usize>) {
         self.selection.hidden = nodes.into_iter().collect();
@@ -463,17 +525,7 @@ impl Viewer {
         let Some(camera) = &mut self.camera else {
             return;
         };
-        let ranges: Vec<_> = self
-            .selection
-            .selected
-            .iter()
-            .map(|node| self.tree.inside(*node))
-            .collect();
-        let boxes = self.boxes.iter();
-        let around = boxes
-            .filter(|b| ranges.iter().any(|range| range.contains(&b.node)))
-            .map(|b| (b.min, b.max))
-            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        let around = self.tree.bounds(&self.selection.selected, &self.boxes);
         self.is_fitted = around.is_none();
         match around {
             Some((min, max)) => camera.fit_box(min, max, aspect_ratio),
@@ -819,6 +871,18 @@ impl Viewer {
             is_filled: self.is_section_filled,
             ..Section::new(&bounds, normal, position)
         });
+    }
+
+    /// Returns the item of the build that a node stands for.
+    fn build_item(&self, node: usize) -> Option<&Item> {
+        let nodes = self.tree.nodes();
+        if self.shows_object || nodes.get(node)?.role != NodeRole::Item {
+            return None;
+        }
+        // There is a node for every item, in the same order
+        let before = nodes[..node].iter();
+        let index = before.filter(|node| node.role == NodeRole::Item).count();
+        self.package.as_ref()?.root.build.item.get(index)
     }
 
     /// Objects have coordinates of their own, which say nothing about their place on the platform.

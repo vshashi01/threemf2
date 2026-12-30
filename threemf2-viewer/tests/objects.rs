@@ -1,5 +1,7 @@
 //! The objects of a file and their data as it is stored.
 
+use std::collections::BTreeSet;
+
 use glam::{Mat4, Vec3};
 use pretty_assertions::assert_eq;
 use threemf2::model::builder::{ModelBuilder, ObjectId};
@@ -11,7 +13,9 @@ use threemf2::model::domain::transform::Transform;
 use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2_thumbnail::Scene;
-use threemf2_viewer::{Error, NodeRole, ObjectInfo, SceneData, SelectionMode, list_objects};
+use threemf2_viewer::{
+    Counts, Error, NodeRole, ObjectInfo, SceneData, SelectionMode, list_objects,
+};
 
 fn shift(x: f64) -> [f64; 16] {
     Transform([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, x, 0.0, 0.0]).to_column_major_matrix()
@@ -207,4 +211,115 @@ fn test_tree_follows_the_references() {
     assert_eq!(tree.to_select(3, SelectionMode::Item), 0);
     assert_eq!(tree.to_select(3, SelectionMode::Object), 1);
     assert_eq!(tree.to_select(3, SelectionMode::Part), 3);
+}
+
+#[test]
+fn test_details_of_objects() {
+    let mut model = ModelBuilder::new(Unit::Millimeter, true);
+    let materials = model.add_base_materials(|materials| {
+        materials
+            .add_base("Steel", "#808080")
+            .add_base("Brass", "#FFCC00");
+    });
+    model
+        .add_mesh_object(|mesh| {
+            mesh.pid(materials)
+                .pindex(1)
+                .part_number("P-1")
+                .uuid("f47ac10b-58cc-4372-a567-0e02b2c3d479")
+                .add_metadata("Color", Some("gold"))
+                .add_metadata("Empty", None)
+                .add_vertices(&[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+                .add_triangles(&[[0, 1, 2]]);
+            Ok(())
+        })
+        .unwrap();
+    add_tetrahedron(&mut model, "Plain");
+    model.add_build(None).unwrap();
+    let mut package = ThreemfPackageBuilder::new();
+    package.set_root_model(model.build().unwrap());
+    let package = package.build().unwrap();
+
+    let objects = list_objects(&package);
+    let [object, plain] = objects.as_slice() else {
+        panic!("{} objects", objects.len());
+    };
+    assert_eq!(object.part_number.as_deref(), Some("P-1"));
+    let uuid = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+    assert_eq!(object.uuid.as_deref(), Some(uuid));
+    let metadata = [("Color", "gold"), ("Empty", "")];
+    let metadata = metadata.map(|(name, value)| (name.to_string(), value.to_string()));
+    assert_eq!(object.metadata, metadata);
+    assert_eq!(object.material(&package).as_deref(), Some("Brass"));
+
+    assert_eq!(plain.part_number, None);
+    assert_eq!(plain.material(&package), None);
+    let shape = &list_objects(&self::package())[2];
+    assert_eq!(shape.operation, Some(BooleanOperation::Difference));
+}
+
+#[test]
+fn test_counts_and_sizes_of_nodes() {
+    let package = package();
+    let build = Scene::from_package(&package).unwrap();
+    let data = SceneData::new(&build, &[]).unwrap();
+    let size = |data: &SceneData, nodes: &[usize]| {
+        let nodes: BTreeSet<_> = nodes.iter().copied().collect();
+        let (min, max) = data.tree().bounds(&nodes, data.boxes()).unwrap();
+        max - min
+    };
+    let assert_size = |actual: Vec3, expected: [f32; 3]| {
+        assert!(
+            actual.abs_diff_eq(expected.into(), 1e-3),
+            "{actual} is not {expected:?}"
+        );
+    };
+
+    // The operand reaches further than the shape that is left
+    for node in [0, 1] {
+        assert_size(size(&data, &[node]), [10.0, 1.0, 1.0]);
+    }
+    assert_size(size(&data, &[3]), [10.0; 3]);
+    // The shape starts at 101 and the operand at 102
+    assert_size(size(&data, &[1, 3]), [11.0, 10.0, 10.0]);
+
+    let whole = Counts {
+        vertices: 6,
+        triangles: 4,
+        beams: 1,
+        balls: 0,
+    };
+    // Nothing counts twice
+    for nodes in [vec![0], vec![0, 3], vec![2, 3]] {
+        let (counts, open_edges) = data.tree().counts(&nodes.into_iter().collect());
+        assert_eq!((counts, open_edges), (whole, 0));
+    }
+
+    // Uncut, and with all of the operand
+    let stored = list_objects(&package)[2].scene(&package).unwrap();
+    let stored = SceneData::new(&stored, &[]).unwrap();
+    assert_size(size(&stored, &[1]), [22.0, 2.0, 2.0]);
+    assert_size(size(&stored, &[0]), [22.0, 11.0, 11.0]);
+}
+
+#[test]
+fn test_sizes_of_turned_objects_are_exact() {
+    let mut model = ModelBuilder::new(Unit::Millimeter, true);
+    let mesh = add_tetrahedron(&mut model, "Turned");
+    model.add_build(None).unwrap();
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let turn = Transform([
+        half, half, 0.0, -half, half, 0.0, 0.0, 0.0, 1.0, 5.0, 0.0, 0.0,
+    ]);
+    model
+        .add_build_item_advanced(mesh, |item| {
+            item.transform(&turn.to_column_major_matrix());
+            Ok(())
+        })
+        .unwrap();
+    let model = model.build().unwrap();
+    let data = SceneData::new(&Scene::from_model(&model).unwrap(), &[]).unwrap();
+    let (min, max) = data.tree().bounds(&[0].into(), data.boxes()).unwrap();
+    let expected = Vec3::new(14.1421, 7.0711, 10.0);
+    assert!((max - min).abs_diff_eq(expected, 1e-3), "{}", max - min);
 }

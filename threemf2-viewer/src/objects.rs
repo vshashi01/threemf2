@@ -2,9 +2,11 @@
 
 use std::fmt;
 
+use threemf2::model::domain::boolean::BooleanOperation;
+use threemf2::model::domain::metadata::MetadataGroup;
 use threemf2::model::domain::model::Model;
 use threemf2::model::domain::object::{Object, ObjectType};
-use threemf2::model::domain::types::{PathResource, ResourceId};
+use threemf2::model::domain::types::{PathResource, ResourceId, UuidResource};
 use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::Scene;
 
@@ -47,6 +49,65 @@ pub struct ObjectInfo {
     pub kind: ObjectKind,
     /// What the object is for.
     pub object_type: ObjectType,
+    pub part_number: Option<String>,
+    pub uuid: Option<String>,
+    /// The names and values of its metadata.
+    pub metadata: Vec<(String, String)>,
+    /// What a boolean shape does with its operands.
+    pub operation: Option<BooleanOperation>,
+    pub counts: Counts,
+}
+
+/// How much something is made of.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub vertices: usize,
+    pub triangles: usize,
+    pub beams: usize,
+    pub balls: usize,
+}
+
+impl Counts {
+    fn new(object: &Object) -> Self {
+        let mut counts = Self::default();
+        let mut lattice = None;
+        if let Some(mesh) = object.get_mesh() {
+            counts.vertices = mesh.vertices.vertex.len();
+            counts.triangles = mesh.triangles.triangle.len();
+            lattice = mesh.beamlattice.as_ref();
+        } else if let Some(mesh) = object.get_displacement_mesh() {
+            counts.vertices = mesh.vertices.vertex.len();
+            counts.triangles = mesh.triangles.triangle.len();
+            lattice = mesh.beamlattice.as_ref();
+        }
+        if let Some(lattice) = lattice {
+            counts.beams = lattice.beams.beam.len();
+            counts.balls = lattice.balls.as_ref().map_or(0, |balls| balls.ball.len());
+        }
+        counts
+    }
+}
+
+impl std::iter::Sum for Counts {
+    fn sum<I: Iterator<Item = Self>>(counts: I) -> Self {
+        counts.fold(Self::default(), |sum, counts| Self {
+            vertices: sum.vertices + counts.vertices,
+            triangles: sum.triangles + counts.triangles,
+            beams: sum.beams + counts.beams,
+            balls: sum.balls + counts.balls,
+        })
+    }
+}
+
+/// Returns the names and values of the metadata of an object or item.
+pub(crate) fn metadata_entries(group: Option<&MetadataGroup>) -> Vec<(String, String)> {
+    let entries = group.iter().flat_map(|group| &group.metadata);
+    entries
+        .map(|entry| {
+            let value = entry.value.as_ref().map(ToString::to_string);
+            (entry.name.to_string(), value.unwrap_or_default())
+        })
+        .collect()
 }
 
 impl fmt::Display for ObjectInfo {
@@ -104,13 +165,38 @@ impl ObjectInfo {
             ObjectKind::Unknown
         };
         let name = object.name.as_ref().map(ToString::to_string);
+        let shape = object.get_boolean_shape_object();
         Self {
             part: part.cloned(),
             id: object.id,
             name: name.filter(|name| !name.trim().is_empty()),
             kind,
             object_type: object.objecttype.unwrap_or_default(),
+            part_number: object.partnumber.as_ref().map(ToString::to_string),
+            uuid: object.uuid.as_ref().and_then(UuidResource::to_string),
+            metadata: metadata_entries(object.metadatagroup.as_ref()),
+            operation: shape.map(|shape| shape.operation),
+            counts: Counts::new(object),
         }
+    }
+
+    /// Returns the name of the base material of the whole object, if it has one.
+    pub fn material(&self, package: &ThreemfPackage) -> Option<String> {
+        let model = match &self.part {
+            Some(part) => package.sub_models.get(part)?,
+            None => &package.root,
+        };
+        let resources = &model.resources;
+        let object = resources
+            .object
+            .iter()
+            .find(|object| object.id == self.id)?;
+        let mut materials = resources.basematerials.iter();
+        let materials = materials.find(|materials| object.pid.get() == Some(materials.id))?;
+        let material = materials
+            .base
+            .get(object.pindex.get().unwrap_or(0) as usize)?;
+        Some(material.name.to_string())
     }
 
     /// Returns the data of the object as it is stored: in its own coordinates, with complete beam lattices,

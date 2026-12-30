@@ -1,11 +1,12 @@
 //! The objects in a scene as a tree, and which of them are selected or hidden.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 
+use glam::Vec3;
 use threemf2_thumbnail::parts::{NodeRole, SceneNode};
 
-use crate::ObjectInfo;
+use crate::{Counts, ObjectInfo, ObjectKind, SceneBox};
 
 // Flags for the shaders, see `shaders/common.wgsl`
 const SELECTED: u32 = 1;
@@ -90,6 +91,50 @@ impl ObjectTree {
         let others = self.nodes[node + 1..].iter();
         let count = others.take_while(|other| other.depth > start.depth).count();
         node..node + 1 + count
+    }
+
+    /// Returns the exact box around nodes with everything that is drawn inside of them, or `None` if that is
+    /// nothing. `boxes` are those of [`SceneData::boxes`](crate::SceneData::boxes).
+    pub fn bounds(&self, nodes: &BTreeSet<usize>, boxes: &[SceneBox]) -> Option<(Vec3, Vec3)> {
+        let with_box: HashSet<usize> = boxes.iter().map(|b| b.node).collect();
+        let is_included = |mut node: usize| {
+            // The parts of a shape reach further than what is left of them
+            while !nodes.contains(&node) {
+                let Some(parent) = self.parent(node) else {
+                    return false;
+                };
+                let is_shape = self.nodes[parent].object.kind == ObjectKind::BooleanShape;
+                if is_shape && with_box.contains(&parent) {
+                    return false;
+                }
+                node = parent;
+            }
+            true
+        };
+        boxes
+            .iter()
+            .filter(|b| is_included(b.node))
+            .map(|b| (b.min, b.max))
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+    }
+
+    /// Returns how much nodes are made of, with everything inside of them, and how many open edges they have.
+    pub fn counts(&self, nodes: &BTreeSet<usize>) -> (Counts, usize) {
+        // Nodes come before those inside of them, which only count once
+        let mut end = 0;
+        let mut inside = Vec::new();
+        for node in nodes {
+            let range = self.inside(*node);
+            if range.start >= end && range.end <= self.nodes.len() {
+                end = range.end;
+                inside.extend(&self.nodes[range]);
+            }
+        }
+        let open_edges = inside.iter().map(|node| node.open_edges).sum();
+        (
+            inside.iter().map(|node| node.object.counts).sum(),
+            open_edges,
+        )
     }
 
     /// Returns whether there are supports, see [`Settings::support_color`](crate::Settings::support_color).

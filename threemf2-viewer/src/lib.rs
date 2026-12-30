@@ -24,7 +24,7 @@ pub use error::Error;
 pub use layers::{
     LayerData, LayerKind, LayerView, LegendEntry, LineColors, has_slices, has_toolpaths,
 };
-pub use objects::{ObjectInfo, ObjectKind, list_objects};
+pub use objects::{Counts, ObjectInfo, ObjectKind, list_objects};
 pub use platform::{Platform, PlatformOrigin, PlatformShape};
 pub use renderer::{Renderer, Section, Settings, SurfacePoint, request_device};
 pub use scene_data::{SceneBounds, SceneBox, SceneData};

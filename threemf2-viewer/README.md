@@ -133,8 +133,12 @@ What a click in the view selects depends on the mode:
 - **Object**: a single mesh, beam lattice or boolean shape
 - **Part**: the base or operand of a boolean shape that the surface under the pointer comes from
 
-In JavaScript, use `tree()`, `pick(x, y, mode)`, `select(nodes)`, `hide(nodes)`, `setOnlySelected(enable)` and
-`fitSelection()`. In Rust, use `SceneData::tree`, `Selection`, `Renderer::select` and `Renderer::pick`.
+A panel in the corner shows the details of the selection, such as its size, number of triangles, part number and
+metadata. The size is that along the axes, as the object is placed. For cut beam lattices and boolean shapes it is
+the size of a box that contains them, which can be larger than the shape.
+
+In JavaScript, use `tree()`, `pick(x, y, mode)`, `select(nodes)`, `selectionDetails()`, `hide(nodes)`, `setOnlySelected(enable)` and
+`fitSelection()`. In Rust, use `SceneData::tree`, `ObjectTree::bounds`, `ObjectTree::counts`, `Selection`, `Renderer::select` and `Renderer::pick`.
 
 ## See inside
 
