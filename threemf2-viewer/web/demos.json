@@ -1,0 +1,52 @@
+[
+  {
+    "name": "Assembly",
+    "about": "Objects put together from others",
+    "path": "threemf2/tests/data/mesh-composedpart.3mf"
+  },
+  {
+    "name": "Split model files",
+    "about": "The same, in several model files",
+    "path": "threemf2/tests/data/mesh-composedpart-separate-model-files.3mf"
+  },
+  {
+    "name": "Boolean operations",
+    "about": "Shapes cut from and joined with others",
+    "path": "threemf2/tests/data/mesh-booleans-operations-material.3mf"
+  },
+  {
+    "name": "Beam lattice",
+    "about": "An assembly with beams",
+    "path": "threemf2/tests/data/mesh-composedpart-beamlattice.3mf"
+  },
+  {
+    "name": "Displacement",
+    "about": "An image on the surface, with beam lattices",
+    "path": "threemf2/tests/data/mgx-core-prod-beamlattice-material-displacement-mesh.3mf"
+  },
+  {
+    "name": "Vertex colors",
+    "about": "Colors that blend into each other",
+    "path": "threemf2/tests/data/mesh_vertexcolor-material.3mf"
+  },
+  {
+    "name": "Slices",
+    "about": "Choose the Slices mode to see its layers",
+    "path": "threemf2/tests/data/mesh-slice.3mf"
+  },
+  {
+    "name": "Hollow bunny",
+    "about": "For the section view, exported from Meshmixer",
+    "path": "threemf2-tests/tests/data/third-party/meshmixer-bunny-hollowed.3mf"
+  },
+  {
+    "name": "Suzanne",
+    "about": "Exported from Blender",
+    "path": "threemf2-tests/tests/data/third-party/blender-suzanne.3mf"
+  },
+  {
+    "name": "Many items",
+    "about": "2995 boxes in one build",
+    "path": "threemf2-tests/tests/data/third-party/mgx-2995-box-items.3mf"
+  }
+]

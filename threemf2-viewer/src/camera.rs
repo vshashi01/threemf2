@@ -174,6 +174,13 @@ impl Camera {
         }
     }
 
+    /// Keeps looking at the same place after the scene has changed to other bounds.
+    pub fn keep_view(&mut self, bounds: &SceneBounds) {
+        self.target += self.bounds.center() - bounds.center();
+        self.bounds = *bounds;
+        self.reach = bounds.radius().max(self.target.length());
+    }
+
     /// Shows a box from the current angles, given by its corners relative to the center of the scene. It can be
     /// larger than the scene.
     pub fn fit_box(&mut self, min: Vec3, max: Vec3, aspect_ratio: f32) {

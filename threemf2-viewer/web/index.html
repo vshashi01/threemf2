@@ -18,6 +18,9 @@
 <body>
 <svg id="icons" aria-hidden="true">
   <symbol id="icon-open" viewBox="0 0 24 24"><path d="M3 19V6a1 1 0 0 1 1-1h5l2 3h8a1 1 0 0 1 1 1v2M3 19l3-8h16l-3 8z"/></symbol>
+  <symbol id="icon-save-file" viewBox="0 0 24 24"><path d="M4 4h12.5L20 7.5V20H4z"/><path d="M8 4v5h7V4M7.5 20v-7h9v7"/></symbol>
+  <symbol id="icon-clear" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6zM14 3v5h5M9.5 12l5.5 5.5M15 12l-5.5 5.5"/></symbol>
+  <symbol id="icon-demos" viewBox="0 0 24 24"><path d="M3 4h7v7H3zM14 4h7v7h-7zM3 14h7v7H3z"/><circle cx="17.5" cy="17.5" r="3.5"/></symbol>
   <symbol id="icon-example" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.5 9.5c4-4 5 4 9 1s5-3 7.5-2.5M4 16c4-4 6 3 9 0s5-2 7.5-1"/></symbol>
   <symbol id="icon-fit" viewBox="0 0 24 24"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><path d="M8 8h8v8H8z"/></symbol>
   <symbol id="icon-view" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></symbol>
@@ -34,6 +37,9 @@
 </svg>
 <header>
   <label class="button" title="Open a 3MF file"><svg class="icon"><use href="#icon-open"/></svg>Open<input id="file" type="file" accept=".3mf"></label>
+  <button id="demos" class="tool menu-button" popovertarget="demos-menu" title="Open a demo file" aria-label="Open a demo file" hidden><svg class="icon"><use href="#icon-demos"/></svg></button>
+  <button id="save-file" class="tool" disabled title="Save as… (Ctrl+S)" aria-label="Save as"><svg class="icon"><use href="#icon-save-file"/></svg></button>
+  <button id="clear" class="tool" disabled title="Clear: close the file and start again" aria-label="Clear"><svg class="icon"><use href="#icon-clear"/></svg></button>
   <button id="example" class="tool" hidden title="Example of an implicit surface" aria-label="Example of an implicit surface"><svg class="icon"><use href="#icon-example"/></svg></button>
   <span class="divider"></span>
   <select id="mode" aria-label="What to show" title="What to show" disabled>
@@ -59,6 +65,7 @@
   <button id="settings-toggle" class="tool" aria-controls="settings" aria-expanded="false" aria-label="Settings" title="Settings"><svg class="icon"><use href="#icon-settings"/></svg></button>
   <button id="about-button" class="tool" aria-haspopup="dialog" aria-label="About" title="About"><svg class="icon"><use href="#icon-about"/></svg></button>
 </header>
+<form id="demos-menu" class="menu steps" popover aria-label="Demo files"><b>Demo files</b></form>
 <form id="view-menu" class="menu" popover aria-label="Look from">
   <button type="button" value="120,30">Default</button>
   <button type="button" value="90,0">Front</button>
@@ -91,6 +98,8 @@
   <label><input name="plane" type="radio" value="view"> Across the view</label>
   <label><input name="plane" type="radio" value="any"> Any direction…</label>
 </form>
+<form id="undo-menu" class="menu steps history" popover aria-label="Changes to undo"></form>
+<form id="redo-menu" class="menu steps history" popover aria-label="Changes to redo"></form>
 <form id="save-menu" class="menu" popover aria-label="Save as image">
   <b>Save as PNG image</b>
   <button type="button" value="1"></button>
@@ -157,7 +166,7 @@
     <summary></summary>
     <dl></dl>
   </details>
-  <div id="message" role="status"><span id="message-text">Open a 3MF file, or drop one here.</span> <button id="message-action" hidden></button></div>
+  <div id="message" role="status"><span id="message-text">Open a 3MF file or a demo file, or drop one here.</span> <button id="message-action" hidden></button></div>
   </div>
   <div id="scale-ruler" role="img" aria-label="Scale"></div>
   </div>
@@ -188,13 +197,25 @@
       <b>Nodes</b>
       <input id="graph-search" type="search" placeholder="Find" aria-label="Find nodes" title="Enter goes to the next one">
       <output id="graph-count"></output>
+      <output id="edit-error"></output>
+      <span class="split">
+        <button id="undo" title="Nothing to undo" disabled>Undo</button>
+        <button id="undo-list" popovertarget="undo-menu" title="Changes to undo" aria-label="Changes to undo" disabled>▾</button>
+      </span>
+      <span class="split">
+        <button id="redo" title="Nothing to redo" disabled>Redo</button>
+        <button id="redo-list" popovertarget="redo-menu" title="Changes to redo" aria-label="Changes to redo" disabled>▾</button>
+      </span>
       <button id="graph-out" aria-label="Zoom out" title="Zoom out">−</button>
       <button id="graph-in" aria-label="Zoom in" title="Zoom in">+</button>
       <button id="graph-fit">Fit</button>
       <button id="graph-fold">Fold all</button>
       <button id="graph-unfold">Unfold all</button>
     </div>
-    <div id="graph-area"></div>
+    <div id="graph-body">
+      <div id="graph-area"></div>
+      <form id="graph-fields" aria-label="Change the node" hidden></form>
+    </div>
     <dl id="graph-info"></dl>
   </section>
   </div>
@@ -244,6 +265,22 @@
     </section>
   </aside>
 </main>
+<dialog id="save-as" class="question" aria-labelledby="save-as-title">
+  <form method="dialog">
+    <h2 id="save-as-title">Save as</h2>
+    <label>File name <input id="save-as-name" type="text" required autocomplete="off" spellcheck="false"></label>
+    <p id="save-as-place">The browser saves it where it saves downloads.</p>
+    <div class="actions"><button type="button" id="save-as-cancel">Cancel</button><button value="save">Save</button></div>
+  </form>
+</dialog>
+<dialog id="losses" class="question" aria-labelledby="losses-title">
+  <form method="dialog">
+    <h2 id="losses-title">Some content cannot be saved</h2>
+    <p>The saved file will differ from the opened one in more than your changes:</p>
+    <ul id="losses-list"></ul>
+    <div class="actions"><button value="">Cancel</button><button value="save">Save anyway</button></div>
+  </form>
+</dialog>
 <dialog id="about" aria-labelledby="about-name">
   <form method="dialog"><button class="tool" aria-label="Close" title="Close">✕</button></form>
   <h1 id="about-name">Threemf2-Viewer</h1>
@@ -266,7 +303,7 @@
       </tbody>
     </table>
   </div>
-  <p>Content of other extensions is ignored, and listed as a problem of the file.</p>
+  <p>Content of other extensions is not shown, and listed as a problem of the file.</p>
   <p>
     <a href="https://github.com/vshashi01/threemf2" target="_blank" rel="noopener">Source code</a> ·
     <a href="https://3mf.io/spec/" target="_blank" rel="noopener">3MF specifications</a> ·

@@ -1,7 +1,8 @@
 import init, { Viewer, version } from "./pkg/threemf2_viewer.js";
 import { createGraphView } from "./graph-view.js";
 import { createIndicator } from "./indicator.js";
-import { FileLoader } from "./loader.js";
+import { FileLoader, STOPPED } from "./loader.js";
+import { createNodeFields, describeEdit, PAGE_SIZE } from "./node-fields.js";
 import { createRuler } from "./ruler.js";
 import { createScaleRuler } from "./scale-ruler.js";
 import { createViewCube } from "./view-cube.js";
@@ -24,7 +25,7 @@ const NOTICE_TIME = 700;
 const NOTICE = "Preparing the view…";
 // If the graphics memory is full, the image gets fewer pixels, down to this scale
 const MIN_LIMIT = 0.2;
-const START = "Open a 3MF file, or drop one here.";
+const START = "Open a 3MF file or a demo file, or drop one here.";
 
 let viewer;
 // The viewer cannot be used while it loads or draws. Changes are kept until it is ready
@@ -167,24 +168,30 @@ let wasmModule;
 let source;
 // What is prepared in the background, with a function to cancel it
 let loading;
+// Whether something that was prepared is about to be shown
+let isShowing = false;
 // The name of the file that is shown, for saved images
 let shownName = "";
 // What the lists were set to for what is shown
 let shownChoice = ["build", ""];
 // What a file has besides the build
 const NO_FILE = { objects: [], hasSlices: false, hasToolpaths: false, problems: [], graph: { nodes: [], links: [] } };
+// How often a file was changed, and how often it was when what is shown was read
+let changeCount = 0;
+let shownCount = 0;
 // Those of the whole file, while others belong to what is shown of it
 let fileProblems = [];
 
-/// Prepares something of a file in the background, and shows it. The last one stays usable until then.
-async function load(name, from, method, ...values) {
+/// Prepares something of a file in the background, and shows it. The last one stays usable until then. With `isUpdate`,
+/// this is a changed version of what is shown, and the view stays as it is. Returns whether it worked.
+async function load(name, from, [method, ...values], isUpdate = false) {
   const isNew = from !== source;
   // Another file does not have to be read to its end, but this one is needed again
   if (loading?.source === source) loading?.end();
   else loading?.cancel();
 
   const start = performance.now();
-  let step = isNew ? "Reading" : "Preparing";
+  let step = isUpdate ? "Updating" : isNew ? "Reading" : "Preparing";
   const update = () => {
     const seconds = Math.floor((performance.now() - start) / 1000);
     const time = seconds > 1 ? ` ${seconds} s` : "";
@@ -200,48 +207,102 @@ async function load(name, from, method, ...values) {
       task.end();
       from.stop();
       restoreChoice();
-      showMessage(hasScene() ? "" : START);
+      if (isUpdate) showMessage("The last change is not shown.", false, { name: "Update", run: refresh });
+      else showMessage(hasScene() ? "" : START);
     },
   };
   loading = task;
   const timer = setInterval(update, 1000);
-  update();
+  // Most updates are done before anyone could read it
+  if (!isUpdate) update();
   if (isNew) element("mode").disabled = element("object").disabled = true;
 
+  let count;
   let summary;
   let content;
   let failure;
   try {
     await from.idle();
-    if (loading !== task) return;
-    if (isNew) summary = await from.open();
-    step = "Preparing";
-    if (loading === task) update();
-    content = await from.prepare(method, ...values);
+    if (loading !== task) return false;
+    // Those that are made after this are not in it
+    count = changeCount;
+    if (isNew) {
+      summary = await from.open();
+      step = "Preparing";
+      if (loading === task) update();
+    } else if (count !== shownCount) {
+      summary = await from.summary();
+    }
+    content = await from.call(method, ...values);
   } catch (error) {
     failure = error;
   }
   // Something else was chosen in the meantime
-  if (loading !== task) return;
+  if (loading !== task) return false;
   task.end();
 
   if (isNew && !summary) {
     from.stop();
     restoreChoice();
     showMessage(`${name}: ${failure.message}`, true, hasScene() ? CLOSE : undefined);
-    return;
+    return false;
   }
   if (isNew) {
     source?.stop();
     source = from;
+    count = changeCount;
   }
+  if (summary) shownCount = count;
   const showContent = () => {
     // A file can have objects to look at even if its build cannot be shown
     if (failure) throw failure;
-    return viewer.show(content.description, content.words);
+    return viewer[isUpdate ? "update" : "show"](content.description, content.words);
   };
-  await show(name, showContent, summary, content?.problems);
+  await show(name, showContent, { summary, isNew, isUpdate, problems: content?.problems });
+  return !failure;
 }
+
+/// Closes the file, so that the page looks as it did before the first one. The settings stay.
+async function clear() {
+  if (isLost || !shownName) return;
+  if (source?.isUnsaved && !confirm("The changes to the current file are not saved. Close it anyway?")) return;
+  latestLink = undefined;
+  loading?.cancel();
+  // Something may be about to be shown
+  while (busy || isShowing) await new Promise(requestAnimationFrame);
+  // Another file was opened in the meantime
+  if (loading) return;
+  source?.stop();
+  source = undefined;
+  shownCount = changeCount;
+  shownName = "";
+  fileProblems = [];
+  changes = [];
+  turn = undefined;
+  viewer.reset();
+  canvas.classList.add("outdated");
+  canvas.classList.remove("shown");
+
+  setTool(undefined);
+  resetSection();
+  element("only-selected").checked = false;
+  listObjects(NO_FILE, true);
+  shownChoice = ["build", ""];
+  restoreChoice();
+  document.body.classList.remove("shows-object");
+  showTree(false);
+  showLayers(false);
+  showProblems([]);
+  showGraph(NO_FILE.graph, true);
+  element("edit-error").textContent = "";
+  element("save").disabled = true;
+  updateHistory();
+  document.title = "3MF viewer";
+  // Reloading the page would open the file of the link again
+  history.replaceState(null, "", location.pathname);
+  showMessage(START);
+}
+element("clear").addEventListener("click", clear);
 
 const hasScene = () => canvas.classList.contains("shown");
 
@@ -254,26 +315,37 @@ function restoreChoice() {
   element("mode").disabled = list.options.length === 0;
 }
 
-/// Shows something with a function that returns a promise. `summary` tells what a new file has, and is left out for
-/// another look at the same one.
-async function show(name, showContent, summary, problems = []) {
+/// Shows something with a function that returns a promise. `summary` tells what a new or changed file has.
+async function show(name, showContent, { summary, isNew = false, isUpdate = false, problems = [] }) {
+  isShowing = true;
   while (busy) await new Promise(requestAnimationFrame);
-  if (isLost) return;
+  if (isLost) {
+    isShowing = false;
+    return;
+  }
   busy = true;
-  showMessage(`Showing ${name}…`);
-  // Lets the browser show the message first
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  limit = 1;
+  // Without a view, there is nothing to keep
+  const keepsView = isUpdate && hasScene();
+  if (!isUpdate) {
+    showMessage(`Showing ${name}…`);
+    // Lets the browser show the message first
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    limit = 1;
+  }
   try {
-    resize(1);
+    if (!keepsView) resize(1);
     await showContent();
-    // The first image can take a while. The message stays until then
-    if (summary) viewer.clearSection();
-    viewer.render();
-    await finished();
-    if (summary) resetSection();
-    scale = 1;
-    isFirst = true;
+    if (keepsView) {
+      if (sectionNormal) setSectionPosition(viewer.sectionPosition() ?? sectionPosition);
+    } else {
+      // The first image can take a while. The message stays until then
+      if (isNew) viewer.clearSection();
+      viewer.render();
+      await finished();
+      if (isNew) resetSection();
+      scale = 1;
+      isFirst = true;
+    }
     showMessage("");
     canvas.classList.remove("outdated");
     canvas.classList.add("shown");
@@ -284,34 +356,43 @@ async function show(name, showContent, summary, problems = []) {
     viewer.clear();
     showMessage(`${name}: ${error.message ?? error}`, true, isLost ? RELOAD : undefined);
   }
-  if (summary) {
+  if (isNew) {
     shownName = name;
     document.title = `${name} – 3MF viewer`;
+  }
+  if (summary) {
     fileProblems = summary.problems;
-    listObjects(summary);
-    showGraph(summary.graph);
+    listObjects(summary, isNew);
+    showGraph(summary.graph, isNew);
+    updateHistory();
   }
   element("save").disabled = !hasScene();
   shownChoice = [element("mode").value, element("object").value];
   restoreChoice();
   document.body.classList.toggle("shows-object", element("mode").value === "objects");
-  showTree();
-  showLayers();
+  showTree(keepsView);
+  showLayers(keepsView);
   showProblems([...fileProblems, ...problems]);
   // The points were on something else
   ruler.clear();
   indicator.clear();
   if (layerHeights.length > 0) setTool(undefined);
-  // The tree leaves less space than there was before
-  resize(1);
-  viewer.fit();
+  if (!keepsView) {
+    // The tree leaves less space than there was before
+    resize(1);
+    viewer.fit();
+  }
   busy = false;
+  isShowing = false;
   change(() => {});
 }
 
 /// Lists what is ignored or shown differently than the file intends.
 function showProblems(problems) {
   const list = element("problems");
+  const texts = JSON.stringify(problems);
+  if (list.dataset.texts === texts) return;
+  list.dataset.texts = texts;
   list.hidden = problems.length === 0;
   list.open = false;
   const count = problems.length === 1 ? "1 problem" : `${problems.length} problems`;
@@ -334,15 +415,273 @@ let search = { text: "", indices: [], next: 0 };
 
 const objectKey = ({ part, id }) => `${part ?? ""}#${id}`;
 
-function showGraph(graph) {
+function showGraph(graph, isNew) {
   const objects = graph.nodes.flatMap((node, index) => (node.kind === "object" ? [[objectKey(node), index]] : []));
   // The first one counts if an id is there twice
   graphObjects = new Map(objects.reverse());
-  graphView.show(graph);
-  element("graph-search").value = "";
+  if (isNew) {
+    graphView.show(graph);
+    element("graph-search").value = "";
+  } else {
+    graphView.update(graph);
+  }
   findInGraph();
   showGraphInfo();
 }
+
+// ---- Changes to the file
+
+const nodeFields = createNodeFields(element("graph-fields"), {
+  edit: (field, value) => {
+    const { part, id, key, group } = field;
+    const node = shownFields.index === undefined ? undefined : graphView.node(shownFields.index);
+    const place = [node?.name, group].filter(Boolean).join(", ");
+    const note = { text: describeEdit(field, value), place };
+    edit((source) => source.edit({ part, id, key, value, note }));
+  },
+  turn: showFields,
+});
+// The node and page of the fields, and whether the view is about to be updated
+let shownFields = { index: undefined, first: 0 };
+let isRefreshing = false;
+
+/// Shows the fields to change the chosen node, for a page that starts with the group `first`.
+async function showFields(first = 0) {
+  const index = element("graph").hidden ? undefined : graphView.chosen();
+  const request = { index, first };
+  shownFields = request;
+  const node = index === undefined ? undefined : graphView.node(index);
+  const isResource = node && ["build", "object", "colors"].includes(node.kind);
+  if (!isResource || !source) {
+    nodeFields.show();
+    return;
+  }
+  try {
+    const page = await source.call("fields", node.part, node.id, first, PAGE_SIZE);
+    // Something else was chosen in the meantime
+    if (shownFields === request) nodeFields.show(page, first);
+  } catch {
+    // The worker was stopped, and starts again for the next request
+    if (shownFields === request) nodeFields.show();
+  }
+}
+
+/// Changes the file with a function, and then the view.
+async function edit(apply) {
+  const from = source;
+  if (!from) return;
+  element("edit-error").textContent = "";
+  try {
+    await apply(from);
+    if (source !== from) return;
+    changeCount += 1;
+  } catch (error) {
+    if (source !== from) return;
+    element("edit-error").textContent = `Not changed: ${error.message ?? error}`;
+  }
+  updateHistory();
+  // Also shows the value from before if the new one was refused
+  showFields(shownFields.first);
+  if (changeCount !== shownCount) refresh();
+}
+
+/// Shows the file with its last changes. Those made in the meantime are shown together.
+async function refresh() {
+  if (isRefreshing) return;
+  isRefreshing = true;
+  try {
+    do {
+      // Something else that was chosen comes first, and may have the changes already
+      while (loading || busy) await new Promise((resolve) => setTimeout(resolve, 20));
+    } while (changeCount !== shownCount && (await load(shownName, source, requestFor(...shownChoice), true)));
+  } finally {
+    isRefreshing = false;
+  }
+}
+
+// How many changes the menus list
+const MAX_STEPS = 100;
+
+function updateHistory() {
+  element("save-file").disabled = !source?.isUnsaved || isSaving;
+  if (shownName) document.title = `${source?.isUnsaved ? "• " : ""}${shownName} – 3MF viewer`;
+  element("clear").disabled = !shownName;
+  showSteps("undo", source?.undoNotes ?? [], "Undo", "Ctrl+Z");
+  showSteps("redo", source?.redoNotes ?? [], "Redo", "Ctrl+Y");
+}
+
+/// Lists the changes that can be undone or made again in the menu of the button. Each one includes those above it.
+function showSteps(id, notes, name, keys) {
+  const menu = element(`${id}-menu`);
+  element(id).disabled = element(`${id}-list`).disabled = notes.length === 0;
+  element(id).title = notes.length > 0 ? `${name} "${notes[0].text}" (${keys})` : `Nothing to ${id}`;
+  if (notes.length === 0 && menu.matches(":popover-open")) menu.hidePopover();
+  const rows = notes.slice(0, MAX_STEPS).map(({ text, place }, index) => {
+    const row = document.createElement("button");
+    row.value = index + 1;
+    row.title = `${name} ${index === 0 ? "this change" : `these ${index + 1} changes`}\n${text}\n${place}`;
+    const [change, node] = [text, place].map((content) => {
+      const line = document.createElement("span");
+      line.textContent = content;
+      return line;
+    });
+    row.append(change, node);
+    return row;
+  });
+  if (notes.length > MAX_STEPS) {
+    const rest = document.createElement("b");
+    rest.textContent = `and ${(notes.length - MAX_STEPS).toLocaleString("en")} more`;
+    rows.push(rest);
+  }
+  menu.replaceChildren(...rows);
+}
+
+// Whether a file is being written
+let isSaving = false;
+
+/// Shows a dialog, and returns whether it was closed with "Save".
+function ask(dialog) {
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "save"), { once: true });
+  });
+}
+
+/// Asks whether to save a file without some of its content.
+function acceptLosses(losses) {
+  element("losses-list").replaceChildren(
+    ...losses.map((text) => Object.assign(document.createElement("li"), { textContent: text })),
+  );
+  return ask(element("losses"));
+}
+
+element("save-as-cancel").addEventListener("click", () => element("save-as").close());
+
+/// Lets the user choose where to save a file, and stores it there. Returns its name, or nothing if the user cancels.
+async function store(bytes, name) {
+  const hasWindow = "showSaveFilePicker" in window;
+  // Browsers only open the window right after a click, but writing a large file takes longer
+  if (!hasWindow || !navigator.userActivation.isActive) {
+    const input = element("save-as-name");
+    element("save-as-place").hidden = hasWindow;
+    input.value = name;
+    const answer = ask(element("save-as"));
+    input.focus();
+    input.setSelectionRange(0, name.replace(/\.3mf$/i, "").length);
+    if (!(await answer)) return undefined;
+    name = `${input.value.trim().replace(/\.3mf$/i, "").replace(/[\\/:*?"<>|]/g, "_") || "model"}.3mf`;
+  }
+  if (!hasWindow) {
+    download(new Blob([bytes], { type: "model/3mf" }), name);
+    return name;
+  }
+  let target;
+  try {
+    target = await showSaveFilePicker({
+      suggestedName: name,
+      types: [{ description: "3MF file", accept: { "model/3mf": [".3mf"] } }],
+    });
+  } catch (error) {
+    if (error.name === "AbortError") return undefined;
+    throw error;
+  }
+  const writer = await target.createWritable();
+  await writer.write(bytes);
+  await writer.close();
+  return target.name;
+}
+
+/// Saves the file with all changes where the user wants.
+async function saveFile() {
+  const from = source;
+  // The last change may not have arrived yet
+  await from?.edited();
+  if (isSaving || source !== from || !from?.isUnsaved) return;
+  isSaving = true;
+  updateHistory();
+  // Not the name of the opened file, so that it is not replaced by accident
+  const name = from.savedName ?? `${shownName.replace(/\.3mf$/i, "")}-edited.3mf`;
+  const start = performance.now();
+  let isWriting = true;
+  let notice;
+  const update = () => {
+    // Other messages are more important
+    if (!isWriting || loading || (messageText() && messageText() !== notice)) return;
+    const seconds = Math.floor((performance.now() - start) / 1000);
+    notice = `Writing ${name}…${seconds > 1 ? ` ${seconds} s` : ""}`;
+    showMessage(notice, false, { name: "Cancel", run: () => from.stop() });
+  };
+  const timer = setInterval(update, 500);
+  try {
+    const file = await from.save(async (losses) => {
+      isWriting = false;
+      const isAccepted = await acceptLosses(losses);
+      isWriting = true;
+      return isAccepted;
+    });
+    isWriting = false;
+    if (messageText() === notice) showMessage("");
+    const savedName = file && (await store(file.bytes, name));
+    if (savedName) {
+      from.markSaved(file.last, savedName);
+      if (source === from) shownName = savedName;
+    }
+  } catch (error) {
+    // Nothing to say if the user has stopped it, or has opened another file
+    const isStopped = error.message === STOPPED;
+    if (source === from && !isStopped) showMessage(`The file was not saved: ${error.message}`, true, CLOSE);
+    else if (messageText() === notice) showMessage("");
+  }
+  clearInterval(timer);
+  isSaving = false;
+  updateHistory();
+}
+element("save-file").addEventListener("click", saveFile);
+addEventListener("keydown", (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return;
+  // Not the page itself
+  event.preventDefault();
+  if (document.querySelector("dialog[open]")) return;
+  // What is typed only counts once the field is left
+  if (event.target.matches?.("#graph-fields input")) event.target.blur();
+  saveFile();
+});
+
+/// Undoes or makes several changes again at once, so that the view only updates once.
+const step = (method, count) =>
+  edit(async (source) => {
+    try {
+      await source[method](count);
+    } catch (error) {
+      // Some of the steps may be done
+      changeCount += 1;
+      throw error;
+    }
+  });
+const undo = () => step("undo", 1);
+const redo = () => step("redo", 1);
+element("undo").addEventListener("click", undo);
+element("redo").addEventListener("click", redo);
+for (const method of ["undo", "redo"]) {
+  element(`${method}-menu`).addEventListener("click", ({ target }) => {
+    if (target.matches("button")) step(method, Number(target.value));
+  });
+}
+addEventListener("keydown", (event) => {
+  // Fields have their own
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.target.matches?.("input, select")) return;
+  const key = event.key.toLowerCase();
+  const action = key === "z" ? (event.shiftKey ? redo : undo) : key === "y" ? redo : undefined;
+  if (!action) return;
+  event.preventDefault();
+  action();
+});
+addEventListener("beforeunload", (event) => {
+  if (source?.isUnsaved) event.preventDefault();
+});
+
+// ---- Choosing nodes
 
 /// Highlights the nodes of the selected objects, and shows more about one. Without it, this is the only one selected.
 function markGraph(chosen) {
@@ -393,6 +732,7 @@ function openFromGraph(index) {
 /// Lists what is known about the chosen node.
 function showGraphInfo() {
   const index = graphView.chosen();
+  showFields(index === shownFields.index ? shownFields.first : 0);
   const info = element("graph-info");
   info.replaceChildren();
   if (index === undefined) return;
@@ -469,6 +809,7 @@ element("graph-resize").addEventListener("keydown", (event) => {
 function openGraph(isShown) {
   element("graph").hidden = !isShown;
   element("graph-toggle").setAttribute("aria-expanded", String(isShown));
+  showFields();
 }
 element("graph-toggle").addEventListener("click", () => {
   const isShown = element("graph").hidden;
@@ -490,16 +831,19 @@ try {
 let layerHeights = [];
 
 /// Shows the controls for the layers, if there are any, or those for objects.
-function showLayers() {
+function showLayers(keepsView) {
+  const before = layerHeights.length;
   layerHeights = viewer.layerHeights();
   const hasLayers = layerHeights.length > 0;
   document.body.classList.toggle("shows-layers", hasLayers);
   element("layers").hidden = !hasLayers;
   element("layer-bar").hidden = !hasLayers;
   if (!hasLayers) return;
-  element("layer").max = layerHeights.length - 1;
-  element("layer").value = layerHeights.length - 1;
-  element("only-layer").checked = false;
+  if (!keepsView || before !== layerHeights.length) {
+    element("layer").max = layerHeights.length - 1;
+    element("layer").value = layerHeights.length - 1;
+    element("only-layer").checked = false;
+  }
   element("layer-notes").textContent = viewer.layerNotes().join(". ");
   showLegend(viewer);
   updateLayers();
@@ -550,7 +894,8 @@ let selected = new Set();
 let hidden = new Set();
 let seeThrough = new Set();
 
-function showTree() {
+function showTree(keepsView) {
+  const before = nodes;
   element("supports-label").hidden = !viewer.hasSupports();
   element("open-edges-label").hidden = !viewer.hasOpenEdges();
   nodes = viewer.tree();
@@ -567,15 +912,27 @@ function showTree() {
   });
   close(0, nodes.length);
 
-  selected = new Set();
-  hidden = new Set();
-  seeThrough = new Set();
+  const isSame =
+    keepsView && nodes.length === before.length && nodes.every((node, i) => objectKey(node) === objectKey(before[i]));
+  if (!isSame) {
+    selected = new Set();
+    hidden = new Set();
+    seeThrough = new Set();
+  }
+  const top = element("tree").scrollTop;
   markGraph(graphView.chosen());
   element("details").hidden = true;
   const list = nodes.length > 0 ? [listNodes(0, nodes.length)] : [];
   element("tree").replaceChildren(...list);
   // A single item is only a wrapper
   if (nodes.length > 0 && nodes[0].end === nodes.length) toggleNode(nodes[0], true);
+  if (!isSame) return;
+  // Rows are there once everything around them is open, which comes first
+  before.forEach((node, i) => node.list && nodes[i].row && toggleNode(nodes[i], !node.list.hidden));
+  element("tree").scrollTop = top;
+  viewer.hide([...hidden]);
+  viewer.setSeeThrough([...seeThrough]);
+  updateSelection();
 }
 
 /// Creates the rows for the nodes next to each other in a range. Those inside of them follow when they are
@@ -787,33 +1144,81 @@ function showRow(index) {
   nodes[index].row.scrollIntoView({ block: "nearest" });
 }
 
-/// Starts in the build mode, and offers the others that the file has something for.
-function listObjects(summary) {
+/// Offers the modes that the file has something for. A new one starts with the build.
+function listObjects(summary, isNew) {
   const { objects } = summary;
+  const chosen = element("object").value;
   element("object").replaceChildren(...objects.map((name, index) => new Option(name, index)));
-  element("object").hidden = true;
-  element("mode").value = "build";
+  if (isNew) {
+    element("object").hidden = true;
+    element("mode").value = "build";
+  } else {
+    element("object").value = chosen;
+  }
   element("mode").disabled = objects.length === 0;
   const isMissing = { slices: !summary.hasSlices, toolpaths: !summary.hasToolpaths };
   for (const option of element("mode").options) option.disabled = isMissing[option.value] ?? false;
 }
+
+/// Returns the method of the `Loader` for a mode, and its values.
+const requestFor = (mode, object) => (mode === "objects" ? ["object", Number(object)] : [mode]);
 
 /// Shows what is chosen in the toolbar.
 function showChoice() {
   const list = element("object");
   const mode = element("mode").value;
   list.hidden = mode !== "objects";
-  const [name, ...request] = {
-    build: ["the build", "build"],
-    objects: [list.selectedOptions[0].text, "object", Number(list.value)],
-    slices: ["the slices", "slices"],
-    toolpaths: ["the toolpaths", "toolpaths"],
-  }[mode];
-  load(name, source, ...request);
+  const names = { build: "the build", slices: "the slices", toolpaths: "the toolpaths" };
+  load(names[mode] ?? list.selectedOptions[0].text, source, requestFor(mode, list.value));
 }
 
+// The latest download, which is the only one that is still opened when it is there
+let latestLink;
+
+const mayClose = () =>
+  !source?.isUnsaved || confirm("The changes to the current file are not saved. Open the other file anyway?");
+
 function openFile(file) {
-  if (viewer) load(file.name, new FileLoader(file, wasmModule), "build");
+  if (!viewer || !mayClose()) return;
+  latestLink = undefined;
+  load(file.name, new FileLoader(file, wasmModule), ["build"]);
+}
+
+/// Opens a file of the server that the page is from.
+async function openLink(link, title) {
+  const url = new URL(link, location.href);
+  if (url.origin !== location.origin) throw new Error("only files of this server can be linked");
+  if (!viewer || !mayClose()) return;
+  const current = (latestLink = {});
+  showMessage(`Downloading ${title}…`);
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`the server answered with ${response.status}`);
+    const content = await response.blob();
+    if (latestLink !== current) return;
+    latestLink = undefined;
+    load(title, new FileLoader(new File([content], url.pathname.split("/").pop()), wasmModule), ["build"]);
+  } catch (error) {
+    if (latestLink === current) showMessage(`${title} cannot be downloaded: ${error.message ?? error}`, true);
+  }
+}
+
+/// Lists the demo files. They are test files of the repository, which are served in `demos/`.
+async function listDemos() {
+  const response = await fetch(new URL("demos.json", import.meta.url));
+  if (!response.ok) return;
+  for (const { name, about, path } of await response.json()) {
+    const button = document.createElement("button");
+    button.type = "button";
+    for (const text of [name, about]) {
+      const line = document.createElement("span");
+      line.textContent = text;
+      button.append(line);
+    }
+    button.addEventListener("click", () => openLink(new URL(`demos/${path}`, import.meta.url), name));
+    element("demos-menu").append(button);
+  }
+  element("demos").hidden = false;
 }
 
 // ---- The toolbar
@@ -822,10 +1227,15 @@ for (const button of document.querySelectorAll("[popovertarget]")) {
   const menu = element(button.getAttribute("popovertarget"));
   menu.addEventListener("beforetoggle", ({ newState }) => {
     if (newState !== "open") return;
-    const box = button.getBoundingClientRect();
-    menu.style.top = `${box.bottom + 4}px`;
-    // All menus have a width of 200 pixels
-    menu.style.left = `${Math.max(4, Math.min(box.left, innerWidth - 204))}px`;
+    // Below the whole button if it has a part of its own for the menu
+    const box = (button.closest(".split") ?? button).getBoundingClientRect();
+    const below = innerHeight - box.bottom;
+    const isAbove = below < 240 && box.top > below;
+    menu.style.top = isAbove ? "auto" : `${box.bottom + 4}px`;
+    menu.style.bottom = isAbove ? `${innerHeight - box.top + 4}px` : "auto";
+    menu.style.maxHeight = `${(isAbove ? box.top : below) - 8}px`;
+    const width = parseFloat(getComputedStyle(menu).width);
+    menu.style.left = `${Math.max(4, Math.min(box.left, innerWidth - width - 4))}px`;
   });
   menu.addEventListener("submit", (event) => event.preventDefault());
   // Boxes and choices leave it open, so that several can be changed
@@ -853,7 +1263,10 @@ element("example").addEventListener("click", () =>
   loading?.cancel();
   source?.stop();
   source = undefined;
-  show("Gyroid", () => viewer.loadSurface(GYROID, [0, 0, 0], [50, 50, 50], 1), NO_FILE);
+  show("Gyroid", () => viewer.loadSurface(GYROID, [0, 0, 0], [50, 50, 50], 1), {
+    summary: NO_FILE,
+    isNew: true,
+  });
 });
 
 element("mode").addEventListener("change", showChoice);
@@ -1106,6 +1519,16 @@ async function drawImage([width, height]) {
   return file;
 }
 
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  // The browser may still be reading it
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
 async function saveImage(factor) {
   while (busy) await new Promise(requestAnimationFrame);
   if (isLost || !hasScene()) return;
@@ -1113,13 +1536,7 @@ async function saveImage(factor) {
   const notice = "Saving the image…";
   showMessage(notice);
   try {
-    const url = URL.createObjectURL(await drawImage(imageSize(factor)));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${shownName.replace(/\.3mf$/i, "")}.png`;
-    link.click();
-    // The browser may still be reading it
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    download(await drawImage(imageSize(factor)), `${shownName.replace(/\.3mf$/i, "")}.png`);
     if (messageText() === notice) showMessage("");
   } catch (error) {
     showMessage(`Saving the image failed: ${error.message ?? error}`, true, isLost ? RELOAD : CLOSE);
@@ -1233,7 +1650,8 @@ function cutAt(direction, point) {
 function resetSection() {
   if (tool === "cut") setTool(undefined);
   setSectionPosition(0.5);
-  sectionPlane.value = "";
+  // "Off". Browsers ignore an empty value for the whole list
+  sectionPlane[0].checked = true;
   showSection();
   sectionNormal = undefined;
   // After those that were chosen while the file was loading
@@ -1554,17 +1972,12 @@ try {
   busy = false;
   requestAnimationFrame(draw);
 
+  // The viewer also works without them
+  listDemos().catch((error) => console.warn("The demo files cannot be listed.", error));
+
   // For links to a file on the same server: ?file=path/to/model.3mf
   const link = new URLSearchParams(location.search).get("file");
-  if (link) {
-    const url = new URL(link, location.href);
-    if (url.origin !== location.origin) throw new Error("only files of this server can be linked");
-    showMessage(`Downloading ${link}…`);
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`${link} cannot be loaded (${response.status})`);
-    const name = url.pathname.split("/").pop();
-    openFile(new File([await response.blob()], name));
-  }
+  if (link) await openLink(link, link.split("/").pop());
 } catch (error) {
   if (!viewer) disablePage();
   showMessage(`The viewer cannot start. ${error.message ?? error}`, true, viewer || gpuProblem ? undefined : RELOAD);

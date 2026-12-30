@@ -45,6 +45,11 @@ jobs:
           cargo build --release --locked -p threemf2-viewer --lib --target wasm32-unknown-unknown
           wasm-bindgen --target web --no-typescript --out-dir threemf2-viewer/web/pkg \
             target/wasm32-unknown-unknown/release/threemf2_viewer.wasm
+      # Test files of the repository, which the page expects in demos/
+      - name: Add the demo files
+        run: |
+          mkdir -p threemf2-viewer/web/demos
+          jq -r '.[].path' threemf2-viewer/web/demos.json | xargs -d '\n' cp --parents -t threemf2-viewer/web/demos
       - uses: actions/upload-pages-artifact@v5
         with:
           path: threemf2-viewer/web

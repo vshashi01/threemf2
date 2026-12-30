@@ -43,10 +43,10 @@ button, select, .button {
   background: var(--panel);
   cursor: pointer;
 }
-select:disabled { color: var(--disabled); cursor: default; }
+:is(button, select):disabled { color: var(--disabled); cursor: default; }
 #object { max-width: 260px; }
 [hidden] { display: none !important; }
-button:hover, .button:hover { background: var(--hover); }
+button:not(:disabled):hover, .button:hover { background: var(--hover); }
 .button input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 :focus-visible, .button:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
 label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
@@ -76,6 +76,12 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 .menu :is(label, button, b) { padding: 5px 8px; border: 0; border-radius: 5px; text-align: left; }
 .menu :is(label, button):hover { background: var(--hover); }
 .menu b { color: var(--muted); font-weight: 600; }
+.menu.steps { width: 280px; box-sizing: border-box; overflow-y: auto; }
+.steps button { display: grid; min-width: 0; }
+/* A step includes all above it */
+.history button:has(~ button:is(:hover, :focus-visible)) { background: var(--hover); border-radius: 0; }
+.steps span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+.steps span + span { color: var(--muted); font-size: 12px; }
 .menu hr { width: 100%; margin: 5px 0; border: 0; border-top: 1px solid var(--line); }
 #graph {
   --graph-build: light-dark(#111, #eee);
@@ -98,8 +104,23 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 #graph-resize:hover { background: var(--focus); opacity: 0.5; }
 #graph-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--line); }
 #graph-bar button { padding: 3px 10px; }
+.split { display: inline-flex; }
+.split button:first-child { border-radius: 5px 0 0 5px; }
+#graph-bar .split button:last-child { margin-left: -1px; padding: 3px 6px; border-radius: 0 5px 5px 0; }
 #graph-search { font: inherit; padding: 3px 8px; width: 150px; margin-left: 6px; }
 #graph-count { flex: 1; color: var(--muted); }
+#edit-error { color: var(--error); }
+#graph-body { display: flex; flex: 1; min-height: 0; }
+#graph-fields { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 6px; flex: none; width: 290px; padding: 10px 12px; overflow: auto; border-left: 1px solid var(--line); }
+#graph-fields h3 { margin: 8px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.field { display: grid; grid-template-columns: 82px minmax(0, 1fr); align-items: center; gap: 6px; }
+.field.numbers { grid-template-columns: 56px repeat(3, minmax(0, 1fr)); }
+.field :is(input, select) { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; }
+#graph-fields .field.numbers input { width: 100%; padding: 4px 3px 4px 6px; }
+.field input[type="text"] { color: inherit; padding: 4px 6px; border: 1px solid var(--control-line); border-radius: 5px; background: var(--background); }
+.field input[type="color"] { height: 28px; padding: 2px; }
+.pages { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 6px; }
+.pages button { padding: 3px 8px; }
 #graph-area { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; cursor: grab; background: var(--background); user-select: none; }
 #graph-area:active { cursor: grabbing; }
 .graph-scene { position: absolute; transform-origin: 0 0; }
@@ -161,7 +182,14 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
   border-radius: 10px;
   box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
 }
-#about::backdrop { background: rgb(0 0 0 / 0.45); }
+.question { box-sizing: border-box; width: min(480px, calc(100vw - 32px)); padding: 18px 22px; color: inherit; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.question h2 { margin: 0; font-size: 17px; }
+#losses ul { margin: 10px 0 18px; padding-left: 20px; overflow-wrap: anywhere; }
+#save-as label { display: grid; gap: 6px; margin-top: 14px; }
+#save-as input { font: inherit; color: inherit; padding: 6px 8px; border: 1px solid var(--control-line); border-radius: 5px; background: var(--background); }
+#save-as p { color: var(--muted); }
+.question .actions { display: flex; justify-content: flex-end; gap: 8px; }
+:is(#about, .question)::backdrop { background: rgb(0 0 0 / 0.45); }
 #about form { float: right; }
 #about h1 { margin: 0; font-size: 22px; }
 #about h2 { margin: 18px 0 6px; font-size: 15px; }
@@ -292,6 +320,8 @@ main { display: flex; flex: 1; min-height: 0; }
 .row .open-edges { color: light-dark(#8a6400, #ffe100); }
 .row input { flex: none; }
 @media (max-width: 700px) {
+  #graph-body { flex-direction: column; }
+  #graph-fields { width: auto; max-height: 55%; border-left: 0; border-top: 1px solid var(--line); }
   main { flex-direction: column; }
   #settings { order: -1; width: auto; max-height: 45%; border-left: 0; border-bottom: 1px solid var(--line); }
   #tree-panel { width: auto; max-height: 30%; border-right: 0; border-bottom: 1px solid var(--line); }

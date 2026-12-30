@@ -28,6 +28,9 @@ a link such as `http://localhost:8080/?file=files/model.3mf`.
 The browser needs WebGPU, and only offers it to pages from `localhost` or over HTTPS. Without it, the page tells what is
 missing.
 
+**Open a demo file** in the toolbar offers some of the test files of this repository. [`web/demos.json`](web/demos.json)
+lists them. To add one, enter its path in the repository. It cannot be on Git LFS, as those files are not published.
+
 The page is only files, without a server of its own. The workflow
 [`viewer-pages.yml`](../.github/workflows/viewer-pages.yml) builds it and publishes it to GitHub Pages when the viewer
 changes on `main`, or when it is started by hand. For this, choose "GitHub Actions" as the source under Settings > Pages
@@ -188,8 +191,46 @@ goes from what is used on the left to its user on the right, and says how often 
 - **Drag** to move and use the wheel to zoom. The round button of a node hides what only it uses.
 - **Find** highlights the nodes with a text in their name, kind, id, model file or details. `Enter` goes to the next one.
 
-What is used but missing is red, and so are links that lead in a circle. The view only shows the file, and cannot change
-it. In JavaScript, use `graph()` of the `Loader`, which returns `{ nodes, links }`. In Rust, use `Graph::new`.
+The fields next to the nodes change the chosen one, and the 3D view follows after each change:
+
+- **Objects**: name, part number, type, and the position and rotation in each place that uses them or that they use.
+- **Build**: position, rotation and part number of every item.
+- **Colors**: each color, and the names of materials.
+
+Rotations are angles in degrees around the X, Y and Z axis of the build or the object that contains it, one after the
+other. They turn an object around its own origin, so its position stays. Scale and mirroring are kept as well.
+
+`Ctrl+Z` and `Ctrl+Y` undo and redo changes. The arrows next to "Undo" and "Redo" list them all, with the latest first.
+Choosing one also undoes or redoes those above it.
+
+In JavaScript, use `fields(part, id, first, count)`, `set(part, id, key, value)` and
+`restore(part, id, key, value)` of the `Loader`, prepare the content again, and show it with `update` of the `Viewer`,
+which keeps the camera and the section. In Rust, use `FieldPage::new`, `set_field`, `restore_field` and
+`Camera::keep_view`.
+
+What is used but missing is red, and so are links that lead in a circle. In JavaScript, use `graph()` of the `Loader`, which returns `{ nodes, links }`. In Rust, use `Graph::new`.
+
+## Save as 3MF
+
+The disk icon, or `Ctrl+S`, saves the file with all changes. A window asks for the name and the folder. Firefox and Safari
+do not offer that window to pages, so the page only asks for the name there, and the file is saved like a download. Content of unknown extensions and other files in the archive, such as the settings of slicers, are kept.
+
+If something cannot be kept, the page lists it and asks first. That can be:
+
+- Unknown values that name no extension.
+- Digits of positions and rotations after the sixth decimal, see
+  [issue 92](https://github.com/vshashi01/threemf2/issues/92).
+- The type of files that `[Content_Types].xml` only gives for a single file, see
+  [issue 58](https://github.com/vshashi01/threemf2/issues/58).
+
+A file cannot be saved if several of its model files point to the same image or other part. In JavaScript, use `save()` and
+`losses()` of the `Loader`, and in Rust `save_package` and `list_losses`.
+
+## Clear
+
+The icon with the crossed out page closes the file, and asks first if there are unsaved changes. The page then looks as it
+did before the first file: the camera, section, selection and tools are reset. Settings such as the theme, the grid and
+the platform stay. In JavaScript, use `reset()` of the `Viewer`.
 
 ## See inside
 
