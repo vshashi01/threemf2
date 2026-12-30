@@ -76,7 +76,8 @@ pub(crate) fn place_copies(
     let Some(copy) = copy.reduce(Bounds::join) else {
         return Vec::new();
     };
-    let all = places.iter().map(bounds).fold(copy, Bounds::join);
+    let all = places.iter().map(bounds).reduce(Bounds::join);
+    let all = all.unwrap_or(copy);
 
     let unit = find_model(package, user.part.as_ref()).and_then(|model| model.unit.as_ref());
     let gap = GAP / millimeters(unit);

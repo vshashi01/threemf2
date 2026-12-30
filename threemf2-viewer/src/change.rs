@@ -80,10 +80,10 @@ pub enum Change {
     Delete(NodeKey),
 }
 
-type Step = Box<dyn FnOnce(&mut ThreemfPackage) + Send>;
+pub(crate) type Step = Box<dyn FnOnce(&mut ThreemfPackage) + Send>;
 
 /// Takes a [`Change`] back. The package has to be as it was right after it.
-pub struct Undo(Vec<Step>);
+pub struct Undo(pub(crate) Vec<Step>);
 
 impl Undo {
     pub fn apply(self, package: &mut ThreemfPackage) {
@@ -108,15 +108,17 @@ pub fn apply_change(
     };
     match editor.apply(change) {
         Ok(created) => Ok((Undo(editor.undo), created)),
-        Err(error) => {
-            let undo = Undo(editor.undo);
-            undo.apply(package);
-            Err(error)
-        }
+        Err(error) => undo_failed(editor, error),
     }
 }
 
-fn problem<T>(text: impl Into<String>) -> Result<T, Error> {
+/// Takes back what a change has done before it failed.
+pub(crate) fn undo_failed<T>(editor: Editor, error: Error) -> Result<T, Error> {
+    Undo(editor.undo).apply(editor.package);
+    Err(error)
+}
+
+pub(crate) fn problem<T>(text: impl Into<String>) -> Result<T, Error> {
     Err(Error::InvalidEdit(text.into()))
 }
 
@@ -141,10 +143,10 @@ impl Kind {
     }
 }
 
-struct Editor<'a> {
-    package: &'a mut ThreemfPackage,
-    undo: Vec<Step>,
-    uuid: &'a str,
+pub(crate) struct Editor<'a> {
+    pub(crate) package: &'a mut ThreemfPackage,
+    pub(crate) undo: Vec<Step>,
+    pub(crate) uuid: &'a str,
 }
 
 impl Editor<'_> {
@@ -688,7 +690,7 @@ impl Editor<'_> {
     // ---- New content
 
     /// Returns an id that nothing has or refers to.
-    fn new_id(&self, part: &Option<PathResource>) -> Result<ResourceId, Error> {
+    pub(crate) fn new_id(&self, part: &Option<PathResource>) -> Result<ResourceId, Error> {
         self.model(part)?;
         let nodes = Graph::new(self.package).nodes;
         let ids = nodes.iter().filter(|node| node.part == *part);
@@ -700,7 +702,7 @@ impl Editor<'_> {
     }
 
     /// Returns the given UUID if others in the model part have one.
-    fn new_uuid(&self, user: &NodeKey) -> Option<UuidResource> {
+    pub(crate) fn new_uuid(&self, user: &NodeKey) -> Option<UuidResource> {
         let model = self.model(&user.part).ok()?;
         let extensions = model.requiredextensions.get();
         let has_uuids = extensions.contains(&ThreemfNamespace::Prod)
@@ -720,7 +722,7 @@ impl Editor<'_> {
     }
 
     /// Lists an extension as required.
-    fn require(
+    pub(crate) fn require(
         &mut self,
         part: &Option<PathResource>,
         extension: ThreemfNamespace,
@@ -742,7 +744,12 @@ impl Editor<'_> {
         Ok(())
     }
 
-    fn push<T: 'static>(&mut self, user: &NodeKey, list: Entries<T>, new: T) -> Result<(), Error> {
+    pub(crate) fn push<T: 'static>(
+        &mut self,
+        user: &NodeKey,
+        list: Entries<T>,
+        new: T,
+    ) -> Result<(), Error> {
         let Some(entries) = list(self.package, user) else {
             return problem("this cannot contain anything");
         };
@@ -797,7 +804,7 @@ impl Editor<'_> {
         Ok(())
     }
 
-    fn push_resource<T: 'static>(
+    pub(crate) fn push_resource<T: 'static>(
         &mut self,
         part: &Option<PathResource>,
         list: fn(&mut Resources) -> &mut Vec<T>,
@@ -1011,7 +1018,7 @@ impl Editor<'_> {
     }
 }
 
-const BUILD: NodeKey = NodeKey {
+pub(crate) const BUILD: NodeKey = NodeKey {
     part: None,
     id: None,
 };
@@ -1030,8 +1037,8 @@ const TOO_FEW_COLORS: &str = "the object uses more colors than there are in this
 
 /// A reference to a group of colors, and to some in it.
 #[derive(Clone, Copy, PartialEq, Default)]
-struct Colors {
-    pid: OptionalResourceId,
+pub(crate) struct Colors {
+    pub(crate) pid: OptionalResourceId,
     indices: [OptionalResourceIndex; 3],
 }
 
@@ -1044,7 +1051,7 @@ impl Colors {
 
 /// Lets a function change the colors of an object, its lattice, triangles, beams and balls. It gets a number for each,
 /// which is 0 for the object itself, and the group that it used before anything changed.
-fn visit_colors(
+pub(crate) fn visit_colors(
     object: &mut Object,
     mut visit: impl FnMut(usize, Option<ResourceId>, &mut Colors),
 ) {
@@ -1187,9 +1194,12 @@ fn lattice_mut(object: &mut Object) -> Option<&mut BeamLattice> {
 }
 
 /// Finds the places of one kind in a node.
-type Entries<T> = for<'a> fn(&'a mut ThreemfPackage, &NodeKey) -> Option<&'a mut Vec<T>>;
+pub(crate) type Entries<T> = for<'a> fn(&'a mut ThreemfPackage, &NodeKey) -> Option<&'a mut Vec<T>>;
 
-fn items<'a>(package: &'a mut ThreemfPackage, user: &NodeKey) -> Option<&'a mut Vec<Item>> {
+pub(crate) fn items<'a>(
+    package: &'a mut ThreemfPackage,
+    user: &NodeKey,
+) -> Option<&'a mut Vec<Item>> {
     let is_build = user.id.is_none() && user.part.is_none();
     is_build.then_some(&mut package.root.build.item)
 }
@@ -1249,7 +1259,7 @@ fn write_targets(
 }
 
 /// Returns another UUID for each number, for things that are created together.
-fn next_uuid(uuid: &UuidResource, number: u64) -> UuidResource {
+pub(crate) fn next_uuid(uuid: &UuidResource, number: u64) -> UuidResource {
     const DIGITS: usize = 12;
     let text = uuid.to_string().unwrap_or_default();
     let split = text.len().saturating_sub(DIGITS);

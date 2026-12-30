@@ -1,5 +1,6 @@
 //! The viewer as a JavaScript class, see `web/main.js` for a page that uses it.
 
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,13 +14,14 @@ use threemf2_thumbnail::Scene;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
+use crate::edit::places;
 use crate::{
     Camera, Change, Content, DirectionKind, Error, FieldKey, FieldKind, FieldPage, Graph,
     GraphNodeKind, LayerKind, LineColors, LinkKey, NewNode, NodeDetails, NodeKey, NodeRole,
     ObjectInfo, ObjectTree, Platform, PlatformOrigin, PlatformShape, Renderer, SceneBounds,
     SceneBox, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface, Shown, Undo,
-    apply_change, has_slices, has_toolpaths, list_losses, list_objects, list_problems,
-    request_device, save_package,
+    apply_change, has_slices, has_toolpaths, import_objects, list_losses, list_objects,
+    list_problems, request_device, save_package,
 };
 
 /// A strong blue, which is easy to tell from the default color of meshes.
@@ -895,11 +897,7 @@ impl Loader {
     /// Reads a file.
     #[wasm_bindgen(constructor)]
     pub fn new(file: Vec<u8>) -> Result<Loader, JsValue> {
-        if !file.starts_with(b"PK") {
-            return Err(JsError::new("this is not a 3MF file").into());
-        }
-        let package =
-            ThreemfPackage::from_reader(Cursor::new(file), true).map_err(Error::Package)?;
+        let package = read_package(file)?;
         let objects = list_objects(&package);
         Ok(Self {
             package,
@@ -1128,6 +1126,48 @@ impl Loader {
         Ok(())
     }
 
+    /// Returns the objects of another 3MF file as `{ name, isInBuild }`, for `importObjects`.
+    #[wasm_bindgen(js_name = listImport)]
+    pub fn list_import(&self, file: Vec<u8>) -> Result<js_sys::Array, JsValue> {
+        let source = read_package(file)?;
+        let used: HashSet<_> = places(&source)
+            .take_while(|place| place.owner.is_none())
+            .map(|place| place.used)
+            .collect();
+        let objects = list_objects(&source).into_iter().map(|object| {
+            let is_in_build = used.contains(&(object.part.clone(), object.id));
+            js_object([
+                ("name", object.to_string().into()),
+                ("isInBuild", is_in_build.into()),
+            ])
+        });
+        Ok(objects.collect())
+    }
+
+    /// Copies objects of another 3MF file with everything that they use, by their positions in `listImport`. With
+    /// `addsItems`, they are also added to the build, as its last items. Returns the number of those.
+    #[wasm_bindgen(js_name = importObjects)]
+    pub fn import_objects(
+        &mut self,
+        file: Vec<u8>,
+        objects: Vec<usize>,
+        adds_items: bool,
+        uuid: &str,
+    ) -> Result<usize, JsValue> {
+        let source = read_package(file)?;
+        let known = list_objects(&source);
+        let nodes = objects.iter().filter_map(|index| known.get(*index));
+        let nodes = nodes.map(|object| NodeKey {
+            part: object.part.clone(),
+            id: Some(object.id),
+        });
+        let nodes = Vec::from_iter(nodes);
+        let (undo, count) = import_objects(&mut self.package, &source, &nodes, adds_items, uuid)?;
+        self.undo.push(undo);
+        self.objects = list_objects(&self.package);
+        Ok(count)
+    }
+
     /// Removes the single place that a field with this `key` belongs to.
     #[wasm_bindgen(js_name = removePlace)]
     pub fn remove_place(
@@ -1211,6 +1251,13 @@ fn field_key(part: Option<String>, id: Option<u32>, name: String) -> Result<Fiel
     let part = part.map(PathResource::try_from).transpose();
     let part = part.map_err(|error| Error::InvalidEdit(error.to_string()))?;
     Ok(FieldKey { part, id, name })
+}
+
+fn read_package(file: Vec<u8>) -> Result<ThreemfPackage, JsValue> {
+    if !file.starts_with(b"PK") {
+        return Err(JsError::new("this is not a 3MF file").into());
+    }
+    Ok(ThreemfPackage::from_reader(Cursor::new(file), true).map_err(Error::Package)?)
 }
 
 fn node_key(part: Option<String>, id: Option<u32>) -> Result<NodeKey, Error> {

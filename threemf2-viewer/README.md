@@ -217,6 +217,11 @@ Links can be changed as well:
 - **New** adds a material, or an assembly or boolean shape that starts with the chosen object. **Delete** removes the
   chosen node and all links to it.
 
+**Import** adds objects of another 3MF file, together with everything that they use, such as components, colors, images
+and slices. They become nodes of the main model file, and can also be added to the build right away. Then they are where
+they are in the other build, but next to everything that is there. Sizes are converted if the unit is another one.
+Toolpaths, thumbnails of objects and metadata of vendors are not imported.
+
 In the 3D view and the tree, `Del` removes the selected items from the build, and `Ctrl+D` copies them next to everything
 else. The same buttons are below the details of the selection. The object itself stays in the file.
 
@@ -227,8 +232,8 @@ can use objects of other ones. Links to textures, displacements and images canno
 Choosing one also undoes or redoes those above it.
 
 In JavaScript, use `fields(part, id, first, count)` of the `Loader`, and change the file with `set`, `connect`,
-`reconnect`, `disconnect`, `setCount`, `copyItems`, `removeItems`, `removePlace`, `create`, `deleteNode` and `undo`. Then prepare the content again, and show it
-with `update` of the `Viewer`, which keeps the camera and the section. In Rust, use `FieldPage::new`, `apply_change` and
+`reconnect`, `disconnect`, `setCount`, `copyItems`, `removeItems`, `listImport`, `importObjects`, `removePlace`, `create`, `deleteNode` and `undo`. Then prepare the content again, and show it
+with `update` of the `Viewer`, which keeps the camera and the section. In Rust, use `FieldPage::new`, `apply_change`, `import_objects` and
 `Camera::keep_view`.
 
 What is used but missing is red, and so are links that lead in a circle. In JavaScript, use `graph()` of the `Loader`, which returns `{ nodes, links }`. In Rust, use `Graph::new`.

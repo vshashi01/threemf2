@@ -14,6 +14,7 @@ mod edit;
 mod error;
 mod foreign;
 mod graph;
+mod import;
 mod layers;
 mod objects;
 mod open_edges;
@@ -35,6 +36,7 @@ pub use content::{Content, NodeDetails, Shown};
 pub use edit::{Field, FieldKey, FieldKind, FieldPage, restore_field, set_field};
 pub use error::Error;
 pub use graph::{Graph, GraphLink, GraphNode, GraphNodeKind};
+pub use import::import_objects;
 pub use layers::{
     LayerData, LayerKind, LayerView, LegendEntry, LineColors, has_slices, has_toolpaths,
 };

@@ -17,6 +17,7 @@
 </head>
 <body>
 <svg id="icons" aria-hidden="true">
+  <symbol id="icon-import" viewBox="0 0 24 24"><path d="M12 3v11M8 10.5l4 4 4-4"/><path d="M8 6H4v15h16V6h-4"/></symbol>
   <symbol id="icon-open" viewBox="0 0 24 24"><path d="M3 19V6a1 1 0 0 1 1-1h5l2 3h8a1 1 0 0 1 1 1v2M3 19l3-8h16l-3 8z"/></symbol>
   <symbol id="icon-save-file" viewBox="0 0 24 24"><path d="M4 4h12.5L20 7.5V20H4z"/><path d="M8 4v5h7V4M7.5 20v-7h9v7"/></symbol>
   <symbol id="icon-clear" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6zM14 3v5h5M9.5 12l5.5 5.5M15 12l-5.5 5.5"/></symbol>
@@ -38,6 +39,8 @@
 <header>
   <label class="button" title="Open&#10;Opens a 3MF file from your computer. You can also drop one on the page"><svg class="icon"><use href="#icon-open"/></svg>Open<input id="file" type="file" accept=".3mf"></label>
   <button id="demos" class="tool menu-button" popovertarget="demos-menu" aria-label="Open a demo file" hidden title="Demo files&#10;Opens one of the example files"><svg class="icon"><use href="#icon-demos"/></svg></button>
+  <button id="import" class="tool" aria-label="Import objects" disabled title="Import objects&#10;Adds objects of another 3MF file to this one"><svg class="icon"><use href="#icon-import"/></svg></button>
+  <input id="import-file" type="file" accept=".3mf" hidden>
   <button id="save-file" class="tool" disabled aria-label="Save as" title="Save as (Ctrl+S)&#10;Saves the file with your changes as 3MF" aria-keyshortcuts="Control+S"><svg class="icon"><use href="#icon-save-file"/></svg></button>
   <button id="clear" class="tool" disabled aria-label="Clear" title="Clear&#10;Closes the file and starts again. The settings stay"><svg class="icon"><use href="#icon-clear"/></svg></button>
   <button id="example" class="tool" hidden title="Example of an implicit surface" aria-label="Example of an implicit surface"><svg class="icon"><use href="#icon-example"/></svg></button>
@@ -215,6 +218,7 @@
         <button id="redo-list" popovertarget="redo-menu" aria-label="Changes to redo" disabled title="Lists the undone changes, to redo several at once">▾</button>
       </span>
       <button id="graph-new" class="menu-button" popovertarget="graph-new-menu" disabled title="New&#10;Adds a material, assembly or boolean shape">New</button>
+      <button id="graph-import" title="Import&#10;Adds objects of another 3MF file as nodes, and to the build if you want" disabled>Import</button>
       <button id="graph-delete" disabled title="Delete (Del)&#10;Deletes the chosen node or link" aria-keyshortcuts="Delete">Delete</button>
       <button id="graph-out" aria-label="Zoom out" title="Zoom out (mouse wheel)">−</button>
       <button id="graph-in" aria-label="Zoom in" title="Zoom in (mouse wheel)">+</button>
@@ -246,6 +250,7 @@
         <dl>
           <dt>Edit</dt><dd>Click a node, and use its fields for names, positions, rotations and colors</dd>
           <dt>Add</dt><dd>“New” adds a material, or an assembly or boolean shape with the chosen object</dd>
+          <dt>Import</dt><dd>“Import” adds objects of another 3MF file, with everything that they use</dd>
           <dt>Delete</dt><dd>Click a node and press <kbd>Del</kbd></dd>
           <dt>Undo</dt><dd><kbd>Ctrl+Z</kbd>, and <kbd>Ctrl+Y</kbd> to redo</dd>
         </dl>
@@ -310,6 +315,16 @@
     <label>File name <input id="save-as-name" type="text" required autocomplete="off" spellcheck="false"></label>
     <p id="save-as-place">The browser saves it where it saves downloads.</p>
     <div class="actions"><button type="button" id="save-as-cancel">Cancel</button><button value="save">Save</button></div>
+  </form>
+</dialog>
+<dialog id="import-objects" class="question" aria-labelledby="import-title">
+  <form method="dialog">
+    <h2 id="import-title">Import objects</h2>
+    <p id="import-name"></p>
+    <label id="import-all-label"><input id="import-all" type="checkbox"> All</label>
+    <ul id="import-list"></ul>
+    <label title="At their places in the other build, next to everything that is there"><input id="import-items" type="checkbox" checked> Also add them to the build</label>
+    <div class="actions"><button value="" formnovalidate>Cancel</button><button id="import-accept" value="save">Import</button></div>
   </form>
 </dialog>
 <dialog id="losses" class="question" aria-labelledby="losses-title">
