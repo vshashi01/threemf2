@@ -35,6 +35,11 @@ struct Settings {
     // Where the origin of the file is. `w` is the length of the axes there in pixels
     origin: vec4f,
     grid_color: vec4f,
+    // The center of the floor of the build platform. `w` is the height
+    platform_center: vec4f,
+    // Half of its size, and the radius of its corners
+    platform_size: vec4f,
+    platform_color: vec4f,
     // What to draw, one of the constants below
     output: u32,
     // Which surfaces to draw, one of the constants below

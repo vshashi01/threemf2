@@ -51,10 +51,21 @@ button:hover, .button:hover { background: var(--hover); }
 :focus-visible, .button:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
 label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 #section-settings { display: inline-flex; align-items: center; gap: 8px; }
+#platform-settings { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+input[type="number"] {
+  font: inherit;
+  color: inherit;
+  width: 80px;
+  padding: 4px 6px;
+  border: 1px solid var(--control-line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+input[type="number"]:invalid { border-color: var(--error); outline-color: var(--error); }
 main { display: flex; flex: 1; min-height: 0; }
 #content { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 #view-area { position: relative; flex: 1; min-height: 0; overflow: hidden; }
-.shows-layers .scene-only { display: none; }
+.shows-layers .scene-only, .shows-object .platform { display: none !important; }
 #layers {
   display: grid;
   gap: 8px;

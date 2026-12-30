@@ -11,6 +11,7 @@ mod error;
 mod layers;
 mod objects;
 mod open_edges;
+mod platform;
 mod renderer;
 mod scene_data;
 mod surface;
@@ -24,6 +25,7 @@ pub use layers::{
     LayerData, LayerKind, LayerView, LegendEntry, LineColors, has_slices, has_toolpaths,
 };
 pub use objects::{ObjectInfo, ObjectKind, list_objects};
+pub use platform::{Platform, PlatformOrigin, PlatformShape};
 pub use renderer::{Renderer, Section, Settings, request_device};
 pub use scene_data::{SceneBounds, SceneBox, SceneData};
 pub use surface::ShaderSurface;

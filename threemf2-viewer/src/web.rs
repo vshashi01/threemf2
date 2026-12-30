@@ -3,15 +3,17 @@
 use std::io::Cursor;
 
 use glam::{Vec2, Vec3};
+use threemf2::model::domain::model::Unit;
 use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::Scene;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
 use crate::{
-    Camera, Error, LayerData, LayerKind, LineColors, NodeRole, ObjectInfo, ObjectTree, Renderer,
-    SceneBounds, SceneBox, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface,
-    has_slices, has_toolpaths, list_objects, request_device,
+    Camera, Error, LayerData, LayerKind, LineColors, NodeRole, ObjectInfo, ObjectTree, Platform,
+    PlatformOrigin, PlatformShape, Renderer, SceneBounds, SceneBox, SceneData, Section, Selection,
+    SelectionMode, Settings, ShaderSurface, has_slices, has_toolpaths, list_objects,
+    request_device,
 };
 
 /// A strong blue, which is easy to tell from the default color of meshes.
@@ -49,6 +51,10 @@ pub struct Viewer {
     /// The normal and position of the section view.
     section: Option<([f32; 3], f32)>,
     is_section_filled: bool,
+    /// The build platform in millimeters.
+    platform: Option<Platform>,
+    /// Whether a single object is shown, in its own coordinates.
+    shows_object: bool,
     perspective: bool,
     /// Whether everything was fitted into the view, and it was not moved or zoomed since.
     is_fitted: bool,
@@ -117,6 +123,8 @@ impl Viewer {
             layers: None,
             section: None,
             is_section_filled: true,
+            platform: None,
+            shows_object: false,
             perspective: false,
             is_fitted: true,
             settings: Settings {
@@ -151,6 +159,7 @@ impl Viewer {
         let scene = Scene::from_package(package).map_err(Error::Package)?;
         let data = SceneData::new(&scene, &[])?;
         drop(scene);
+        self.shows_object = false;
         self.show(&data).await
     }
 
@@ -168,6 +177,7 @@ impl Viewer {
         let scene = object.scene(package)?;
         let data = SceneData::new(&scene, &[])?;
         drop(scene);
+        self.shows_object = true;
         self.show(&data).await
     }
 
@@ -270,6 +280,7 @@ impl Viewer {
         self.package = None;
         self.objects.clear();
         self.camera = None;
+        self.shows_object = false;
         self.show(&data).await
     }
 
@@ -562,6 +573,72 @@ impl Viewer {
         self.settings.grid_color = enable.then_some(GRID_COLOR);
     }
 
+    /// Shows a build platform with its floor on the XY plane through the origin, except in `showObject`.
+    ///
+    /// The shape is `cuboid`, `rounded` for round corners, or `cylinder`, whose diameter is the width. All sizes
+    /// are in millimeters, whatever unit the file has. The origin is in the center of the floor or at its corner
+    /// with the smallest coordinates.
+    #[wasm_bindgen(js_name = setPlatform)]
+    pub fn set_platform(
+        &mut self,
+        shape: &str,
+        width: f32,
+        depth: f32,
+        height: f32,
+        corner_radius: f32,
+        is_centered: bool,
+    ) -> Result<(), JsValue> {
+        let shape = match shape {
+            "cuboid" => PlatformShape::Cuboid { width, depth },
+            "rounded" => PlatformShape::RoundedCuboid {
+                width,
+                depth,
+                corner_radius,
+            },
+            "cylinder" => PlatformShape::Cylinder { diameter: width },
+            _ => return Err(JsError::new("the shape is not cuboid, rounded or cylinder").into()),
+        };
+        let platform = Platform {
+            shape,
+            height,
+            origin: if is_centered {
+                PlatformOrigin::Center
+            } else {
+                PlatformOrigin::Corner
+            },
+        };
+        if !platform.is_valid() {
+            return Err(JsError::new("the sizes of the platform are not positive numbers").into());
+        }
+        self.platform = Some(platform);
+        self.update_platform();
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = clearPlatform)]
+    pub fn clear_platform(&mut self) {
+        self.platform = None;
+        self.update_platform();
+    }
+
+    /// Shows the whole build platform, together with the model.
+    #[wasm_bindgen(js_name = fitPlatform)]
+    pub fn fit_platform(&mut self) {
+        let aspect_ratio = self.aspect_ratio();
+        let shown = self.camera.as_mut().zip(self.settings.platform);
+        let Some((camera, platform)) = shown else {
+            return;
+        };
+        let Some(bounds) = self.bounds else {
+            return;
+        };
+        let (min, max) = platform.bounds();
+        let (min, max) = (min - bounds.center(), max - bounds.center());
+        let half_size = bounds.half_size();
+        camera.fit_box(min.min(-half_size), max.max(half_size), aspect_ratio);
+        self.is_fitted = false;
+    }
+
     /// Returns whether something that is shown is a support.
     #[wasm_bindgen(js_name = hasSupports)]
     pub fn has_supports(&self) -> bool {
@@ -615,6 +692,7 @@ impl Viewer {
     /// Shows slices or toolpaths, all of them at first.
     fn show_layers(&mut self, data: &LayerData) -> Result<(), JsValue> {
         self.renderer.set_layers(data)?;
+        self.shows_object = false;
         self.tree = ObjectTree::default();
         self.boxes.clear();
         self.set_layers(0, usize::MAX);
@@ -642,6 +720,7 @@ impl Viewer {
         self.is_fitted = true;
         self.bounds = Some(*bounds);
         self.update_section();
+        self.update_platform();
         self.selection = Selection {
             only_selected: self.selection.only_selected,
             ..Default::default()
@@ -654,6 +733,24 @@ impl Viewer {
             is_filled: self.is_section_filled,
             ..Section::new(&bounds, normal, position)
         });
+    }
+
+    /// Objects have coordinates of their own, which say nothing about their place on the platform.
+    fn update_platform(&mut self) {
+        let platform = self.platform.filter(|_| !self.shows_object);
+        let unit = self
+            .package
+            .as_ref()
+            .and_then(|package| package.root.unit.as_ref());
+        let millimeters = match unit {
+            Some(Unit::Micron) => 0.001,
+            Some(Unit::Millimeter) | None => 1.0,
+            Some(Unit::Centimeter) => 10.0,
+            Some(Unit::Inch) => 25.4,
+            Some(Unit::Foot) => 304.8,
+            Some(Unit::Meter) => 1000.0,
+        };
+        self.settings.platform = platform.map(|platform| platform.scaled(1.0 / millimeters));
     }
 
     fn configure(&self) {

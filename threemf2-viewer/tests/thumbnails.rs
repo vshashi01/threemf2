@@ -21,7 +21,8 @@ use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2_thumbnail::{Bounds, Scene, ThumbnailConfig, ThumbnailGenerator, from_fn};
 use threemf2_viewer::{
-    Camera, Error, Renderer, SceneData, Section, Selection, Settings, ShaderSurface, request_device,
+    Camera, Error, Platform, PlatformOrigin, PlatformShape, Renderer, SceneData, Section,
+    Selection, Settings, ShaderSurface, request_device,
 };
 
 const SIZE: u32 = 256;
@@ -1450,5 +1451,132 @@ fn test_axes_and_grid() {
             "{without:?} {with:?}"
         );
         assert!(with[2] > 100, "{with:?}");
+    });
+}
+
+/// The outline and the floor are where the sizes say, and the model covers the floor
+#[test]
+fn test_platforms() {
+    let package = package(None, |model| {
+        add_mesh(model, cuboid([10.0, 10.0, 0.0], [20.0, 20.0, 10.0]))
+    });
+    let data = SceneData::new(&Scene::from_package(&package).unwrap(), &[]).unwrap();
+    let center = data.bounds().center();
+    let rounded = PlatformShape::RoundedCuboid {
+        width: 100.0,
+        depth: 60.0,
+        corner_radius: 20.0,
+    };
+    let shapes = [
+        (
+            "cuboid",
+            PlatformShape::Cuboid {
+                width: 100.0,
+                depth: 60.0,
+            },
+        ),
+        ("rounded", rounded),
+        ("cylinder", PlatformShape::Cylinder { diameter: 100.0 }),
+    ];
+    let background = [245; 3];
+    let line = [200, 0, 0];
+
+    with_renderer(|renderer| {
+        pollster::block_on(renderer.set_scene(&data)).unwrap();
+        for (name, shape) in shapes {
+            for origin in [PlatformOrigin::Corner, PlatformOrigin::Center] {
+                let platform = Platform {
+                    shape,
+                    height: 80.0,
+                    origin,
+                };
+                let settings = Settings {
+                    platform: Some(platform),
+                    platform_color: line,
+                    ..Default::default()
+                };
+                let (min, max) = platform.bounds();
+                let mut camera = Camera::new(&data);
+                let mut draw = |yaw, pitch, perspective, settings: &Settings, name: &str| {
+                    camera.set_perspective(perspective);
+                    camera.set_angles(yaw, pitch);
+                    camera.fit_box(min - center, max - center, 1.0);
+                    let image = renderer
+                        .render_to_pixels([SIZE; 2], &camera, settings)
+                        .unwrap();
+                    save(&format!("platform-{name}-{origin:?}"), &image);
+                    image
+                };
+
+                // From the top, 110 units are visible, with the center of the platform in the middle
+                let top = draw(90.0, 90.0, false, &settings, &format!("{name}-top"));
+                let middle = 0.5 * (min + max);
+                let at = |x: f32, y: f32| {
+                    let [x, y] = [x - middle.x, y - middle.y];
+                    color_at(&top, 0.5 + x / 110.0, 0.5 - y / 110.0)
+                };
+                let floor = at(middle.x + 25.0, middle.y);
+                assert!(floor != background && floor[1] > 150, "{name}: {floor:?}");
+                assert_eq!(at(max.x + 2.0, middle.y), background, "{name}");
+                assert_eq!(at(middle.x, max.y + 2.0), background, "{name}");
+                let corner = at(max.x - 3.0, max.y - 3.0);
+                assert_eq!(corner == background, name != "cuboid", "{name}: {corner:?}");
+                // The corners of the cuboid are less round than the cylinder
+                let corner = at(max.x - 10.0, max.y - 10.0);
+                assert_eq!(corner == background, name == "cylinder", "{name}");
+
+                // Half of the outline is in front of the model, but thin
+                for perspective in [false, true] {
+                    let plain = draw(120.0, 30.0, perspective, &Settings::default(), "plain");
+                    let view = format!("{name}-{perspective}");
+                    let image = draw(120.0, 30.0, perspective, &settings, &view);
+                    let pixels = plain.as_chunks::<4>().0.iter();
+                    let (mut on_model, mut lines) = (0, 0);
+                    for (a, b) in pixels.zip(image.as_chunks::<4>().0) {
+                        lines += (b[..3] == line) as u32;
+                        on_model += (a[..3] != background && a != b && b[..3] != line) as u32;
+                    }
+                    println!("{view}, {origin:?}: {lines} on lines, {on_model} on the model");
+                    assert!(lines > 700);
+                    assert_eq!(on_model, 0);
+                }
+            }
+        }
+
+        // From the inside, with most of it behind the camera
+        let settings = Settings {
+            platform: Some(Platform {
+                shape: rounded,
+                height: 80.0,
+                origin: PlatformOrigin::Corner,
+            }),
+            platform_color: line,
+            ..Default::default()
+        };
+        let mut camera = Camera::new(&data);
+        camera.set_perspective(true);
+        camera.set_angles(90.0, 5.0);
+        camera.fit(1.0);
+        let image = renderer
+            .render_to_pixels([SIZE; 2], &camera, &settings)
+            .unwrap();
+        save("platform-inside", &image);
+        // The floor in front of the model
+        assert!(color_at(&image, 0.5, 0.98) != background);
+
+        let wrong = Settings {
+            platform: Some(Platform {
+                shape: PlatformShape::Cylinder { diameter: f32::NAN },
+                height: 80.0,
+                origin: PlatformOrigin::Corner,
+            }),
+            ..Default::default()
+        };
+        let [wrong, plain] = [wrong, Settings::default()].map(|settings| {
+            renderer
+                .render_to_pixels([SIZE; 2], &camera, &settings)
+                .unwrap()
+        });
+        assert!(wrong == plain);
     });
 }

@@ -25,6 +25,8 @@ pub struct Camera {
     height: f32,
     perspective: bool,
     bounds: SceneBounds,
+    /// How far from the center of the scene there is something to look at.
+    reach: f32,
 }
 
 /// The camera as the shaders see it.
@@ -65,6 +67,7 @@ impl Camera {
             height: 1.0,
             perspective: false,
             bounds: *bounds,
+            reach: bounds.radius(),
         }
     }
 
@@ -97,15 +100,14 @@ impl Camera {
     /// Moves the scene in the image, by fractions of the height of the image.
     pub fn pan(&mut self, right: f32, up: f32) {
         let [x, y, _] = axes(self.yaw, self.pitch);
-        let limit = Vec3::splat(4.0 * self.bounds.radius());
+        let limit = Vec3::splat(4.0 * self.reach);
         self.target = (self.target - (x * right + y * up) * self.height).clamp(-limit, limit);
     }
 
     /// Makes everything larger by a factor. The given point of the image stays where it is: (0, 0) is
     /// the middle, and 1 is the height of the image.
     pub fn zoom(&mut self, factor: f32, around: Vec2) {
-        let radius = self.bounds.radius();
-        let height = (self.height / factor).clamp(radius * 1e-4, radius * 40.0);
+        let height = (self.height / factor).clamp(self.bounds.radius() * 1e-4, self.reach * 40.0);
         let moved = around * (1.0 - self.height / height);
         self.height = height;
         self.pan(moved.x, moved.y);
@@ -129,11 +131,13 @@ impl Camera {
         }
     }
 
-    /// Shows a box from the current angles, given by its corners relative to the center of the scene.
+    /// Shows a box from the current angles, given by its corners relative to the center of the scene. It can be
+    /// larger than the scene.
     pub fn fit_box(&mut self, min: Vec3, max: Vec3, aspect_ratio: f32) {
         let axes = axes(self.yaw, self.pitch);
         let size = axes.map(|axis| axis.abs().dot(max - min));
         self.target = 0.5 * (min + max);
+        self.reach = self.reach.max(min.abs().max(max.abs()).length());
         self.height = size[1].max(size[0] / aspect_ratio) * (1.0 + 2.0 * PADDING);
         if self.perspective {
             self.height += size[2] * TAN_HALF_FOV;

@@ -43,6 +43,17 @@ size at every zoom, and are faint behind other things. **Grid** adds an endless 
 Its cells are 1, 10, 100 and so on units wide, depending on the zoom. In JavaScript, use `setAxes(enable)` and
 `setGrid(enable)`. In Rust, use `Settings::origin_axes` and `Settings::grid_color`, which are off by default.
 
+## Build platform
+
+**Platform** shows the space that a printer can fill: a cuboid, one with round upright edges, or a cylinder. Its floor is on
+the XY plane through the origin of the file, which is at the front left corner or in the center of the floor. The sizes
+are in millimeters, also for files in other units, and the browser remembers them. Objects as stored are shown without
+it, because they have no place on the platform.
+
+In JavaScript, use `setPlatform(shape, width, depth, height, cornerRadius, isCentered)` with `cuboid`, `rounded` or
+`cylinder` (whose diameter is the width), `clearPlatform()` and `fitPlatform()`. In Rust, use `Settings::platform`, whose
+sizes are in the unit of the file.
+
 The page is light or dark like the system, unless another theme is chosen in the bar.
 
 ## Modes

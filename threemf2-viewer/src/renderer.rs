@@ -10,6 +10,7 @@ use wgpu::util::DeviceExt;
 use crate::Error;
 use crate::camera::{Camera, CameraUniform};
 use crate::layers::{CopyRanges, LayerData, LayerKind, LayerView};
+use crate::platform::Platform;
 use crate::scene_data::{Draw, SceneBounds, SceneData};
 use crate::surface::ShaderSurface;
 use crate::tree::{ObjectTree, Selection};
@@ -50,6 +51,8 @@ const MAX_PIXELS: u64 = 1 << 25;
 const BOX_VERTICES: u32 = 36;
 /// The vertices of an arrow, see `shaders/guides.wgsl`.
 const AXIS_VERTICES: u32 = 16 * 12;
+/// The vertices of the lines around the build platform: two outlines and four upright edges.
+const PLATFORM_VERTICES: u32 = (2 * 4 * 25 + 4) * 6;
 
 /// How to draw a scene. The defaults are those of the thumbnails.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,6 +80,9 @@ pub struct Settings {
     /// Draws an endless grid on the XY plane through the origin in this color. Its cells are 1, 10, 100 and so on
     /// units wide, depending on the zoom.
     pub grid_color: Option<[u8; 3]>,
+    /// Draws the edges and the floor of a build platform, unless it has [wrong sizes](Platform::is_valid).
+    pub platform: Option<Platform>,
+    pub platform_color: [u8; 3],
     /// Draws the objects with the colors of the model.
     pub model_colors: bool,
     /// Draws the edges of meshes. Other kinds of objects have none.
@@ -110,6 +116,8 @@ impl Default for Settings {
             open_edge_color: None,
             origin_axes: None,
             grid_color: None,
+            platform: None,
+            platform_color: [70, 130, 180],
             model_colors: true,
             wireframe: false,
             surface: true,
@@ -203,6 +211,9 @@ struct Globals {
     /// Where the origin is, with the length of the axes in pixels in `w`.
     origin: Vec4,
     grid_color: Vec4,
+    platform_center: Vec4,
+    platform_size: Vec4,
+    platform_color: Vec4,
     output: u32,
     layer: u32,
     opacity: f32,
@@ -214,6 +225,10 @@ struct Globals {
 
 impl Globals {
     fn new(camera: &Camera, size: [u32; 2], smoothing: u32, settings: &Settings) -> Self {
+        let [platform_center, platform_size] =
+            settings.platform.map_or([Vec4::ZERO; 2], |platform| {
+                platform.uniform(camera.origin())
+            });
         Self {
             camera: camera.uniform(size[0], size[1]),
             size: size.map(|size| size as f32),
@@ -232,6 +247,9 @@ impl Globals {
                 .origin()
                 .extend(settings.origin_axes.unwrap_or(0.0) * smoothing as f32),
             grid_color: settings.grid_color.map_or(Vec4::ZERO, color),
+            platform_center,
+            platform_size,
+            platform_color: color(settings.platform_color),
             output: 0,
             layer: 0,
             opacity: settings.opacity.clamp(0.05, 0.95),
@@ -285,11 +303,13 @@ struct Pipelines {
     surfaces: [[OnceCell<wgpu::RenderPipeline>; 2]; 5],
 }
 
-/// The pipelines for the axes and the grid.
+/// The pipelines for the axes, the grid and the build platform.
 struct GuidePipelines {
     axes: wgpu::RenderPipeline,
     covered_axes: wgpu::RenderPipeline,
     grid: wgpu::RenderPipeline,
+    platform: wgpu::RenderPipeline,
+    floor: wgpu::RenderPipeline,
 }
 
 /// How a pipeline changes the image.
@@ -808,18 +828,27 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
     }
 
-    /// Draws the axes and the grid.
+    /// Draws the axes, the grid and the build platform.
     fn draw_guides(&self, pass: &mut wgpu::RenderPass, settings: &Settings) {
         let scene = self.scene.as_ref().map(|scene| &scene.bind_groups[MAIN]);
         let layers = self.layers.as_ref().map(|layers| &layers.bind_group);
         let Some(bind_group) = scene.or(layers) else {
             return;
         };
-        if settings.origin_axes.is_none() && settings.grid_color.is_none() {
+        let has_platform = settings
+            .platform
+            .is_some_and(|platform| platform.is_valid());
+        if settings.origin_axes.is_none() && settings.grid_color.is_none() && !has_platform {
             return;
         }
         let pipelines = self.pipelines.guides();
         pass.set_bind_group(0, bind_group, &[]);
+        if has_platform {
+            pass.set_pipeline(&pipelines.floor);
+            pass.draw(0..3, 0..1);
+            pass.set_pipeline(&pipelines.platform);
+            pass.draw(0..PLATFORM_VERTICES, 0..1);
+        }
         if settings.origin_axes.is_some() {
             // The visible parts are drawn over the faint ones
             for pipeline in [&pipelines.covered_axes, &pipelines.axes] {
@@ -1225,6 +1254,12 @@ impl Pipelines {
                     Always,
                 ),
                 grid: pipeline(["vertex_grid", "fragment_grid"], Blending::Mixed, Less),
+                platform: pipeline(
+                    ["vertex_platform", "fragment_platform"],
+                    Blending::Solid,
+                    Less,
+                ),
+                floor: pipeline(["vertex_grid", "fragment_floor"], Blending::Mixed, Less),
             }
         })
     }

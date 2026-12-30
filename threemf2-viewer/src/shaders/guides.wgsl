@@ -165,3 +165,111 @@ fn fragment_grid(@builtin(position) position: vec4f) -> GuideOut {
     // Models often stand on the plane, and cover it there
     return GuideOut(vec4f(color, opacity), guide_depth(t + 2e-5 * far_plane()));
 }
+
+// ---- The build platform. All shapes are a rectangle with round corners, see `platform.rs`
+
+const FLOOR_OPACITY: f32 = 0.22;
+const OUTLINE_WIDTH: f32 = 1.5;
+
+// The straight parts of a round corner. Together with the straight side after it, these are its points.
+const CORNER_SEGMENTS: u32 = 24u;
+const CORNER_POINTS: u32 = CORNER_SEGMENTS + 1u;
+const RING_POINTS: u32 = 4u * CORNER_POINTS;
+
+fn ring_point(index: u32) -> vec2f {
+    let platform = globals.settings.platform_size;
+    let corner = (index / CORNER_POINTS) % 4u;
+    let angle = (f32(corner) + f32(index % CORNER_POINTS) / f32(CORNER_SEGMENTS)) * 1.5707963;
+    let side = array<vec2f, 4>(vec2f(1.0, 1.0), vec2f(-1.0, 1.0), vec2f(-1.0, -1.0), vec2f(1.0, -1.0))[corner];
+    return side * (platform.xy - platform.z) + platform.z * vec2f(cos(angle), sin(angle));
+}
+
+struct OutlineOut {
+    @builtin(position) position: vec4f,
+    @location(0) world: vec3f,
+}
+
+// Draws the outline of the floor and of the top, and four upright edges, with 6 vertices for each line.
+@vertex
+fn vertex_platform(@builtin(vertex_index) vertex: u32) -> OutlineOut {
+    let nothing = OutlineOut(NOWHERE, vec3f(0.0));
+    let center = globals.settings.platform_center;
+    let line = vertex / 6u;
+    var start: vec3f;
+    var end: vec3f;
+    if line < 2u * RING_POINTS {
+        let z = select(0.0, center.w, line >= RING_POINTS);
+        start = vec3f(ring_point(line % RING_POINTS), z);
+        end = vec3f(ring_point((line + 1u) % RING_POINTS), z);
+    } else {
+        // In the middle of the corners
+        let corner = ring_point((line - 2u * RING_POINTS) * CORNER_POINTS + CORNER_SEGMENTS / 2u);
+        start = vec3f(corner, 0.0);
+        end = vec3f(corner, center.w);
+    }
+    start += center.xyz;
+    end += center.xyz;
+
+    let camera = globals.camera;
+    if camera.eye.w != 0.0 {
+        // Only the part in front of the camera can be projected
+        let nearest = 0.1 * near_plane();
+        let a = dot(start - camera.eye.xyz, camera.forward.xyz);
+        let b = dot(end - camera.eye.xyz, camera.forward.xyz);
+        if max(a, b) <= nearest {
+            return nothing;
+        }
+        let cut = mix(start, end, (nearest - a) / select(b - a, 1.0, b == a));
+        if a < nearest {
+            start = cut;
+        } else if b < nearest {
+            end = cut;
+        }
+    }
+    let a = camera.clip_from_world * vec4f(start, 1.0);
+    let b = camera.clip_from_world * vec4f(end, 1.0);
+    let size = globals.settings.size;
+    let along = (b.xy / b.w - a.xy / a.w) * size;
+    let length = length(along);
+    if !(length > 0.0) {
+        return nothing;
+    }
+    let corner = array<vec2f, 6>(
+        vec2f(0.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
+        vec2f(0.0, -1.0), vec2f(1.0, 1.0), vec2f(0.0, 1.0),
+    )[vertex % 6u];
+    let direction = along / length;
+    // A little longer, to leave no gaps between the lines
+    let offset = vec2f(-direction.y, direction.x) * corner.y + direction * (corner.x * 2.0 - 1.0) * 0.5;
+    var position = mix(a, b, corner.x);
+    position = vec4f(
+        position.xy + offset * (OUTLINE_WIDTH * globals.settings.line_width / size) * position.w,
+        // The fragments have their own depth
+        0.5 * position.w,
+        position.w,
+    );
+    return OutlineOut(position, mix(start, end, corner.x));
+}
+
+@fragment
+fn fragment_platform(in: OutlineOut) -> GuideOut {
+    let t = dot(in.world - globals.camera.eye.xyz, globals.camera.forward.xyz);
+    return GuideOut(vec4f(globals.settings.platform_color.rgb, 1.0), guide_depth(t));
+}
+
+@fragment
+fn fragment_floor(@builtin(position) position: vec4f) -> GuideOut {
+    let ray = pixel_ray(position);
+    let center = globals.settings.platform_center;
+    let platform = globals.settings.platform_size;
+    let t = (center.z - ray.origin.z) / ray.direction.z;
+    let p = ray.origin.xy + ray.direction.xy * t - center.xy;
+    // The distance from the outline, negative inside
+    let beyond = abs(p) - platform.xy + platform.z;
+    let distance = length(max(beyond, vec2f(0.0))) + min(max(beyond.x, beyond.y), 0.0) - platform.z;
+    if ray.direction.z == 0.0 || (globals.camera.eye.w != 0.0 && t <= 0.0) || !(distance < 0.0) {
+        discard;
+    }
+    // Models often stand on the floor, and cover it there
+    return GuideOut(vec4f(globals.settings.platform_color.rgb, FLOOR_OPACITY), guide_depth(t + 2e-5 * far_plane()));
+}

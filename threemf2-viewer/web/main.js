@@ -110,6 +110,7 @@ async function show(name, load, isNew = true) {
     // The canvas still has what was shown before
     canvas.classList.add("outdated");
   }
+  document.body.classList.toggle("shows-object", element("mode").value === "objects");
   showTree();
   showLayers();
   // The tree leaves less space than there was before
@@ -530,6 +531,68 @@ element("section-flip").addEventListener("change", updateSection);
 element("section-filled").addEventListener("change", ({ target }) => {
   change((viewer) => viewer.setSectionFilled(target.checked));
 });
+
+// ---- The build platform
+
+const platformInputs = ["width", "depth", "height", "radius", "origin"];
+const platformInput = (name) => element(`platform-${name}`);
+
+/// Shows the platform with the sizes that were entered. Wrong ones are marked, and change nothing.
+function updatePlatform() {
+  const shape = element("platform").value;
+  element("platform-settings").hidden = !shape;
+  element("platform-width-name").textContent = shape === "cylinder" ? "Diameter" : "Width";
+  // What is hidden must not be checked
+  for (const [name, isUsed] of [["depth", shape !== "cylinder"], ["radius", shape === "rounded"]]) {
+    element(`platform-${name}-label`).hidden = !isUsed;
+    platformInput(name).disabled = !isUsed;
+  }
+  if (!shape) {
+    change((viewer) => viewer.clearPlatform());
+  } else if (element("platform-settings").checkValidity()) {
+    const [width, depth, height, radius] = platformInputs.map((name) => Number(platformInput(name).value));
+    const isCentered = platformInput("origin").value === "center";
+    change((viewer) => viewer.setPlatform(shape, width, depth, height, radius, isCentered));
+  } else {
+    return;
+  }
+  const values = platformInputs.map((name) => [name, platformInput(name).value]);
+  try {
+    localStorage.setItem("platform", JSON.stringify({ shape, ...Object.fromEntries(values) }));
+  } catch {
+    // It is only used until the page is closed then
+  }
+}
+
+try {
+  const stored = JSON.parse(localStorage.getItem("platform")) ?? {};
+  for (const name of platformInputs) {
+    if (stored[name]) platformInput(name).value = stored[name];
+  }
+  element("platform").value = stored.shape ?? "";
+} catch {
+  // Nothing useful was stored
+}
+// Lists have no choice for something else that was stored
+for (const list of [element("platform"), platformInput("origin")]) {
+  if (list.selectedIndex < 0) list.selectedIndex = 0;
+}
+let isCylinder = element("platform").value === "cylinder";
+updatePlatform();
+
+element("platform").addEventListener("change", ({ target }) => {
+  if (target.value && isCylinder !== (target.value === "cylinder")) {
+    // Where the origin usually is
+    isCylinder = !isCylinder;
+    platformInput("origin").value = isCylinder ? "center" : "corner";
+  }
+  updatePlatform();
+  // It can be much larger than the model
+  if (target.value) change((viewer) => viewer.fitPlatform());
+});
+platformInputs.forEach((name) => platformInput(name).addEventListener("input", updatePlatform));
+element("platform-fit").addEventListener("click", () => change((viewer) => viewer.fitPlatform()));
+element("platform-settings").addEventListener("submit", (event) => event.preventDefault());
 
 // ---- Light and dark
 
