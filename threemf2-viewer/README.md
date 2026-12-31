@@ -67,7 +67,7 @@ default, and `Settings::grid_unit`.
 
 **Work in** in the settings chooses the unit for all lengths that the page shows or takes: micron, millimeter, centimeter,
 inch, foot or meter, which are those of 3MF. It is the one of the file unless another one is chosen, and the browser
-remembers it. Sizes, positions, layers, the ruler, the scale, the grid and the build platform follow it.
+remembers it. The symbol below the view cube shows the current one, and a click on it opens the setting. Sizes, positions, layers, the ruler, the scale, the grid and the build platform follow it.
 
 This only changes the page. The file keeps its unit, and entered positions are converted to it. Only new projects get the
 chosen unit.

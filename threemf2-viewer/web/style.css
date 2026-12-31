@@ -385,6 +385,20 @@ canvas { position: absolute; width: 100%; height: 100%; touch-action: none; curs
   user-select: none;
   cursor: pointer;
 }
+#view-unit {
+  position: absolute;
+  /* Centered below the cube, in the room for its corners */
+  top: 136px;
+  right: 75px;
+  transform: translateX(50%);
+  padding: 2px 8px;
+  font-size: 12px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel);
+}
+#view-unit:hover { border-color: var(--control-line); }
+#view-cube[hidden] + #view-unit, .outdated ~ #view-unit { display: none; }
 #details {
   position: absolute;
   right: 12px;

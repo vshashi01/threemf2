@@ -2118,6 +2118,7 @@ let unit = createUnit(fileUnit);
 function updateUnit() {
   unit = createUnit(fileUnit, element("unit").value);
   element("unit").options[0].text = `As in the file (${createUnit(fileUnit).symbol})`;
+  showUnit();
   showPlatformSizes();
   if (layerHeights.length > 0) showLayerHeight();
   showGraphInfo();
@@ -2126,6 +2127,19 @@ function updateUnit() {
     viewer.setGridUnit(size);
     showDetails(viewer);
   });
+}
+
+/// Shows the unit below the view cube.
+function showUnit() {
+  const button = element("view-unit");
+  const list = element("unit");
+  // Without the symbol, which the button has
+  const nameOf = (option) => option.text.replace(/ \(.*/, "");
+  const names = [...list.options].slice(1);
+  const name = nameOf(names.find(({ text }) => text.endsWith(`(${unit.symbol})`)));
+  button.textContent = unit.symbol;
+  button.title = `Unit: ${name}${list.value ? "" : ", as in the file"}\nAll lengths are in this unit. Click to choose another one`;
+  button.ariaLabel = `Unit: ${name}. Choose another one`;
 }
 
 function setFileUnit(name) {
@@ -2141,8 +2155,13 @@ try {
 // Something else may have been stored
 if (element("unit").selectedIndex < 0) element("unit").value = "";
 unit = createUnit(fileUnit, element("unit").value);
+showUnit();
 change((viewer) => viewer.setGridUnit(unit.size));
 
+element("view-unit").addEventListener("click", () => {
+  showSettings(true);
+  element("unit").focus();
+});
 element("unit").addEventListener("change", ({ target }) => {
   updateUnit();
   try {
