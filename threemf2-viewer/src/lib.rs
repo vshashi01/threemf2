@@ -45,7 +45,7 @@ pub use layers::{
 pub use objects::{Counts, ObjectInfo, ObjectKind, list_objects};
 pub use platform::{Platform, PlatformOrigin, PlatformShape};
 pub use problems::list_problems;
-pub use project::{Project, ProjectOrigin, ProjectPlatform, ProjectResource};
+pub use project::{Project, ProjectOrigin, ProjectPlatform, ProjectResource, ProjectSettings};
 pub use renderer::{
     DirectionKind, Renderer, Section, Settings, SurfaceDirection, SurfacePoint, request_device,
 };

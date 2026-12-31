@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 use std::io::{Cursor, Read, Write};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use threemf2::model::domain::model::Unit;
 use threemf2::package::{ReadLimits, ThreemfPackage};
 use zip::result::ZipError;
@@ -33,10 +33,20 @@ const RESOURCES: &str = "resources/";
 pub struct Project {
     /// The package that is worked on, and that becomes the finished 3MF file.
     pub content: ThreemfPackage,
-    /// The unit to work in, or `None` for the one of the package.
-    pub unit: Option<Unit>,
-    pub platform: Option<ProjectPlatform>,
+    pub settings: ProjectSettings,
     resources: Vec<ProjectResource>,
+}
+
+/// How a project is worked on. Nothing of it is in the finished 3MF file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectSettings {
+    /// The unit to work in, or `None` for the one of the package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(serialize_with = "write_unit", deserialize_with = "read_unit")]
+    pub unit: Option<Unit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<ProjectPlatform>,
 }
 
 /// A file that was imported into a project.
@@ -91,10 +101,7 @@ pub enum ProjectOrigin {
 #[serde(deny_unknown_fields)]
 struct Manifest {
     version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    unit: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    platform: Option<ProjectPlatform>,
+    settings: ProjectSettings,
     resources: Vec<ManifestResource>,
 }
 
@@ -117,8 +124,7 @@ impl Project {
     pub fn new(content: ThreemfPackage) -> Self {
         Self {
             content,
-            unit: None,
-            platform: None,
+            settings: ProjectSettings::default(),
             resources: Vec::new(),
         }
     }
@@ -143,8 +149,24 @@ impl Project {
         Ok(id)
     }
 
+    /// Removes the resources that were added last, so that only `count` are left.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn truncate_resources(&mut self, count: usize) {
+        self.resources.truncate(count);
+    }
+
     /// Returns whether this is a project file, and not a 3MF file for example. It can still be damaged.
     pub fn is_project(file: &[u8]) -> bool {
+        // An incomplete project would otherwise be taken for the 3MF file inside of it, which can still be complete. The
+        // name of the first file comes after 30 bytes
+        if file.starts_with(b"PK\x03\x04")
+            && file
+                .get(30..)
+                .is_some_and(|rest| rest.starts_with(MANIFEST.as_bytes()))
+        {
+            return true;
+        }
+        // Another program may have written the files in another order
         ZipArchive::new(Cursor::new(file)).is_ok_and(|archive| {
             archive.index_for_name(MANIFEST).is_some() && archive.index_for_name(CONTENT).is_some()
         })
@@ -152,7 +174,7 @@ impl Project {
 
     /// Writes the project as a file. The package loses what [`list_losses`](crate::list_losses) tells.
     pub fn write(&self) -> Result<Vec<u8>, Error> {
-        if let Some(platform) = &self.platform {
+        if let Some(platform) = &self.settings.platform {
             platform.check()?;
         }
         let resources = self.resources.iter().map(|resource| ManifestResource {
@@ -162,8 +184,7 @@ impl Project {
         });
         let manifest = Manifest {
             version: VERSION,
-            unit: self.unit.as_ref().map(|unit| unit_name(unit).into()),
-            platform: self.platform,
+            settings: self.settings.clone(),
             resources: resources.collect(),
         };
         let manifest = serde_json::to_vec_pretty(&manifest).map_err(invalid)?;
@@ -228,10 +249,7 @@ impl Project {
             return Err(Error::Project("there is no version 0".into()));
         }
         let manifest: Manifest = serde_json::from_slice(&manifest).map_err(invalid)?;
-        let unit = manifest.unit.map(|name| {
-            unit_with_name(&name).ok_or_else(|| Error::Project(format!("there is no unit {name}")))
-        });
-        if let Some(platform) = &manifest.platform {
+        if let Some(platform) = &manifest.settings.platform {
             platform.check()?;
         }
 
@@ -251,8 +269,7 @@ impl Project {
         }
         Ok(Self {
             content,
-            unit: unit.transpose()?,
-            platform: manifest.platform,
+            settings: manifest.settings,
             resources,
         })
     }
@@ -300,6 +317,19 @@ impl ProjectPlatform {
         }
         Ok(())
     }
+}
+
+fn write_unit<S: Serializer>(unit: &Option<Unit>, serializer: S) -> Result<S::Ok, S::Error> {
+    unit.as_ref().map(unit_name).serialize(serializer)
+}
+
+fn read_unit<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Unit>, D::Error> {
+    let Some(name) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let unit = unit_with_name(&name);
+    unit.map(Some)
+        .ok_or_else(|| serde::de::Error::custom(format!("there is no unit {name}")))
 }
 
 fn invalid(error: impl std::fmt::Display) -> Error {

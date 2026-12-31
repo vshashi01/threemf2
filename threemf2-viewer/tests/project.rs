@@ -7,12 +7,12 @@ use pretty_assertions::assert_eq;
 use threemf2::model::domain::model::Unit;
 use threemf2::package::{ReadLimits, ThreemfPackage};
 use threemf2_viewer::{
-    Error, Project, ProjectOrigin, ProjectPlatform, empty_package, save_package,
+    Error, Project, ProjectOrigin, ProjectPlatform, ProjectSettings, empty_package, save_package,
 };
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-const EMPTY: &str = r#"{ "version": 1, "resources": [] }"#;
+const EMPTY: &str = r#"{ "version": 1, "settings": {}, "resources": [] }"#;
 
 fn sample(name: &str) -> Vec<u8> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../threemf2-tests/tests/data");
@@ -87,8 +87,7 @@ fn test_everything_is_in_the_file() {
         ),
     ] {
         let mut project = Project::new(package.clone());
-        project.unit = unit;
-        project.platform = platform;
+        project.settings = ProjectSettings { unit, platform };
         project.add_resource("part.3mf", source.clone()).unwrap();
         project.add_resource("Süß/名.STL", vec![0; 100]).unwrap();
         project.add_resource("no extension", Vec::new()).unwrap();
@@ -97,8 +96,7 @@ fn test_everything_is_in_the_file() {
         assert!(Project::is_project(&file));
         let read = Project::read(&file).unwrap();
         assert!(read.content == project.content);
-        assert_eq!(read.unit, project.unit);
-        assert_eq!(read.platform, project.platform);
+        assert_eq!(read.settings, project.settings);
         assert_eq!(read.resources(), project.resources());
         // Nothing changes when it is saved again
         assert_eq!(
@@ -111,8 +109,8 @@ fn test_everything_is_in_the_file() {
 #[test]
 fn test_files_in_the_archive() {
     let mut project = Project::new(empty_package(Unit::Millimeter).unwrap());
-    project.unit = Some(Unit::Inch);
-    project.platform = Some(ProjectPlatform::RoundedCuboid {
+    project.settings.unit = Some(Unit::Inch);
+    project.settings.platform = Some(ProjectPlatform::RoundedCuboid {
         width: 250.0,
         depth: 210.0,
         height: 200.0,
@@ -133,14 +131,16 @@ fn test_files_in_the_archive() {
     // Projects that were saved depend on this. Any change needs a new version
     let expected = r#"{
   "version": 1,
-  "unit": "inch",
-  "platform": {
-    "shape": "roundedCuboid",
-    "width": 250.0,
-    "depth": 210.0,
-    "height": 200.0,
-    "cornerRadius": 20.0,
-    "origin": "corner"
+  "settings": {
+    "unit": "inch",
+    "platform": {
+      "shape": "roundedCuboid",
+      "width": 250.0,
+      "depth": 210.0,
+      "height": 200.0,
+      "cornerRadius": 20.0,
+      "origin": "corner"
+    }
   },
   "resources": [
     {
@@ -171,7 +171,7 @@ fn test_same_file_is_kept_once() {
 fn test_other_files_are_no_projects() {
     let content = content();
     let only_manifest = archive(&[("project.json", EMPTY.as_bytes())]);
-    for file in [&[][..], b"PK", &content, &only_manifest] {
+    for file in [&[][..], b"PK", &content] {
         assert!(!Project::is_project(file));
         assert!(matches!(Project::read(file), Err(Error::Project(_))));
     }
@@ -192,29 +192,35 @@ fn test_newer_version_is_refused() {
     // Also if nothing else in it makes sense to this version
     let file = archive(&[("project.json", br#"{ "version": 2, "content": [] }"#)]);
     assert!(error(&file).contains("newer version"));
-    assert!(error(&with_manifest(r#"{ "version": 0, "resources": [] }"#)).contains("version 0"));
+    assert!(
+        error(&with_manifest(
+            r#"{ "version": 0, "settings": {}, "resources": [] }"#
+        ))
+        .contains("version 0")
+    );
 }
 
 #[test]
 fn test_wrong_descriptions_are_refused() {
     let cylinder = |values: &str| {
         format!(
-            r#"{{ "version": 1, "resources": [], "platform": {{ "shape": "cylinder", {values} }} }}"#
+            r#"{{ "version": 1, "settings": {{ "platform": {{ "shape": "cylinder", {values} }} }}, "resources": [] }}"#
         )
     };
-    let resources = |list: &str| format!(r#"{{ "version": 1, "resources": [{list}] }}"#);
+    let resources =
+        |list: &str| format!(r#"{{ "version": 1, "settings": {{}}, "resources": [{list}] }}"#);
     let one = r#"{ "id": 1, "name": "a", "file": "resources/1.stl" }"#;
     assert!(Project::read(&with_manifest(&resources(one))).is_ok());
     for (manifest, expected) in [
         ("{".into(), "EOF"),
-        (r#"{ "resources": [] }"#.into(), "version"),
-        (r#"{ "version": 1 }"#.into(), "resources"),
+        (r#"{ "settings": {}, "resources": [] }"#.into(), "version"),
+        (r#"{ "version": 1, "settings": {} }"#.into(), "resources"),
         (
-            r#"{ "version": 1, "resources": [], "view": 1 }"#.into(),
+            r#"{ "version": 1, "settings": {}, "resources": [], "view": 1 }"#.into(),
             "view",
         ),
         (
-            r#"{ "version": 1, "resources": [], "unit": "mile" }"#.into(),
+            r#"{ "version": 1, "settings": { "unit": "mile" }, "resources": [] }"#.into(),
             "no unit mile",
         ),
         (
@@ -248,7 +254,7 @@ fn test_wrong_descriptions_are_refused() {
     }
 
     let mut project = Project::new(empty_package(Unit::Millimeter).unwrap());
-    project.platform = Some(ProjectPlatform::Cylinder {
+    project.settings.platform = Some(ProjectPlatform::Cylinder {
         diameter: f64::NAN,
         height: 1.0,
         origin: ProjectOrigin::Center,
@@ -279,4 +285,23 @@ fn test_limits() {
             .unwrap_err()
             .contains("2.stl is too large")
     );
+}
+
+#[test]
+fn test_incomplete_project_is_not_opened_as_its_content() {
+    let source = sample("mesh-composedpart.3mf");
+    let mut project = Project::new(read_package(&source));
+    project.add_resource("part.3mf", source).unwrap();
+    let file = project.write().unwrap();
+    // The 3MF files inside can still be complete, and be found by a ZIP reader
+    for size in [file.len() * 3 / 4, file.len() - 100] {
+        let part = &file[..size];
+        assert!(Project::is_project(part));
+        assert!(matches!(Project::read(part), Err(Error::Project(_))));
+    }
+
+    let manifest = EMPTY.as_bytes();
+    let reordered = archive(&[("content.3mf", &content()), ("project.json", manifest)]);
+    assert!(Project::is_project(&reordered));
+    assert!(Project::read(&reordered).is_ok());
 }
