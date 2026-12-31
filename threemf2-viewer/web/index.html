@@ -61,7 +61,7 @@
   <button id="fit" class="tool" aria-label="Fit everything into the view" title="Fit&#10;Shows everything. F zooms to the selection instead, if there is one" aria-keyshortcuts="F"><svg class="icon"><use href="#icon-fit"/></svg></button>
   <button class="tool menu-button" popovertarget="view-menu" aria-label="Look from" title="Look from&#10;Turns the view to a side. The cube in the corner does the same"><svg class="icon"><use href="#icon-view"/></svg></button>
   <button id="indicate" class="tool scene-only" aria-pressed="false" aria-label="Indicate view orientation" title="View orientation (V)&#10;Looks along a vector that you enter, or that you pick from the model" aria-keyshortcuts="V"><svg class="icon"><use href="#icon-indicate"/></svg></button>
-  <button class="tool menu-button scene-only" popovertarget="display-menu" aria-label="Display" title="Display&#10;Shows or hides surfaces, wireframe and model colors"><svg class="icon"><use href="#icon-display"/></svg></button>
+  <button class="tool menu-button scene-only" popovertarget="display-menu" aria-label="Display" title="Display&#10;Shows or hides surfaces, wireframe, model colors and displacement"><svg class="icon"><use href="#icon-display"/></svg></button>
   <span class="divider scene-only"></span>
   <button class="tool menu-button scene-only" popovertarget="selection-menu" aria-label="Selection" title="Selection&#10;Chooses if a click selects items, objects or parts, and can hide everything else"><svg class="icon"><use href="#icon-select"/></svg></button>
   <button id="see-through" class="tool scene-only" aria-label="See-through" title="See-through&#10;Makes the selection see-through, or everything if nothing is selected"><svg class="icon"><use href="#icon-see-through"/></svg></button>
@@ -93,6 +93,13 @@
   <label title="Shows the surfaces of the model"><input id="surface" type="checkbox" checked> Surface</label>
   <label title="Shows the edges of all triangles"><input id="wireframe" type="checkbox"> Wireframe</label>
   <label title="Shows the colors and textures of the file. Without them, everything has a default color"><input id="colors" type="checkbox" checked> Model colors</label>
+  <div id="displacement-options" hidden>
+    <hr>
+    <b>Displacement</b>
+    <label title="Raises or lowers surfaces as the image says. Boolean shapes and filled sections stay flat and show the image"><input name="displacement" type="radio" value="shape" checked> Real shape</label>
+    <label title="Leaves surfaces flat, and shows the image of the displacement on them like a texture"><input name="displacement" type="radio" value="image"> Image on the surface</label>
+    <label title="Leaves surfaces flat, without the image"><input name="displacement" type="radio" value="off"> Flat surface</label>
+  </div>
 </form>
 <form id="selection-menu" class="menu" popover aria-label="Selection">
   <b>A click selects</b>
@@ -302,16 +309,6 @@
       <label title="At the origin of the file: X in red, Y in green and Z in blue"><input id="axes" type="checkbox" checked> Axes</label>
       <label title="On the XY plane through the origin. The cells are 1, 10, 100… units wide, depending on the zoom"><input id="grid" type="checkbox"> Grid</label>
       <label title="How long things are on the screen. With perspective, this is only right in the middle of the scene"><input id="scale" type="checkbox" checked> Scale</label>
-    </section>
-    <section id="displacement-section" class="scene-only" hidden>
-      <h3>Displacement</h3>
-      <label class="wide" title="How to show surfaces that an image raises or lowers. Boolean shapes and filled sections always show the image on the flat surface">Show as
-        <select id="displacement">
-          <option value="shape" selected>Real shape</option>
-          <option value="image">Image on the surface</option>
-          <option value="off">Flat surface</option>
-        </select>
-      </label>
     </section>
     <section class="scene-only">
       <h3>Highlights</h3>

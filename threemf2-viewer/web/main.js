@@ -1815,22 +1815,25 @@ element("see-through").addEventListener("click", toggleSeeThrough);
 
 // ---- Displacements
 
+const displacementViews = [...document.querySelectorAll("[name=displacement]")];
+const displacementView = () => displacementViews.find((input) => input.checked).value;
+
 /// Shows what is only for files with displaced surfaces.
 function showDisplacementNotes() {
   const isDisplaced = viewer.hasDisplacement();
-  element("displacement-section").hidden = !isDisplaced;
+  element("displacement-options").hidden = !isDisplaced;
   element("section-displaced").hidden =
-    !isDisplaced || !element("section-filled").checked || element("displacement").value !== "shape";
+    !isDisplaced || !element("section-filled").checked || displacementView() !== "shape";
 }
 
 try {
   const view = localStorage.getItem("displacement");
-  if (["image", "off"].includes(view)) element("displacement").value = view;
+  for (const input of displacementViews) if (input.value === view) input.checked = true;
 } catch {
   // Nothing was stored
 }
-change((viewer) => viewer.setDisplacement(element("displacement").value));
-element("displacement").addEventListener("change", ({ target }) => {
+change((viewer) => viewer.setDisplacement(displacementView()));
+element("displacement-options").addEventListener("change", ({ target }) => {
   change((viewer) => viewer.setDisplacement(target.value));
   showDisplacementNotes();
   try {

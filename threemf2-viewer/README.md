@@ -167,8 +167,8 @@ default, and `TreeNode::open_edges`.
 
 Surfaces that an image raises or lowers have their real shape, with the colors of the mesh. The graphics card finds it for every
 pixel with a ray through the image, so the file keeps its few triangles. The gaps next to flat triangles are closed with walls,
-as the specification asks for. **Show as** in the settings can put the image on the flat surface instead, as in thumbnails,
-or leave it out. The setting is only there for files with displaced surfaces.
+as the specification asks for. The menu with the eye can put the image on the flat surface instead, as in thumbnails, or
+leave it out. This choice is only there for files with displaced surfaces.
 
 - Boolean shapes and filled sections use the flat surface with the image on it. Open sections cut the real shape.
 - The wireframe, the open edges and the corners for the ruler are those of the flat mesh, and so is the size in the details.
