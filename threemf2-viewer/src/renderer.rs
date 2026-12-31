@@ -26,6 +26,7 @@ const SCENE: &[&str] = &[
     include_str!("shaders/lattice.wgsl"),
     include_str!("shaders/boolean.wgsl"),
 ];
+const DISPLACEMENT: &str = include_str!("shaders/displacement.wgsl");
 const IMPLICIT: &str = include_str!("shaders/implicit.wgsl");
 const IMPLICIT_ENTRIES: [&str; 2] = ["vertex_object_box", "fragment_implicit"];
 const LAYERS: &str = include_str!("shaders/layers.wgsl");
@@ -90,6 +91,8 @@ pub struct Settings {
     /// Draws the edges and the floor of a build platform, unless it has [wrong sizes](Platform::is_valid).
     pub platform: Option<Platform>,
     pub platform_color: [u8; 3],
+    /// How to draw displacement meshes.
+    pub displacement: DisplacementView,
     /// Draws the objects with the colors of the model.
     pub model_colors: bool,
     /// Draws the edges of meshes. Other kinds of objects have none.
@@ -127,6 +130,7 @@ impl Default for Settings {
             grid_unit: 1.0,
             platform: None,
             platform_color: [70, 130, 180],
+            displacement: DisplacementView::Image,
             model_colors: true,
             wireframe: false,
             surface: true,
@@ -139,7 +143,30 @@ impl Default for Settings {
     }
 }
 
+/// How to draw the displaced triangles of displacement meshes.
+///
+/// Boolean shapes always draw them as [`Image`](Self::Image).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplacementView {
+    /// Where the displacement puts them, in the colors of the mesh. While a [filled](Section::is_filled) section
+    /// cuts the scene, they are drawn like [`Image`](Self::Image).
+    Shape,
+    /// Flat, with the image of the displacement on them, as in thumbnails.
+    Image,
+    /// Flat, in the colors of the mesh.
+    Off,
+}
+
 impl Settings {
+    /// Returns how displaced triangles are really drawn.
+    fn displacement_view(&self) -> DisplacementView {
+        let is_filled = self.section.is_some_and(|section| section.is_filled);
+        if is_filled && self.displacement == DisplacementView::Shape {
+            return DisplacementView::Image;
+        }
+        self.displacement
+    }
+
     /// Returns how many passes an image takes, see [`Renderer::render_pass`].
     pub fn passes(&self) -> u32 {
         self.samples().pow(2)
@@ -263,7 +290,8 @@ struct Globals {
     sample_offset: [f32; 2],
     samples: f32,
     grid_unit: f32,
-    padding: [u32; 2],
+    displacement: u32,
+    padding: u32,
 }
 
 impl Globals {
@@ -300,7 +328,8 @@ impl Globals {
             sample_offset: [0.0; 2],
             samples: 1.0,
             grid_unit: settings.grid_unit,
-            padding: [0; 2],
+            displacement: settings.displacement_view() as u32,
+            padding: 0,
         }
     }
 }
@@ -378,7 +407,9 @@ struct Pipelines {
     open_edges: OnceCell<wgpu::RenderPipeline>,
     guides: OnceCell<GuidePipelines>,
     /// For every [`SurfaceKind`], for solid and see-through surfaces.
-    surfaces: [[OnceCell<wgpu::RenderPipeline>; 2]; 5],
+    surfaces: [[OnceCell<wgpu::RenderPipeline>; 2]; 6],
+    /// Only for displaced triangles.
+    displacement: OnceCell<wgpu::ShaderModule>,
 }
 
 /// The pipelines for the axes, the grid and the build platform.
@@ -408,6 +439,7 @@ enum SurfaceKind {
     Lattice,
     CutLattice,
     Boolean,
+    Displaced,
 }
 
 /// The pipelines for a surface with its own code.
@@ -435,6 +467,7 @@ struct GpuScene {
     /// The flags of every node of the tree.
     nodes: OwnedBuffer,
     meshes: Vec<Draw>,
+    displaced: Vec<Draw>,
     open_edges: Vec<Draw>,
     lattices: Vec<Draw>,
     cut_lattices: Vec<Draw>,
@@ -619,6 +652,7 @@ impl Renderer {
             _words: words,
             nodes,
             meshes: data.meshes.clone(),
+            displaced: data.displaced.clone(),
             open_edges: data.open_edges.clone(),
             lattices: data.lattices.clone(),
             cut_lattices: data.cut_lattices.clone(),
@@ -1335,6 +1369,13 @@ impl GpuScene {
                 &self.meshes,
                 3,
             );
+            if settings.displacement_view() == DisplacementView::Shape {
+                draw_with(
+                    &|| pipelines.surface(SurfaceKind::Displaced, is_second),
+                    &self.displaced,
+                    BOX_VERTICES,
+                );
+            }
             if settings.section.is_some_and(|section| section.is_filled) {
                 let boxes: Vec<Draw> = self
                     .meshes
@@ -1462,6 +1503,7 @@ impl Pipelines {
             open_edges: Default::default(),
             guides: OnceCell::new(),
             surfaces: Default::default(),
+            displacement: OnceCell::new(),
             device: device.clone(),
             layout,
             module,
@@ -1548,9 +1590,17 @@ impl Pipelines {
             SurfaceKind::Lattice => ["vertex_lattice", "fragment_uncut_lattice"],
             SurfaceKind::CutLattice => ["vertex_lattice", "fragment_cut_lattice"],
             SurfaceKind::Boolean => ["vertex_object_box", "fragment_boolean"],
+            SurfaceKind::Displaced => ["vertex_shell", "fragment_shell"],
+        };
+        let module = || match kind {
+            SurfaceKind::Displaced => self.displacement.get_or_init(|| {
+                let sources = [COMMON, &[DISPLACEMENT]].concat();
+                shader(&self.device, "displacement", &sources)
+            }),
+            _ => &self.module,
         };
         self.surfaces[kind as usize][is_see_through as usize]
-            .get_or_init(|| self.create(&self.module, entries, is_see_through))
+            .get_or_init(|| self.create(module(), entries, is_see_through))
     }
 
     fn implicit_surface<'p>(

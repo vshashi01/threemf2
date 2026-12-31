@@ -18,9 +18,9 @@ use crate::edit::places;
 use crate::layers::millimeters;
 use crate::units::{unit_name, unit_with_name};
 use crate::{
-    Camera, Change, Content, DirectionKind, Error, FieldKey, FieldKind, FieldPage, Graph,
-    GraphNodeKind, LayerKind, LineColors, LinkKey, NewNode, NodeDetails, NodeKey, NodeRole,
-    ObjectInfo, ObjectTree, Platform, PlatformOrigin, PlatformShape, Project, Renderer,
+    Camera, Change, Content, DirectionKind, DisplacementView, Error, FieldKey, FieldKind,
+    FieldPage, Graph, GraphNodeKind, LayerKind, LineColors, LinkKey, NewNode, NodeDetails, NodeKey,
+    NodeRole, ObjectInfo, ObjectTree, Platform, PlatformOrigin, PlatformShape, Project, Renderer,
     SceneBounds, SceneBox, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface,
     Shown, Undo, apply_change, empty_package, has_slices, has_toolpaths, import_objects,
     list_losses, list_objects, list_problems, request_device, save_package,
@@ -71,6 +71,7 @@ pub struct Viewer {
     lost: Arc<Mutex<Option<String>>>,
     unit: Unit,
     tree: ObjectTree,
+    has_displacement: bool,
     /// More about the nodes of the tree.
     details: Vec<NodeDetails>,
     selection: Selection,
@@ -155,6 +156,7 @@ impl Viewer {
             lost,
             unit: Unit::default(),
             tree: ObjectTree::default(),
+            has_displacement: false,
             details: Vec::new(),
             selection: Selection::default(),
             boxes: Vec::new(),
@@ -167,6 +169,7 @@ impl Viewer {
             perspective: false,
             is_fitted: true,
             settings: Settings {
+                displacement: DisplacementView::Shape,
                 transparency: true,
                 back_face_color: BACK_FACE_COLOR,
                 support_color: Some(SUPPORT_COLOR),
@@ -758,6 +761,25 @@ impl Viewer {
     #[wasm_bindgen(js_name = setModelColors)]
     pub fn set_model_colors(&mut self, enable: bool) {
         self.settings.model_colors = enable;
+    }
+
+    /// Returns whether something that is shown is displaced by an image.
+    #[wasm_bindgen(js_name = hasDisplacement)]
+    pub fn has_displacement(&self) -> bool {
+        self.has_displacement
+    }
+
+    /// Sets how to draw displaced triangles: `shape` for their real shape, `image` for the image on the flat
+    /// triangles, or `off`. While a filled section cuts the scene, `shape` is like `image`.
+    #[wasm_bindgen(js_name = setDisplacement)]
+    pub fn set_displacement(&mut self, view: &str) -> Result<(), JsValue> {
+        self.settings.displacement = match view {
+            "shape" => DisplacementView::Shape,
+            "image" => DisplacementView::Image,
+            "off" => DisplacementView::Off,
+            _ => return Err(JsError::new("the view is not shape, image or off").into()),
+        };
+        Ok(())
     }
 
     /// Returns whether a mesh that is shown is not manifold.
@@ -1374,6 +1396,7 @@ impl Viewer {
         match content.shown {
             Shown::Scene(data) => {
                 self.tree = data.tree().clone();
+                self.has_displacement = data.has_displacement();
                 self.boxes = data.boxes().to_vec();
                 self.look_at(data.bounds());
             }
@@ -1398,6 +1421,7 @@ impl Viewer {
         self.angles = self.angles().or(self.angles.take());
         self.camera = None;
         self.tree = ObjectTree::default();
+        self.has_displacement = false;
         self.details.clear();
         self.boxes.clear();
         self.layers = None;

@@ -1179,6 +1179,7 @@ function showTree(keepsView) {
   const before = nodes;
   element("supports-label").hidden = !viewer.hasSupports();
   element("open-edges-label").hidden = !viewer.hasOpenEdges();
+  showDisplacementNotes();
   nodes = viewer.tree();
   // Where the nodes inside of each one end
   const open = [];
@@ -1812,6 +1813,33 @@ for (const [id, set] of [
 
 element("see-through").addEventListener("click", toggleSeeThrough);
 
+// ---- Displacements
+
+/// Shows what is only for files with displaced surfaces.
+function showDisplacementNotes() {
+  const isDisplaced = viewer.hasDisplacement();
+  element("displacement-section").hidden = !isDisplaced;
+  element("section-displaced").hidden =
+    !isDisplaced || !element("section-filled").checked || element("displacement").value !== "shape";
+}
+
+try {
+  const view = localStorage.getItem("displacement");
+  if (["image", "off"].includes(view)) element("displacement").value = view;
+} catch {
+  // Nothing was stored
+}
+change((viewer) => viewer.setDisplacement(element("displacement").value));
+element("displacement").addEventListener("change", ({ target }) => {
+  change((viewer) => viewer.setDisplacement(target.value));
+  showDisplacementNotes();
+  try {
+    localStorage.setItem("displacement", target.value);
+  } catch {
+    // It is only used until the page is closed then
+  }
+});
+
 // ---- The scale
 
 const scaleRuler = createScaleRuler(element("scale-ruler"));
@@ -2171,6 +2199,7 @@ element("section-position").addEventListener("input", ({ target }) => {
 element("section-flip").addEventListener("change", updateSection);
 element("section-filled").addEventListener("change", ({ target }) => {
   change((viewer) => viewer.setSectionFilled(target.checked));
+  showDisplacementNotes();
 });
 
 // ---- The unit

@@ -176,6 +176,7 @@
     <input id="section-position" type="range" min="0" max="1" step="0.001" value="0.5" aria-label="Position of the section" title="Moves the cut through the model">
     <label title="Cuts off the other side"><input id="section-flip" type="checkbox"> Other side</label>
     <label title="Closes the cut with a flat face. Turn it off to look at the inside"><input id="section-filled" type="checkbox" checked> Filled</label>
+    <small id="section-displaced" hidden>Filled cuts show displaced surfaces flat</small>
   </form>
   </div>
   <div id="view-cube" aria-hidden="true" hidden></div>
@@ -302,6 +303,16 @@
       <label title="On the XY plane through the origin. The cells are 1, 10, 100… units wide, depending on the zoom"><input id="grid" type="checkbox"> Grid</label>
       <label title="How long things are on the screen. With perspective, this is only right in the middle of the scene"><input id="scale" type="checkbox" checked> Scale</label>
     </section>
+    <section id="displacement-section" class="scene-only" hidden>
+      <h3>Displacement</h3>
+      <label class="wide" title="How to show surfaces that an image raises or lowers. Boolean shapes and filled sections always show the image on the flat surface">Show as
+        <select id="displacement">
+          <option value="shape" selected>Real shape</option>
+          <option value="image">Image on the surface</option>
+          <option value="off">Flat surface</option>
+        </select>
+      </label>
+    </section>
     <section class="scene-only">
       <h3>Highlights</h3>
       <label id="open-edges-label" title="Edges that do not join exactly two triangles" hidden><input id="open-edges" type="checkbox" checked> Open edges</label>
@@ -380,7 +391,7 @@
         <tr><th scope="row">Boolean Operations</th><td>1.1.1</td><td>Shown</td></tr>
         <tr><th scope="row">Slice</th><td>1.0.2</td><td>Shown in the Slices mode</td></tr>
         <tr><th scope="row">Materials and Properties</th><td>1.2.1</td><td>Colors and textures are shown, display properties such as metallic are not</td></tr>
-        <tr><th scope="row">Displacement</th><td>1.0.0</td><td>The image is shown on the surface, which is not displaced</td></tr>
+        <tr><th scope="row">Displacement</th><td>1.0.0</td><td>Shown in its real shape. Boolean shapes and filled sections use the flat surface</td></tr>
         <tr><th scope="row">Toolpath</th><td>1.0.0</td><td>Shown in the Toolpaths mode</td></tr>
       </tbody>
     </table>

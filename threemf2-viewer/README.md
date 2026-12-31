@@ -9,8 +9,9 @@ nothing is turned into a mesh first and curves stay round at every zoom:
 - **Beam lattices**: the exact shape of every beam, cap and ball, also when clipped by a mesh
 - **Boolean shapes**: all operations, nested up to 16 levels, also with beam lattices
 - **Implicit surfaces**: a function in WGSL, evaluated by stepping along the ray
+- **Displacement meshes**: the real shape of the surface, found in the image by rays, without making more triangles
 
-Colors, textures, split model files and displacement meshes (with their image as a texture) work as in thumbnails.
+Colors, textures and split model files work as in thumbnails.
 
 ## Run it
 
@@ -161,6 +162,20 @@ neither are those of the parts of finished boolean shapes.
 
 In JavaScript, use `hasOpenEdges()` and `setOpenEdges(enable)`. In Rust, use `Settings::open_edge_color`, which is off by
 default, and `TreeNode::open_edges`.
+
+## Displacement
+
+Surfaces that an image raises or lowers have their real shape, with the colors of the mesh. The graphics card finds it for every
+pixel with a ray through the image, so the file keeps its few triangles. The gaps next to flat triangles are closed with walls,
+as the specification asks for. **Show as** in the settings can put the image on the flat surface instead, as in thumbnails,
+or leave it out. The setting is only there for files with displaced surfaces.
+
+- Boolean shapes and filled sections use the flat surface with the image on it. Open sections cut the real shape.
+- The wireframe, the open edges and the corners for the ruler are those of the flat mesh, and so is the size in the details.
+- Triangles stay flat if their displacement is incomplete, the image cannot be read, or a direction does not point outward.
+
+In JavaScript, use `hasDisplacement()` and `setDisplacement(view)` with `shape`, `image` or `off`. In Rust, use
+`Settings::displacement`, which is `Image` by default, and `SceneData::has_displacement`.
 
 ## Slices and toolpaths
 

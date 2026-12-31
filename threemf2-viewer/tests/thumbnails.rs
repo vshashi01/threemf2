@@ -13,6 +13,7 @@ use pretty_assertions::assert_eq;
 use threemf2::model::builder::{BeamLatticeBuilder, ModelBuilder, ObjectId};
 use threemf2::model::domain::beamlattice::{BallMode, CapMode, ClippingMode};
 use threemf2::model::domain::boolean::BooleanOperation::{self, Difference, Intersection, Union};
+use threemf2::model::domain::displacement::{Filter, TileStyle};
 use threemf2::model::domain::material::TextureContentType;
 use threemf2::model::domain::model::Unit;
 use threemf2::model::domain::object::ObjectType;
@@ -22,8 +23,8 @@ use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2_thumbnail::{Bounds, Scene, ThumbnailConfig, ThumbnailGenerator, from_fn};
 use threemf2_viewer::{
-    Camera, DirectionKind, Error, Platform, PlatformOrigin, PlatformShape, Renderer, SceneData,
-    Section, Selection, Settings, ShaderSurface, request_device,
+    Camera, DirectionKind, DisplacementView, Error, Platform, PlatformOrigin, PlatformShape,
+    Renderer, SceneData, Section, Selection, Settings, ShaderSurface, request_device,
 };
 
 const SIZE: u32 = 256;
@@ -1808,5 +1809,521 @@ fn test_points_on_surfaces() {
         camera.set_perspective(true);
         camera.set_angles(90.0, 0.0);
         assert_eq!(camera.project([115.0, -10000.0, 5.0].into(), 1.0), None);
+    });
+}
+
+/// A displacement image with 16 bits, whose values are far from smooth.
+fn height_image() -> image::ImageBuffer<image::Rgb<u16>, Vec<u16>> {
+    image::ImageBuffer::from_fn(8, 6, |x, y| {
+        let value = (x * 37 + y * 53 + x * y * 11) % 64;
+        // Only the green channel counts
+        image::Rgb([60000, (value * 1040) as u16, 0])
+    })
+}
+
+/// A mesh with displaced triangles. All of them use the same image.
+#[derive(Clone)]
+struct Displaced {
+    vertices: Vertices,
+    triangles: Triangles,
+    /// The coordinates of the corners in `coordinates`, for displaced triangles.
+    corners: Vec<Option<[usize; 3]>>,
+    directions: Vec<[f64; 3]>,
+    /// The place in the image, the direction and the factor.
+    coordinates: Vec<([f64; 2], usize, f64)>,
+    height: f64,
+    offset: f64,
+    style: TileStyle,
+    filter: Filter,
+}
+
+impl Displaced {
+    /// A plate whose top is displaced.
+    fn plate(uv: [[f64; 2]; 4], direction: [f64; 3]) -> Self {
+        let (vertices, triangles) = cuboid([0.0; 3], [10.0, 10.0, 3.0]);
+        let mut corners = vec![None; 12];
+        corners[2] = Some([0, 1, 3]);
+        corners[3] = Some([0, 3, 2]);
+        Self {
+            vertices,
+            triangles,
+            corners,
+            directions: vec![direction],
+            coordinates: uv.map(|uv| (uv, 0, 1.0)).to_vec(),
+            height: 3.0,
+            offset: 0.0,
+            style: TileStyle::Wrap,
+            filter: Filter::Linear,
+        }
+    }
+
+    /// An octahedron that is displaced away from its center.
+    fn octahedron() -> Self {
+        let vertices: Vertices = [
+            [1, 0, 0],
+            [0, 1, 0],
+            [-1, 0, 0],
+            [0, -1, 0],
+            [0, 0, 1],
+            [0, 0, -1],
+        ]
+        .map(|v| v.map(|x| f64::from(x) * 5.0))
+        .to_vec();
+        let triangles: Triangles = (0..4)
+            .flat_map(|i| [[i, (i + 1) % 4, 4], [(i + 1) % 4, i, 5]])
+            .collect();
+        let uv = [
+            [0.0, 0.5],
+            [0.6, 0.0],
+            [1.3, 0.4],
+            [0.5, 1.1],
+            [0.4, 0.4],
+            [2.0, 2.0],
+        ];
+        Self {
+            corners: triangles.iter().map(|t| Some(*t)).collect(),
+            triangles,
+            directions: vertices.clone(),
+            coordinates: (uv.iter().enumerate())
+                .map(|(i, uv)| (*uv, i, 1.0 + 0.2 * i as f64))
+                .collect(),
+            vertices,
+            height: 2.0,
+            offset: 0.5,
+            style: TileStyle::Wrap,
+            filter: Filter::Linear,
+        }
+    }
+
+    fn value(&self, [u, v]: [f64; 2]) -> f64 {
+        static IMAGE: OnceLock<image::ImageBuffer<image::Rgb<u16>, Vec<u16>>> = OnceLock::new();
+        let image = IMAGE.get_or_init(height_image);
+        let size = [image.width(), image.height()].map(i64::from);
+        let texel = |x: i64, y: i64| {
+            let place = [(x, size[0]), (y, size[1])].map(|(i, size)| match self.style {
+                TileStyle::Wrap => i.rem_euclid(size),
+                TileStyle::Mirror => {
+                    let i = i.rem_euclid(2 * size);
+                    i.min(2 * size - 1 - i)
+                }
+                _ => i.clamp(0, size - 1),
+            });
+            f64::from(image.get_pixel(place[0] as u32, place[1] as u32).0[1]) / 65535.0
+        };
+        if self.style == TileStyle::None && [u, v].iter().any(|e| !(0.0..=1.0).contains(e)) {
+            return 0.0;
+        }
+        let [x, y] = [u * size[0] as f64, (1.0 - v) * size[1] as f64];
+        let value = if self.filter == Filter::Nearest {
+            texel(x.floor() as i64, y.floor() as i64)
+        } else {
+            let [left, top] = [(x - 0.5).floor(), (y - 0.5).floor()];
+            let [a, b] = [x - 0.5 - left, y - 0.5 - top];
+            let row = |y: i64| texel(left as i64, y) * (1.0 - a) + texel(left as i64 + 1, y) * a;
+            row(top as i64) * (1.0 - b) + row(top as i64 + 1) * b
+        };
+        value * self.height + self.offset
+    }
+
+    /// Returns a point on the displaced surface of a triangle.
+    fn point(&self, triangle: usize, weights: [f64; 3]) -> [f64; 3] {
+        let corners = self.corners[triangle].unwrap().map(|i| self.coordinates[i]);
+        let mix = |value: &dyn Fn(usize) -> f64| (0..3).map(|i| weights[i] * value(i)).sum::<f64>();
+        let uv = [0, 1].map(|e| mix(&|i| corners[i].0[e]));
+        let unit = |v: [f64; 3]| {
+            let length = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+            v.map(|x| x / length)
+        };
+        let direction = corners.map(|(_, direction, _)| unit(self.directions[direction]));
+        let direction = unit([0, 1, 2].map(|e| mix(&|i| direction[i][e])));
+        let distance = self.value(uv) * mix(&|i| corners[i].2);
+        [0, 1, 2].map(|e| {
+            let base = mix(&|i| self.vertices[self.triangles[triangle][i]][e]);
+            base + direction[e] * distance
+        })
+    }
+
+    /// Returns a mesh with the same shape.
+    fn divided(&self) -> (Vertices, Triangles) {
+        const PARTS: usize = 64;
+        let (mut vertices, mut triangles) = (self.vertices.clone(), Vec::new());
+        let mut add = |corners: [[f64; 3]; 3]| {
+            let first = vertices.len();
+            vertices.extend(corners);
+            triangles.push([first, first + 1, first + 2]);
+        };
+        let direction_of = |triangle: usize, vertex: usize| {
+            let corner = self.triangles[triangle].iter().position(|v| *v == vertex)?;
+            Some(self.coordinates[self.corners[triangle]?[corner]].1)
+        };
+        for (t, triangle) in self.triangles.iter().enumerate() {
+            if self.corners[t].is_none() {
+                add(triangle.map(|i| self.vertices[i]));
+                continue;
+            }
+            let part = |i: usize| i as f64 / PARTS as f64;
+            let at = |i, j| self.point(t, [1.0 - part(i) - part(j), part(i), part(j)]);
+            for i in 0..PARTS {
+                for j in 0..PARTS - i {
+                    add([at(i, j), at(i + 1, j), at(i, j + 1)]);
+                    if i + j + 1 < PARTS {
+                        add([at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]);
+                    }
+                }
+            }
+
+            for edge in 0..3 {
+                let ends = [edge, (edge + 1) % 3];
+                let [start, end] = ends.map(|corner| triangle[corner]);
+                let along = |t: usize, part: f64| {
+                    let weight = |v| {
+                        if v == start {
+                            1.0 - part
+                        } else if v == end {
+                            part
+                        } else {
+                            0.0
+                        }
+                    };
+                    self.triangles[t].map(weight)
+                };
+                // The neighbor with the same directions, or else the edge without a displacement
+                let neighbor = (0..self.triangles.len()).find(|other| {
+                    *other != t
+                        && [start, end].iter().all(|v| {
+                            direction_of(*other, *v).is_some()
+                                && direction_of(*other, *v) == direction_of(t, *v)
+                        })
+                });
+                if neighbor.is_some_and(|other| other < t) {
+                    continue;
+                }
+                let other = |part: f64| match neighbor {
+                    Some(other) => self.point(other, along(other, part)),
+                    None => [0, 1, 2].map(|e| {
+                        self.vertices[start][e] * (1.0 - part) + self.vertices[end][e] * part
+                    }),
+                };
+                for i in 0..PARTS {
+                    let [from, to] = [part(i), part(i + 1)];
+                    let [a, b] = [from, to].map(|part| self.point(t, along(t, part)));
+                    let [c, d] = [from, to].map(other);
+                    add([c, d, b]);
+                    add([c, b, a]);
+                }
+            }
+        }
+        (vertices, triangles)
+    }
+
+    fn add_to(&self, model: &mut ModelBuilder) -> ObjectId {
+        let image = model
+            .add_displacement2d(|image| {
+                image
+                    .tilestyle_u(self.style)
+                    .tilestyle_v(self.style)
+                    .filter(self.filter)
+                    .path(TEXTURE)?;
+                Ok(())
+            })
+            .unwrap();
+        let vectors = model.add_norm_vector_group(|group| {
+            for [x, y, z] in &self.directions {
+                group.add_norm_vector(*x, *y, *z);
+            }
+        });
+        let displacements = model
+            .add_disp2d_group(|group| {
+                group
+                    .displacement_map_id(image)
+                    .norm_vector_group_id(vectors)
+                    .height(self.height)
+                    .offset(self.offset);
+                for ([u, v], direction, factor) in &self.coordinates {
+                    group.add_coord(*u, *v, *direction as u32, Some(*factor));
+                }
+            })
+            .unwrap();
+        model
+            .add_displacement_mesh_object(|mesh| {
+                mesh.displacement_id(displacements);
+                mesh.add_vertices(&self.vertices);
+                for (triangle, corners) in self.triangles.iter().zip(&self.corners) {
+                    mesh.add_triangle_advanced(triangle, |builder| {
+                        let Some(corners) = corners else {
+                            return builder;
+                        };
+                        let [a, b, c] = corners.map(|i| OptionalResourceIndex::new(i as u32));
+                        builder
+                            .displacement_index_1(a)
+                            .displacement_index_2(b)
+                            .displacement_index_3(c)
+                    });
+                }
+                Ok(())
+            })
+            .unwrap()
+    }
+
+    /// Prepares the object, or its divided mesh. Small cubes far away give both the same bounds.
+    fn data(&self, transform: Option<&[f64; 12]>, is_divided: bool) -> SceneData {
+        let mut model = ModelBuilder::new(Unit::Millimeter, true);
+        let object = if is_divided {
+            add_mesh(&mut model, self.divided())
+        } else {
+            self.add_to(&mut model)
+        };
+        let marks = if transform.is_some() {
+            [-32.0, 34.0]
+        } else {
+            [-14.0, 24.0]
+        };
+        let marks = marks.map(|x| add_mesh(&mut model, cuboid([x; 3], [x + 0.1; 3])));
+        model.add_build(None).unwrap();
+        model
+            .add_build_item_advanced(object, |item| {
+                if let Some(transform) = transform {
+                    item.transform(&Transform(*transform).to_column_major_matrix());
+                }
+                Ok(())
+            })
+            .unwrap();
+        for mark in marks {
+            model.add_build_item(mark).unwrap();
+        }
+        let mut bytes = Cursor::new(Vec::new());
+        let image = image::DynamicImage::ImageRgb16(height_image());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let mut package = ThreemfPackageBuilder::new();
+        package.set_root_model(model.build().unwrap());
+        package
+            .add_unknown_opc_part(TEXTURE, "image/png", bytes.into_inner())
+            .unwrap();
+        let package = package.build().unwrap();
+        SceneData::new(&Scene::from_package(&package).unwrap(), &[]).unwrap()
+    }
+}
+
+const WHOLE_IMAGE: [[f64; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+const UP: [f64; 3] = [0.0, 0.0, 1.0];
+
+/// Displaced triangles look the same as a mesh that is divided into many small triangles.
+#[test]
+fn test_displacement_has_its_real_shape() {
+    let larger = [[-0.7, -0.4], [1.6, -0.2], [-0.5, 1.5], [1.4, 1.9]];
+    let plate = Displaced::plate(WHOLE_IMAGE, UP);
+    let mut seam = plate.clone();
+    // The second triangle has the same directions, but other places in the image
+    seam.coordinates.push(([0.3, 0.2], 0, 0.4));
+    seam.coordinates.push(([0.9, 0.5], 0, 1.3));
+    seam.corners[3] = Some([4, 5, 2]);
+    let styled = |style, filter| Displaced {
+        style,
+        filter,
+        ..Displaced::plate(larger, UP)
+    };
+    let cases = [
+        ("plate", plate.clone()),
+        ("slanted", Displaced::plate(WHOLE_IMAGE, [0.6, -0.3, 1.0])),
+        (
+            "inward",
+            Displaced {
+                height: -2.0,
+                offset: -0.5,
+                ..plate.clone()
+            },
+        ),
+        (
+            "both sides",
+            Displaced {
+                height: 4.0,
+                offset: -2.0,
+                ..plate
+            },
+        ),
+        ("seam", seam),
+        ("wrap", styled(TileStyle::Wrap, Filter::Auto)),
+        ("mirror", styled(TileStyle::Mirror, Filter::Linear)),
+        ("clamp", styled(TileStyle::Clamp, Filter::Linear)),
+        ("none", styled(TileStyle::None, Filter::Linear)),
+        ("nearest", styled(TileStyle::Wrap, Filter::Nearest)),
+        ("octahedron", Displaced::octahedron()),
+    ];
+    let settings = Settings {
+        displacement: DisplacementView::Shape,
+        back_face_color: [255, 0, 0],
+        ..Default::default()
+    };
+
+    with_renderer(|renderer| {
+        for (name, shape) in &cases {
+            for (i, transform) in [None, Some(&DISTORTION)].into_iter().enumerate() {
+                let [real, divided] = [false, true].map(|is| shape.data(transform, is));
+                for (j, angles) in [[30.0, 40.0], [200.0, 15.0], [100.0, -35.0]]
+                    .iter()
+                    .enumerate()
+                {
+                    let [real, divided] =
+                        [&real, &divided].map(|data| draw(renderer, data, *angles, &settings));
+                    let name = format!("displaced {name} {i} {j}");
+                    save(&name, &real);
+                    save(&format!("{name} divided"), &divided);
+                    let different = count_different(&real, &divided);
+                    // The steps of the divided mesh are not as steep
+                    let limit = if shape.filter == Filter::Nearest {
+                        350
+                    } else {
+                        200
+                    };
+                    assert!(
+                        different < limit,
+                        "{name}: {different} pixels are different"
+                    );
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn test_displacement_with_sections_and_transparency() {
+    let settings = Settings {
+        displacement: DisplacementView::Shape,
+        back_face_color: [255, 0, 0],
+        ..Default::default()
+    };
+    with_renderer(|renderer| {
+        let shapes = [
+            Displaced::plate(WHOLE_IMAGE, [0.6, -0.3, 1.0]),
+            Displaced::octahedron(),
+        ];
+        for (i, shape) in shapes.iter().enumerate() {
+            let [real, divided] = [false, true].map(|is| shape.data(None, is));
+            let mut check = |name: &str, settings: &Settings, limit: usize| {
+                let [real, divided] =
+                    [&real, &divided].map(|data| draw(renderer, data, [30.0, 40.0], settings));
+                let name = format!("displaced {name} {i}");
+                save(&name, &real);
+                save(&format!("{name} divided"), &divided);
+                let different = count_different(&real, &divided);
+                assert!(
+                    different < limit,
+                    "{name}: {different} pixels are different"
+                );
+            };
+            for (j, normal) in SECTIONS.into_iter().enumerate() {
+                let middle = if i == 0 { [5.0, 5.0, 3.5] } else { [0.5; 3] };
+                let position = Section::position_at(real.bounds(), normal, middle).unwrap();
+                let section = Section {
+                    is_filled: false,
+                    ..Section::new(real.bounds(), normal, position)
+                };
+                let settings = Settings {
+                    section: Some(section),
+                    ..settings
+                };
+                check(&format!("section {j}"), &settings, 200);
+            }
+        }
+    });
+}
+
+#[test]
+fn test_views_of_displacements() {
+    let shape = Displaced::plate(WHOLE_IMAGE, UP);
+    let data = shape.data(None, false);
+    let mut flat = shape.clone();
+    flat.corners = vec![None; 12];
+    let flat = flat.data(None, false);
+    let view = |displacement| Settings {
+        displacement,
+        ..Default::default()
+    };
+    // From the side, so that the height of the top is the same in both
+    let from = [30.0, 40.0];
+    with_renderer(|renderer| {
+        let [real, image, off] = [
+            DisplacementView::Shape,
+            DisplacementView::Image,
+            DisplacementView::Off,
+        ]
+        .map(|displacement| draw(renderer, &data, from, &view(displacement)));
+        let flat = draw(renderer, &flat, from, &view(DisplacementView::Shape));
+        assert_eq!(count_different(&off, &flat), 0);
+        assert!(count_different(&image, &flat) > 500);
+        assert!(count_different(&real, &flat) > 500);
+
+        // Filled sections cut the flat shape
+        let section = Section::new(data.bounds(), [1.0, 0.0, 0.0], 0.5);
+        let [real, image] =
+            [DisplacementView::Shape, DisplacementView::Image].map(|displacement| {
+                let settings = Settings {
+                    section: Some(section),
+                    ..view(displacement)
+                };
+                draw(renderer, &data, from, &settings)
+            });
+        assert!(real == image);
+    });
+}
+
+#[test]
+fn test_picking_displaced_surfaces() {
+    // The image has the same value at all places
+    let mut shape = Displaced::plate([[0.5; 2]; 4], UP);
+    shape.offset = 0.7;
+    let height = 3.0 + shape.value([0.5; 2]);
+    let data = shape.data(None, false);
+    with_renderer(|renderer| {
+        pollster::block_on(renderer.set_scene(&data)).unwrap();
+        let mut camera = Camera::new(&data);
+        camera.set_angles(90.0, 90.0);
+        camera.fit(1.0);
+        let place = camera
+            .project(Vec3::new(4.0, 6.0, height as f32), 1.0)
+            .unwrap();
+        let pixel = [place.x, place.y].map(|e| (e * SIZE as f32) as u32);
+        let size = [SIZE; 2];
+        for (displacement, expected) in [
+            (DisplacementView::Shape, height),
+            (DisplacementView::Off, 3.0),
+        ] {
+            let settings = Settings {
+                displacement,
+                ..Default::default()
+            };
+            let point = renderer.pick_point(size, &camera, &settings, pixel, 0.0);
+            let point = pollster::block_on(point).unwrap().unwrap();
+            assert!(
+                (f64::from(point.position.z) - expected).abs() < 0.01,
+                "{point:?}"
+            );
+            let kind = DirectionKind::Normal;
+            let normal = renderer.pick_direction(size, &camera, &settings, pixel, kind);
+            let normal = pollster::block_on(normal).unwrap().unwrap();
+            assert!(normal.direction.distance(Vec3::Z) < 0.001, "{normal:?}");
+            let node = renderer.pick(size, &camera, &settings, pixel);
+            assert_eq!(pollster::block_on(node).unwrap(), Some(0));
+        }
+    });
+}
+
+/// The heights of the only sample have a known limit.
+#[test]
+fn test_sample_with_displacements() {
+    let name = "mgx-core-prod-beamlattice-material-displacement-mesh";
+    let file = std::fs::File::open(format!("../threemf2/tests/data/{name}.3mf")).unwrap();
+    let package = ThreemfPackage::from_reader(file, true).unwrap();
+    let data = SceneData::new(&Scene::from_package(&package).unwrap(), &[]).unwrap();
+    assert!(data.has_displacement());
+    let settings = Settings {
+        displacement: DisplacementView::Shape,
+        ..Default::default()
+    };
+    with_renderer(|renderer| {
+        let real = draw(renderer, &data, [30.0, 40.0], &settings);
+        let flat = draw(renderer, &data, [30.0, 40.0], &Settings::default());
+        save("displaced sample", &real);
+        assert!(count_different(&real, &flat) > 100);
     });
 }
