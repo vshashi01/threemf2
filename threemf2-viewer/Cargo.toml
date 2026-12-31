@@ -16,6 +16,10 @@ readme = "README.md"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Reads files with the fast reader of threemf2, see its caveats there. The page has a build with and one without it
+experimental-fast-read = ["threemf2/experimental-fast-read"]
+
 [dependencies]
 threemf2 = { path = "../threemf2", default-features = false, features = ["package-read", "package-write", "any-unbounded-read", "package-any"] }
 threemf2-thumbnail = { path = "../threemf2-thumbnail", features = ["scene-parts"] }

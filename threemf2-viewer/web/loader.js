@@ -9,6 +9,7 @@ const CRASH = "it cannot be read. It may be too large for the memory of the brow
 export class FileLoader {
   #file;
   #module;
+  #isFast;
   #worker;
   /// Settles once the last request is done, but never fails.
   #last = Promise.resolve();
@@ -25,13 +26,15 @@ export class FileLoader {
   /// Settles once the last change is done, but never fails.
   #lastEdit = Promise.resolve();
 
-  /// `module` is the compiled WebAssembly module, so that every worker does not have to compile it.
-  constructor(file, module) {
+  /// `module` is the compiled WebAssembly module, so that every worker does not have to compile it. With `isFast`, the
+  /// worker loads the build with the experimental fast reader instead.
+  constructor(file, module, isFast = false) {
     this.#file = file;
     this.#module = module;
+    this.#isFast = isFast;
   }
 
-  /// Returns `{ objects, hasSlices, hasToolpaths, problems, graph }`.
+  /// Returns `{ unit, objects, hasSlices, hasToolpaths, problems, graph }`.
   open() {
     this.stop();
     this.#worker = new Worker(new URL("loader-worker.js", import.meta.url), { type: "module" });
@@ -45,7 +48,7 @@ export class FileLoader {
       else resolve(data.result);
     };
     this.#worker.onerror = () => this.stop(CRASH);
-    return this.#request({ file: this.#file, module: this.#module, edits: this.#edits });
+    return this.#request({ file: this.#file, module: this.#module, isFast: this.#isFast, edits: this.#edits });
   }
 
   /// Returns the same as `open`, with all changes.

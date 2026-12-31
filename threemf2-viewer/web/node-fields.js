@@ -37,10 +37,10 @@ const create = (name, properties = {}, ...children) => {
 
 const keyOf = ({ part, id, key, kind, group }) => JSON.stringify([part, id, key, kind, group]);
 
-/// Describes the new value of a field for the history.
-export function describeEdit({ kind, label }, value) {
+/// Describes the new value of a field for the history, with lengths in a unit from units.js.
+export function describeEdit({ kind, label }, value, unit) {
   let text = value;
-  if (kind === "position") text = value.split(" ").join(", ");
+  if (kind === "position") text = `${value.split(" ").map((length) => unit.fromFile(Number(length))).join(", ")} ${unit.symbol}`;
   else if (kind === "rotation") text = value.split(" ").map((angle) => `${angle}°`).join(", ");
   else if (kind === "type" || kind === "operation") {
     text = [...TYPES, ...OPERATIONS].find(([name]) => name === value)?.[1] ?? value;
@@ -53,7 +53,10 @@ function createField(field, edit) {
   const name = field.group ? `${field.label}, ${field.group}` : field.label;
   const isRotation = field.kind === "rotation";
   if (field.kind === "position" || isRotation) {
-    const inputs = AXES.map((axis) =>
+    // The numbers of the file, and the unit that they are shown in
+    let stored = [];
+    let unit;
+    const shown = (number) => (isRotation ? number : String(unit.fromFile(Number(number))));    const inputs = AXES.map((axis) =>
       create("input", {
         type: "number",
         step: "any",
@@ -66,17 +69,25 @@ function createField(field, edit) {
       input.addEventListener("change", () => {
         const wrong = inputs.find((input) => !input.checkValidity());
         if (wrong) wrong.reportValidity();
-        else edit(field, inputs.map((input) => input.value).join(" "));
+        else if (isRotation) edit(field, inputs.map((input) => input.value).join(" "));
+        else {
+          // Those that were not touched stay exactly as they are in the file
+          const read = ({ value }, i) => (value === shown(stored[i]) ? stored[i] : unit.toFile(Number(value)));
+          edit(field, inputs.map(read).join(" "));
+        }
       });
     }
-    const row = create("div", { className: "field numbers" }, create("span", { textContent: field.label }), ...inputs);
+    const label = create("span", { textContent: field.label });
+    const row = create("div", { className: "field numbers" }, label, ...inputs);
     if (isRotation) row.title = "In degrees, around X, then Y, then Z. The position stays";
-    const set = (value) => {
+    const set = (value, shownUnit) => {
       const numbers = value.split(" ");
       // Angles that were entered stay, even if the file has others for the same rotation
       const isEntered = isRotation && inputs.every((input) => input.value !== "");
       if (isEntered && isSameRotation(inputs.map((input) => Number(input.value)), numbers.map(Number))) return;
-      numbers.forEach((number, i) => (inputs[i].value = number));
+      [stored, unit] = [numbers, shownUnit];
+      if (!isRotation) label.replaceChildren(field.label, create("small", { textContent: ` ${unit.symbol}` }));
+      numbers.forEach((number, i) => (inputs[i].value = shown(number)));
     };
     return { row, inputs, set };
   }
@@ -123,8 +134,8 @@ export function createNodeFields(area, { edit, remove, turn }) {
   let signature = "";
 
   return {
-    /// Shows what `Loader.fields` returned for groups from `first`, or nothing.
-    show: (page, first = 0) => {
+    /// Shows what `Loader.fields` returned for groups from `first`, or nothing. Lengths are in a unit from units.js.
+    show: (page, unit, first = 0) => {
       const fields = page?.fields ?? [];
       area.hidden = fields.length === 0;
       const next = JSON.stringify([first, page?.groupCount, fields.map(keyOf)]);
@@ -166,7 +177,7 @@ export function createNodeFields(area, { edit, remove, turn }) {
         area.replaceChildren(...parts);
         area.scrollTop = 0;
       }
-      fields.forEach((field, i) => shown[i].set(field.value));
+      fields.forEach((field, i) => shown[i].set(field.value, unit));
     },
   };
 }

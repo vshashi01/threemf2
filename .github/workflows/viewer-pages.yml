@@ -42,9 +42,15 @@ jobs:
       # The same steps as in threemf2-viewer/examples/serve.rs
       - name: Build the viewer
         run: |
-          cargo build --release --locked -p threemf2-viewer --lib --target wasm32-unknown-unknown
-          wasm-bindgen --target web --no-typescript --out-dir threemf2-viewer/web/pkg \
-            target/wasm32-unknown-unknown/release/threemf2_viewer.wasm
+          build() {
+            local folder=$1
+            shift
+            cargo build --release --locked -p threemf2-viewer --lib --target wasm32-unknown-unknown "$@"
+            wasm-bindgen --target web --no-typescript --out-dir "threemf2-viewer/web/$folder" \
+              target/wasm32-unknown-unknown/release/threemf2_viewer.wasm
+          }
+          build pkg
+          build pkg-fast --features experimental-fast-read
       # Test files of the repository, which the page expects in demos/
       - name: Add the demo files
         run: |

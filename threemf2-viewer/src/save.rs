@@ -15,10 +15,10 @@ use threemf2::package::domain::content_types::{DefaultContentTypeEnum, DefaultCo
 use crate::change::used_objects;
 use crate::{Error, NodeKey};
 
-/// Returns a package without objects and with an empty build, in millimeters.
-pub fn empty_package() -> Result<ThreemfPackage, Error> {
+/// Returns a package without objects and with an empty build.
+pub fn empty_package(unit: Unit) -> Result<ThreemfPackage, Error> {
     let failed = |error: String| Error::Save(error);
-    let mut model = ModelBuilder::new(Unit::Millimeter, true);
+    let mut model = ModelBuilder::new(unit, true);
     model.add_build(None).map_err(|e| failed(e.to_string()))?;
     let model = model.build().map_err(|e| failed(e.to_string()))?;
     let mut package = ThreemfPackageBuilder::new();

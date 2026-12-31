@@ -1,10 +1,13 @@
 // Reads a 3MF file away from the page, which stays responsive. See loader.js for the other side.
-import init, { Loader } from "./pkg/threemf2_viewer.js";
 
+let Loader;
 let loader;
 
-async function read({ module, file, edits }) {
-  await init({ module_or_path: module });
+async function read({ isFast, module, file, edits }) {
+  // The same code, but built with another reader for the XML in the file
+  const build = await (isFast ? import("./pkg-fast/threemf2_viewer.js") : import("./pkg/threemf2_viewer.js"));
+  await build.default(isFast ? undefined : { module_or_path: module });
+  Loader = build.Loader;
   loader = new Loader(new Uint8Array(await file.arrayBuffer()));
   for (const { method, values } of edits) await call(method, values);
   return summary();
@@ -21,6 +24,7 @@ async function call(method, values) {
 
 function summary() {
   return {
+    unit: loader.unit(),
     objects: loader.objects(),
     hasSlices: loader.hasSlices(),
     hasToolpaths: loader.hasToolpaths(),

@@ -1411,6 +1411,16 @@ fn test_axes_and_grid() {
         let line = at(&top, 15.0, -2.0);
         assert!(line[0] < 235 && line[0] == line[2], "{line:?}");
         assert_eq!(at(&top, 18.0, -2.0), background);
+        assert_ne!(at(&top, 5.0, -2.0), background);
+
+        // Cells of 15 instead of 10
+        let grid = Settings {
+            grid_unit: 1.5,
+            ..grid
+        };
+        let top = draw("unit", &camera(90.0, 90.0, 0.25, false), &grid);
+        assert_ne!(at(&top, 15.0, -2.0), background);
+        assert_eq!(at(&top, 5.0, -2.0), background);
 
         // The model is above the plane, also where the plane is far outside of the scene
         for perspective in [false, true] {

@@ -53,6 +53,14 @@ pub struct GraphNode {
     pub object: Option<usize>,
 }
 
+/// Where an object is placed in its user.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LinkPlace {
+    /// In the unit of the file.
+    pub position: [f64; 3],
+    pub is_turned_or_scaled: bool,
+}
+
 /// A node uses another one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphLink {
@@ -65,7 +73,7 @@ pub struct GraphLink {
     /// How often it is used this way.
     pub count: usize,
     /// Where the first ones are placed.
-    pub places: Vec<String>,
+    pub places: Vec<LinkPlace>,
     /// Leads back to a node that uses this one, which is not allowed. Without these links, there are no circles.
     pub is_circular: bool,
 }
@@ -411,7 +419,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Adds a link, or counts it if there is the same one already.
-    fn link(&mut self, source: usize, user: usize, role: &'static str, place: Option<String>) {
+    fn link(&mut self, source: usize, user: usize, role: &'static str, place: Option<LinkPlace>) {
         let links = &mut self.graph.links;
         let index = *self.links.entry((source, user, role)).or_insert_with(|| {
             links.push(GraphLink {
@@ -571,18 +579,16 @@ fn list_names(names: &[String], none: &str) -> String {
     }
 }
 
-/// Describes where something is placed.
-fn place(transform: Option<&Transform>) -> String {
-    let Some(Transform(t)) = transform else {
-        return "at the origin".to_string();
-    };
-    // Adding 0 leaves no -0
-    let round = |value: f64| (value * 1000.0).round() / 1000.0 + 0.0;
-    let position = format!("at {}, {}, {}", round(t[9]), round(t[10]), round(t[11]));
-    let is_turned = t[..9] != [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-    if is_turned {
-        position + ", turned or scaled"
-    } else {
-        position
-    }
+fn place(transform: Option<&Transform>) -> LinkPlace {
+    const UNTURNED: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    transform.map_or(
+        LinkPlace {
+            position: [0.0; 3],
+            is_turned_or_scaled: false,
+        },
+        |Transform(t)| LinkPlace {
+            position: [t[9], t[10], t[11]],
+            is_turned_or_scaled: t[..9] != UNTURNED,
+        },
+    )
 }

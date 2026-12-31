@@ -5,6 +5,7 @@ import { FileLoader, STOPPED } from "./loader.js";
 import { createNodeFields, describeEdit, PAGE_SIZE } from "./node-fields.js";
 import { createRuler } from "./ruler.js";
 import { createScaleRuler } from "./scale-ruler.js";
+import { createUnit } from "./units.js";
 import { createViewCube } from "./view-cube.js";
 
 const element = (id) => document.getElementById(id);
@@ -137,10 +138,10 @@ async function draw() {
       } else {
         viewer.render();
       }
-      ruler.update(viewer);
+      ruler.update(viewer, unit);
       indicator.update(viewer);
       const isPerspective = element("perspective").checked;
-      scaleRuler.update(viewer.visibleHeight(), canvas.clientHeight, viewer.unit(), isPerspective);
+      scaleRuler.update(viewer.visibleHeight() / unit.size, canvas.clientHeight, unit.symbol, isPerspective);
       await finished();
       if (messageText() === NOTICE) showMessage("");
       await checkMemory();
@@ -177,7 +178,14 @@ let shownName = "";
 // What the lists were set to for what is shown
 let shownChoice = ["build", ""];
 // What a file has besides the build
-const NO_FILE = { objects: [], hasSlices: false, hasToolpaths: false, problems: [], graph: { nodes: [], links: [] } };
+const NO_FILE = {
+  unit: "millimeter",
+  objects: [],
+  hasSlices: false,
+  hasToolpaths: false,
+  problems: [],
+  graph: { nodes: [], links: [] },
+};
 // How often a file was changed, and how often it was when what is shown was read
 let changeCount = 0;
 let shownCount = 0;
@@ -296,6 +304,7 @@ async function clear() {
   setTool(undefined);
   resetSection();
   element("only-selected").checked = false;
+  setFileUnit(NO_FILE.unit);
   listObjects(NO_FILE, true);
   shownChoice = ["build", ""];
   restoreChoice();
@@ -319,7 +328,7 @@ element("new-project").addEventListener("click", () => {
   if (!viewer || !mayClose()) return;
   latestLink = undefined;
   const name = "New project.3mf";
-  const project = new FileLoader(new Blob([emptyFile()]), wasmModule);
+  const project = new FileLoader(new Blob([emptyFile(element("unit").value || "millimeter")]), wasmModule, isFast());
   // There is no opened file that it could replace by accident
   project.savedName = name;
   load(name, project, ["build"]);
@@ -390,6 +399,7 @@ async function show(name, showContent, { summary, isNew = false, isUpdate = fals
   }
   if (summary) {
     fileProblems = summary.problems;
+    setFileUnit(summary.unit);
     listObjects(summary, isNew);
     showGraph(summary.graph, isNew);
     updateHistory();
@@ -436,6 +446,7 @@ function showProblems(problems) {
 // ---- The graph of the file
 
 const graphView = createGraphView(element("graph-area"), {
+  describePlace,
   choose: chooseInGraph,
   open: openFromGraph,
   chooseLink: chooseLinkInGraph,
@@ -479,7 +490,7 @@ const nodeFields = createNodeFields(element("graph-fields"), {
     const { part, id, key, group } = field;
     const node = shownFields.index === undefined ? undefined : graphView.node(shownFields.index);
     const place = [node?.name, group].filter(Boolean).join(", ");
-    const note = { text: describeEdit(field, value), place };
+    const note = { text: describeEdit(field, value, unit), place };
     edit((source) => source.edit({ method: "set", values: [part, id, key, value], note }));
   },
   remove: ({ part, id, key, group }) => {
@@ -501,7 +512,7 @@ async function showFields(first = 0) {
   if (link !== undefined && ["item", "component"].includes(graphView.link(link).role)) {
     const { source: used, user, count } = graphView.link(link);
     const group = `${graphView.node(used).name} in ${graphView.node(user).name}`;
-    nodeFields.show({ fields: [{ group, label: "Count", kind: "count", key: "count", value: count }], groupCount: 1 });
+    nodeFields.show({ fields: [{ group, label: "Count", kind: "count", key: "count", value: count }], groupCount: 1 }, unit);
     return;
   }
   const node = index === undefined ? undefined : graphView.node(index);
@@ -513,7 +524,7 @@ async function showFields(first = 0) {
   try {
     const page = await source.call("fields", node.part, node.id, first, PAGE_SIZE);
     // Something else was chosen in the meantime
-    if (shownFields === request) nodeFields.show(page, first);
+    if (shownFields === request) nodeFields.show(page, unit, first);
   } catch {
     // The worker was stopped, and starts again for the next request
     if (shownFields === request) nodeFields.show();
@@ -913,7 +924,7 @@ function showGraphInfo() {
   const others = (links, side) => {
     const texts = links.slice(0, 5).map((link) => {
       const times = link.count > 1 ? ` × ${link.count.toLocaleString("en")}` : "";
-      const place = link.count === 1 && link.places.length > 0 ? `, ${link.places[0]}` : "";
+      const place = link.count === 1 && link.places.length > 0 ? `, ${describePlace(link.places[0])}` : "";
       return `${graphView.node(link[side]).name} (${link.role}${times}${place})`;
     });
     if (links.length > 5) texts.push(`and ${links.length - 5} more`);
@@ -934,6 +945,13 @@ function showGraphInfo() {
   showGraphEntries(info, entries);
 }
 
+/// Describes where something is placed.
+function describePlace({ position, isTurnedOrScaled }) {
+  const isAtOrigin = position.every((value) => value === 0);
+  const lengths = [...position].map(unit.format).join(", ");
+  return `at ${isAtOrigin ? "the origin" : `${lengths} ${unit.symbol}`}${isTurnedOrScaled ? ", turned or scaled" : ""}`;
+}
+
 function describeLink(index) {
   const { source: used, user, role, count, places } = graphView.link(index);
   const rest = count > places.length && places.length > 0 ? `, and ${(count - places.length).toLocaleString("en")} more` : "";
@@ -941,7 +959,7 @@ function describeLink(index) {
     ["Link", `${graphView.node(used).name} → ${graphView.node(user).name}`],
     ["Used as", role],
     ["Times", count > 1 ? count.toLocaleString("en") : ""],
-    ["Places", places.join("; ") + rest],
+    ["Places", places.map(describePlace).join("; ") + rest],
     ["To change it", graphView.isChangeable(index) ? "drag the link to another node" : "not possible yet"],
   ];
 }
@@ -1057,11 +1075,16 @@ function showLayers(keepsView) {
   updateLayers();
 }
 
+function showLayerHeight() {
+  const last = Number(element("layer").value);
+  const height = `${unit.format(layerHeights[last])} ${unit.symbol}`;
+  element("layer-text").textContent = `Layer ${last + 1} of ${layerHeights.length}, top at ${height}`;
+}
+
 function updateLayers() {
   const last = Number(element("layer").value);
   const first = element("only-layer").checked ? last : 0;
-  const height = Number(layerHeights[last].toFixed(4));
-  element("layer-text").textContent = `Layer ${last + 1} of ${layerHeights.length}, top at ${height}`;
+  showLayerHeight();
   change((viewer) => viewer.setLayers(first, last));
 }
 
@@ -1449,7 +1472,6 @@ function showDetails(viewer) {
   const isSingle = selected.size === 1;
   const node = nodes[first];
   const count = (value) => (value > 0 ? value.toLocaleString("en") : undefined);
-  const length = (value) => value.toLocaleString("en", { maximumFractionDigits: 3 });
   const roles = { item: "build item", component: "component", base: "base", operand: "operand" };
   // An object on its own is not in the build
   const role = element("mode").value === "objects" && !node.parent ? undefined : roles[node.role];
@@ -1457,7 +1479,7 @@ function showDetails(viewer) {
     ["Kind", isSingle ? node.kind : undefined],
     ["Used as", isSingle ? role : undefined],
     ["Operation", details.operation],
-    ["Size", details.size && `${details.size.map(length).join(" × ")} ${viewer.unit()}`],
+    ["Size", details.size && `${details.size.map(unit.format).join(" × ")} ${unit.symbol}`],
     ["Triangles", count(details.triangles)],
     ["Vertices", count(details.vertices)],
     ["Beams", count(details.beams)],
@@ -1557,6 +1579,21 @@ function showChoice() {
   load(names[mode] ?? list.selectedOptions[0].text, source, requestFor(mode, list.value));
 }
 
+/// Whether the next file is read with the fast reader.
+const isFast = () => element("fast-read").checked;
+try {
+  element("fast-read").checked = localStorage.getItem("fast-read") === "on";
+} catch {
+  // Nothing was stored
+}
+element("fast-read").addEventListener("change", ({ target }) => {
+  try {
+    localStorage.setItem("fast-read", target.checked ? "on" : "");
+  } catch {
+    // It is only used until the page is closed then
+  }
+});
+
 // The latest download, which is the only one that is still opened when it is there
 let latestLink;
 
@@ -1566,7 +1603,7 @@ const mayClose = () =>
 function openFile(file) {
   if (!viewer || !mayClose()) return;
   latestLink = undefined;
-  load(file.name, new FileLoader(file, wasmModule), ["build"]);
+  load(file.name, new FileLoader(file, wasmModule, isFast()), ["build"]);
 }
 
 /// Opens a file of the server that the page is from.
@@ -1582,7 +1619,7 @@ async function openLink(link, title) {
     const content = await response.blob();
     if (latestLink !== current) return;
     latestLink = undefined;
-    load(title, new FileLoader(new File([content], url.pathname.split("/").pop()), wasmModule), ["build"]);
+    load(title, new FileLoader(new File([content], url.pathname.split("/").pop()), wasmModule, isFast()), ["build"]);
   } catch (error) {
     if (latestLink === current) showMessage(`${title} cannot be downloaded: ${error.message ?? error}`, true);
   }
@@ -1803,7 +1840,7 @@ async function useToolAt(x, y) {
     return;
   }
   ruler.add(point);
-  ruler.update(viewer);
+  ruler.update(viewer, unit);
 }
 
 /// Shows the point below the pointer. Only the last one counts if it moves faster than they are found.
@@ -2086,10 +2123,85 @@ element("section-filled").addEventListener("change", ({ target }) => {
   change((viewer) => viewer.setSectionFilled(target.checked));
 });
 
+// ---- The unit
+
+let fileUnit = NO_FILE.unit;
+// How lengths are shown and entered. The file keeps its own unit
+let unit = createUnit(fileUnit);
+
+/// Shows all lengths again, after the choice or the unit of the file changed.
+function updateUnit() {
+  unit = createUnit(fileUnit, element("unit").value);
+  element("unit").options[0].text = `As in the file (${createUnit(fileUnit).symbol})`;
+  showUnit();
+  showPlatformSizes();
+  if (layerHeights.length > 0) showLayerHeight();
+  showGraphInfo();
+  const { size } = unit;
+  change((viewer) => {
+    viewer.setGridUnit(size);
+    showDetails(viewer);
+  });
+}
+
+/// Shows the unit below the view cube.
+function showUnit() {
+  const button = element("view-unit");
+  const list = element("unit");
+  // Without the symbol, which the button has
+  const nameOf = (option) => option.text.replace(/ \(.*/, "");
+  const names = [...list.options].slice(1);
+  const name = nameOf(names.find(({ text }) => text.endsWith(`(${unit.symbol})`)));
+  button.textContent = unit.symbol;
+  button.title = `Unit: ${name}${list.value ? "" : ", as in the file"}\nAll lengths are in this unit. Click to choose another one`;
+  button.ariaLabel = `Unit: ${name}. Choose another one`;
+}
+
+function setFileUnit(name) {
+  fileUnit = name;
+  updateUnit();
+}
+
+try {
+  element("unit").value = localStorage.getItem("unit") ?? "";
+} catch {
+  // Nothing was stored
+}
+// Something else may have been stored
+if (element("unit").selectedIndex < 0) element("unit").value = "";
+unit = createUnit(fileUnit, element("unit").value);
+showUnit();
+change((viewer) => viewer.setGridUnit(unit.size));
+
+element("view-unit").addEventListener("click", () => {
+  showSettings(true);
+  element("unit").focus();
+});
+element("unit").addEventListener("change", ({ target }) => {
+  updateUnit();
+  try {
+    localStorage.setItem("unit", target.value);
+  } catch {
+    // It is only used until the page is closed then
+  }
+});
+
 // ---- The build platform
 
-const platformInputs = ["width", "depth", "height", "radius", "origin"];
 const platformInput = (name) => element(`platform-${name}`);
+// In millimeters, whatever unit they are shown in
+const platformSizes = { width: 250, depth: 250, height: 250, radius: 20 };
+
+/// Shows the sizes in the chosen unit.
+function showPlatformSizes() {
+  for (const symbol of document.querySelectorAll("#platform-settings .unit")) symbol.textContent = unit.symbol;
+  for (const [name, size] of Object.entries(platformSizes)) {
+    const input = platformInput(name);
+    input.min = name === "radius" ? 0 : 0.001 / unit.millimeters;
+    input.max = 100000 / unit.millimeters;
+    input.value = Number((size / unit.millimeters).toPrecision(7));
+  }
+}
 
 /// Shows the platform with the sizes that were entered. Wrong ones are marked, and change nothing.
 function updatePlatform() {
@@ -2104,15 +2216,15 @@ function updatePlatform() {
   if (!shape) {
     change((viewer) => viewer.clearPlatform());
   } else if (element("platform-settings").checkValidity()) {
-    const [width, depth, height, radius] = platformInputs.map((name) => Number(platformInput(name).value));
+    const { width, depth, height, radius } = platformSizes;
     const isCentered = platformInput("origin").value === "center";
     change((viewer) => viewer.setPlatform(shape, width, depth, height, radius, isCentered));
   } else {
     return;
   }
-  const values = platformInputs.map((name) => [name, platformInput(name).value]);
+  const origin = platformInput("origin").value;
   try {
-    localStorage.setItem("platform", JSON.stringify({ shape, ...Object.fromEntries(values) }));
+    localStorage.setItem("platform", JSON.stringify({ shape, ...platformSizes, origin }));
   } catch {
     // It is only used until the page is closed then
   }
@@ -2120,9 +2232,11 @@ function updatePlatform() {
 
 try {
   const stored = JSON.parse(localStorage.getItem("platform")) ?? {};
-  for (const name of platformInputs) {
-    if (stored[name]) platformInput(name).value = stored[name];
+  for (const name of Object.keys(platformSizes)) {
+    const size = Number(stored[name] ?? NaN);
+    if (Number.isFinite(size)) platformSizes[name] = size;
   }
+  if (stored.origin) platformInput("origin").value = stored.origin;
   element("platform").value = stored.shape ?? "";
 } catch {
   // Nothing useful was stored
@@ -2132,6 +2246,7 @@ for (const list of [element("platform"), platformInput("origin")]) {
   if (list.selectedIndex < 0) list.selectedIndex = 0;
 }
 let isCylinder = element("platform").value === "cylinder";
+showPlatformSizes();
 updatePlatform();
 
 element("platform").addEventListener("change", ({ target }) => {
@@ -2144,7 +2259,13 @@ element("platform").addEventListener("change", ({ target }) => {
   // It can be much larger than the model
   if (target.value) change((viewer) => viewer.fitPlatform());
 });
-platformInputs.forEach((name) => platformInput(name).addEventListener("input", updatePlatform));
+for (const name of Object.keys(platformSizes)) {
+  platformInput(name).addEventListener("input", ({ target }) => {
+    if (target.validity.valid) platformSizes[name] = Number((Number(target.value) * unit.millimeters).toPrecision(12));
+    updatePlatform();
+  });
+}
+platformInput("origin").addEventListener("input", updatePlatform);
 element("platform-fit").addEventListener("click", () => change((viewer) => viewer.fitPlatform()));
 element("platform-settings").addEventListener("submit", (event) => event.preventDefault());
 

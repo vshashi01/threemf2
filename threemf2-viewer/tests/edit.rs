@@ -281,7 +281,11 @@ fn test_changes_keep_the_nodes_and_links() {
     };
     assert_eq!(ends(&before), ends(&after));
     assert_eq!(after.nodes[1].name, "New");
-    assert!(after.links.iter().any(|link| link.places == ["at 1, 2, 3"]));
+    assert!(after.links.iter().any(|link| {
+        link.places
+            .iter()
+            .any(|place| place.position == [1.0, 2.0, 3.0])
+    }));
 }
 
 /// Moving something changes the center of the scene, but everything else stays where it is in the image.

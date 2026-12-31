@@ -172,6 +172,7 @@
   </form>
   </div>
   <div id="view-cube" aria-hidden="true" hidden></div>
+  <button id="view-unit" type="button"></button>
   <details id="details" open hidden>
     <summary></summary>
     <dl></dl>
@@ -268,6 +269,20 @@
   <aside id="settings" aria-label="Settings" hidden>
     <h2>Settings</h2>
     <section>
+      <h3>Unit</h3>
+      <label class="wide" title="For all lengths that are shown or entered. The file keeps its own unit, and nothing in it changes. New projects get the chosen one">Work in
+        <select id="unit">
+          <option value="" selected>As in the file (mm)</option>
+          <option value="micron">Micron (µm)</option>
+          <option value="millimeter">Millimeter (mm)</option>
+          <option value="centimeter">Centimeter (cm)</option>
+          <option value="inch">Inch (in)</option>
+          <option value="foot">Foot (ft)</option>
+          <option value="meter">Meter (m)</option>
+        </select>
+      </label>
+    </section>
+    <section>
       <h3>Appearance</h3>
       <label class="wide" title="Light or dark colors for the page. System follows your computer">Theme
         <select id="theme">
@@ -285,7 +300,7 @@
       <label id="open-edges-label" title="Edges that do not join exactly two triangles" hidden><input id="open-edges" type="checkbox" checked> Open edges</label>
       <label id="supports-label" title="Shows supports in one blue, whatever colors the file gives them" hidden><input id="supports" type="checkbox" checked> Supports in blue</label>
     </section>
-    <section class="platform" title="Sizes are in millimeters">
+    <section class="platform">
       <h3>Build platform</h3>
       <label class="wide">Shape
         <select id="platform">
@@ -296,10 +311,10 @@
         </select>
       </label>
       <form id="platform-settings" hidden>
-        <label class="wide"><span><span id="platform-width-name">Width</span> (mm)</span> <input id="platform-width" type="number" min="0.001" max="100000" step="any" value="250" required></label>
-        <label id="platform-depth-label" class="wide">Depth (mm) <input id="platform-depth" type="number" min="0.001" max="100000" step="any" value="250" required></label>
-        <label class="wide">Height (mm) <input id="platform-height" type="number" min="0.001" max="100000" step="any" value="250" required></label>
-        <label id="platform-radius-label" class="wide">Corner radius (mm) <input id="platform-radius" type="number" min="0" max="100000" step="any" value="20" required></label>
+        <label class="wide"><span><span id="platform-width-name">Width</span> (<span class="unit">mm</span>)</span> <input id="platform-width" type="number" min="0.001" max="100000" step="any" value="250" required></label>
+        <label id="platform-depth-label" class="wide"><span>Depth (<span class="unit">mm</span>)</span> <input id="platform-depth" type="number" min="0.001" max="100000" step="any" value="250" required></label>
+        <label class="wide"><span>Height (<span class="unit">mm</span>)</span> <input id="platform-height" type="number" min="0.001" max="100000" step="any" value="250" required></label>
+        <label id="platform-radius-label" class="wide"><span>Corner radius (<span class="unit">mm</span>)</span> <input id="platform-radius" type="number" min="0" max="100000" step="any" value="20" required></label>
         <label class="wide">Origin
           <select id="platform-origin">
             <option value="corner">Front left corner</option>
@@ -308,6 +323,10 @@
         </label>
         <button id="platform-fit" type="button" title="Shows the whole build platform">Fit platform into the view</button>
       </form>
+    </section>
+    <section>
+      <h3>Reading files</h3>
+      <label title="Reads large meshes, slices and toolpaths faster, and needs more memory. It is new, so only use it for files you trust. This applies to the next file that you open"><input id="fast-read" type="checkbox"> Fast reader (experimental)</label>
     </section>
   </aside>
 </main>
