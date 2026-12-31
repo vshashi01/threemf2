@@ -261,8 +261,9 @@ fn test_objects_can_stay_out_of_the_build() {
 
 #[test]
 fn test_an_empty_project_can_be_filled() {
-    let file = save_package(&empty_package().unwrap()).unwrap();
+    let file = save_package(&empty_package(Unit::Inch).unwrap()).unwrap();
     let mut package = ThreemfPackage::from_reader(Cursor::new(file), true).unwrap();
+    assert_eq!(package.root.unit, Some(Unit::Inch));
     assert_eq!(list_objects(&package).len(), 0);
     assert!(matches!(Content::from_build(&package), Err(Error::Empty)));
 

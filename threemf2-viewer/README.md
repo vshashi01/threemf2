@@ -59,17 +59,30 @@ drag it to turn the view. The zoom stays the same if you changed it. Otherwise, 
 
 **Axes** shows arrows at the origin of the file: X in red, Y in green and Z in blue, as on the cube. They have the same
 size at every zoom, and are faint behind other things. **Grid** adds an endless grid on the XY plane through the origin.
-Its cells are 1, 10, 100 and so on units wide, depending on the zoom. In JavaScript, use `setAxes(enable)` and
-`setGrid(enable)`. In Rust, use `Settings::origin_axes` and `Settings::grid_color`, which are off by default.
+Its cells are 1, 10, 100 and so on units wide, depending on the zoom. In JavaScript, use `setAxes(enable)`,
+`setGrid(enable)` and `setGridUnit(size)`. In Rust, use `Settings::origin_axes` and `Settings::grid_color`, which are off by
+default, and `Settings::grid_unit`.
+
+## Units
+
+**Work in** in the settings chooses the unit for all lengths that the page shows or takes: micron, millimeter, centimeter,
+inch, foot or meter, which are those of 3MF. It is the one of the file unless another one is chosen, and the browser
+remembers it. Sizes, positions, layers, the ruler, the scale, the grid and the build platform follow it.
+
+This only changes the page. The file keeps its unit, and entered positions are converted to it. Only new projects get the
+chosen unit.
+
+The `Viewer` and `Loader` use the unit of the file for everything but the platform. In JavaScript, `unit()` of the
+`Loader` returns its name, and [`web/units.js`](web/units.js) converts lengths.
 
 ## Ruler
 
-**Ruler** shows the distance between two points on the model, in total and along each axis, in the unit of the file. Click
+**Ruler** shows the distance between two points on the model, in total and along each axis. Click
 both points; a third click starts again, and `Esc` removes them. A point next to a corner of a mesh is exactly on that
 corner, and is marked in magenta. Other points are where the center of the pixel meets the surface, so zoom in to place
 them more exactly. Points on see-through objects are on what is solid behind them.
 
-In JavaScript, use `pickPoint(x, y)`, `project(positions)` and `unit()`; [`web/ruler.js`](web/ruler.js) draws the ruler.
+In JavaScript, use `pickPoint(x, y)`, `project(positions)`; [`web/ruler.js`](web/ruler.js) draws the ruler.
 In Rust, use `Renderer::pick_point` and `Camera::project`.
 
 ## View orientation
@@ -99,11 +112,11 @@ In JavaScript, use `visibleHeight()`; [`web/scale-ruler.js`](web/scale-ruler.js)
 ## Build platform
 
 **Build platform** in the settings shows the space that a printer can fill: a cuboid, one with round upright edges, or a cylinder. Its floor is on
-the XY plane through the origin of the file, which is at the front left corner or in the center of the floor. The sizes
-are in millimeters, also for files in other units, and the browser remembers them. Objects as stored are shown without
+the XY plane through the origin of the file, which is at the front left corner or in the center of the floor. The browser
+remembers the sizes in millimeters, so the platform stays as large for files in other units. Objects as stored are shown without
 it, because they have no place on the platform.
 
-In JavaScript, use `setPlatform(shape, width, depth, height, cornerRadius, isCentered)` with `cuboid`, `rounded` or
+In JavaScript, use `setPlatform(shape, width, depth, height, cornerRadius, isCentered)` in millimeters with `cuboid`, `rounded` or
 `cylinder` (whose diameter is the width), `clearPlatform()` and `fitPlatform()`. In Rust, use `Settings::platform`, whose
 sizes are in the unit of the file.
 
@@ -257,8 +270,8 @@ A file cannot be saved if several of its model files point to the same image or 
 
 ## New project
 
-The icon with the page and the plus starts a project in millimeters without objects and with an empty build. Fill it with
-**Import**, which adds objects of as many 3MF files as you like, one after the other. In JavaScript, `emptyFile()` returns
+The icon with the page and the plus starts a project without objects and with an empty build. Fill it with
+**Import**, which adds objects of as many 3MF files as you like, one after the other. In JavaScript, `emptyFile(unit)` returns
 such a file for the `Loader`, and in Rust, use `empty_package`.
 
 ## Clear

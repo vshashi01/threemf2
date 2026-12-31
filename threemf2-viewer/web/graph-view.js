@@ -50,7 +50,8 @@ function linkText({ role, count, isCircular }) {
 /// `choose` is called with the node that was clicked, or nothing for the background, and `open` with one that was
 /// clicked twice. `chooseLink` is called with the link that was clicked. When the user draws a new link, `connect` is
 /// called with the node to use and its user, and `reconnect` with a link and the node that it should use from now on.
-export function createGraphView(area, { choose, open, chooseLink, connect: addLink, reconnect }) {
+/// `describePlace` returns the text for one of the `places` of a link.
+export function createGraphView(area, { choose, open, chooseLink, connect: addLink, reconnect, describePlace }) {
   const scene = create("div", "graph-scene");
   const drawing = svg("svg", "graph-links");
   const list = create("div", "graph-nodes");
@@ -158,12 +159,11 @@ export function createGraphView(area, { choose, open, chooseLink, connect: addLi
     path.setAttribute("d", route);
     const title = svg("title", "");
     const help = isChangeable(graph, link) ? ["Drag it to another node to use that instead"] : [];
-    title.textContent = [
-      `${graph.nodes[link.source].name} → ${graph.nodes[link.user].name}`,
-      link.role,
-      ...link.places,
-      ...help,
-    ].join("\n");
+    const names = `${graph.nodes[link.source].name} → ${graph.nodes[link.user].name}`;
+    // Only now, as the unit of the places can change
+    group.addEventListener("pointerenter", () => {
+      title.textContent = [names, link.role, ...link.places.map(describePlace), ...help].join("\n");
+    });
     // Easier to hit than the line
     const grip = path.cloneNode();
     grip.setAttribute("class", "graph-grip");

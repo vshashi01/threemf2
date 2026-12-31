@@ -15,6 +15,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
 use crate::edit::places;
+use crate::layers::millimeters;
 use crate::{
     Camera, Change, Content, DirectionKind, Error, FieldKey, FieldKind, FieldPage, Graph,
     GraphNodeKind, LayerKind, LineColors, LinkKey, NewNode, NodeDetails, NodeKey, NodeRole,
@@ -32,10 +33,34 @@ const OPEN_EDGE_COLOR: [u8; 3] = [255, 225, 0];
 /// Red, as it is common in software for 3D printing. Thumbnails use gray.
 const BACK_FACE_COLOR: [u8; 3] = [220, 30, 30];
 
-/// Returns a 3MF file without objects and with an empty build, for the `Loader`.
+/// Returns a 3MF file without objects and with an empty build, for the `Loader`. The unit is `micron`,
+/// `millimeter`, `centimeter`, `inch`, `foot` or `meter`.
 #[wasm_bindgen(js_name = emptyFile)]
-pub fn empty_file() -> Result<Vec<u8>, JsValue> {
-    Ok(save_package(&empty_package()?)?)
+pub fn empty_file(unit: &str) -> Result<Vec<u8>, JsValue> {
+    let unit = UNITS.into_iter().find(|other| unit_name(other) == unit);
+    let unit = unit.ok_or_else(|| js_sys::Error::new("there is no such unit"))?;
+    Ok(save_package(&empty_package(unit)?)?)
+}
+
+const UNITS: [Unit; 6] = [
+    Unit::Micron,
+    Unit::Millimeter,
+    Unit::Centimeter,
+    Unit::Inch,
+    Unit::Foot,
+    Unit::Meter,
+];
+
+/// Returns the name that the unit has in 3MF files.
+fn unit_name(unit: &Unit) -> &'static str {
+    match unit {
+        Unit::Micron => "micron",
+        Unit::Millimeter => "millimeter",
+        Unit::Centimeter => "centimeter",
+        Unit::Inch => "inch",
+        Unit::Foot => "foot",
+        Unit::Meter => "meter",
+    }
 }
 
 /// Returns the version of this crate.
@@ -774,6 +799,12 @@ impl Viewer {
         self.settings.origin_axes = enable.then_some(AXES_LENGTH);
     }
 
+    /// Sets the size of the unit of the grid in the unit of the file. The cells are 1, 10, 100 and so on times as wide.
+    #[wasm_bindgen(js_name = setGridUnit)]
+    pub fn set_grid_unit(&mut self, size: f32) {
+        self.settings.grid_unit = size;
+    }
+
     /// Draws an endless grid on the XY plane through the origin.
     #[wasm_bindgen(js_name = setGrid)]
     pub fn set_grid(&mut self, enable: bool) {
@@ -917,6 +948,12 @@ impl Loader {
         self.objects.iter().map(ToString::to_string).collect()
     }
 
+    /// Returns the name of the unit of all lengths in the file, see `emptyFile`.
+    pub fn unit(&self) -> String {
+        let unit = self.package.root.unit.as_ref();
+        unit_name(unit.unwrap_or(&Unit::Millimeter)).into()
+    }
+
     #[wasm_bindgen(js_name = hasSlices)]
     pub fn has_slices(&self) -> bool {
         has_slices(&self.package)
@@ -937,7 +974,7 @@ impl Loader {
     /// Nodes are `{ kind, name, description, details, colors, id, part, object }`. The `kind` is `build` for the first
     /// one, or `object`, `colors`, `image`, `slices`, `toolpath`, `file` or `missing`. `object` is the position in
     /// `objects`. Links are `{ source, user, role, count, places, isCircular }`, where `source` and `user` are the
-    /// positions of the nodes.
+    /// positions of the nodes. `places` are the first ones as `{ position, isTurnedOrScaled }`.
     pub fn graph(&self) -> js_sys::Object {
         let graph = Graph::new(&self.package);
         let texts =
@@ -971,12 +1008,19 @@ impl Loader {
         });
         let nodes = js_sys::Array::from_iter(nodes);
         let links = graph.links.into_iter().map(|link| {
+            let places = link.places.iter().map(|place| {
+                let position = js_sys::Float64Array::from(place.position.as_slice());
+                js_object([
+                    ("position", position.into()),
+                    ("isTurnedOrScaled", place.is_turned_or_scaled.into()),
+                ])
+            });
             js_object([
                 ("source", (link.source as u32).into()),
                 ("user", (link.user as u32).into()),
                 ("role", link.role.into()),
                 ("count", (link.count as u32).into()),
-                ("places", texts(link.places).into()),
+                ("places", js_sys::Array::from_iter(places).into()),
                 ("isCircular", link.is_circular.into()),
             ])
         });
@@ -1406,15 +1450,8 @@ impl Viewer {
     /// Objects have coordinates of their own, which say nothing about their place on the platform.
     fn update_platform(&mut self) {
         let platform = self.platform.filter(|_| !self.shows_object);
-        let millimeters = match self.unit {
-            Unit::Micron => 0.001,
-            Unit::Millimeter => 1.0,
-            Unit::Centimeter => 10.0,
-            Unit::Inch => 25.4,
-            Unit::Foot => 304.8,
-            Unit::Meter => 1000.0,
-        };
-        self.settings.platform = platform.map(|platform| platform.scaled(1.0 / millimeters));
+        let factor = millimeters(Some(&self.unit)).recip() as f32;
+        self.settings.platform = platform.map(|platform| platform.scaled(factor));
     }
 
     /// Returns how many pixels the canvas has for each one of the page: more on some screens, or fewer while the

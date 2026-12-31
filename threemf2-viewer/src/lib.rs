@@ -35,7 +35,7 @@ pub use change::{Change, LinkKey, NewNode, NodeKey, Undo, apply_change};
 pub use content::{Content, NodeDetails, Shown};
 pub use edit::{Field, FieldKey, FieldKind, FieldPage, restore_field, set_field};
 pub use error::Error;
-pub use graph::{Graph, GraphLink, GraphNode, GraphNodeKind};
+pub use graph::{Graph, GraphLink, GraphNode, GraphNodeKind, LinkPlace};
 pub use import::import_objects;
 pub use layers::{
     LayerData, LayerKind, LayerView, LegendEntry, LineColors, has_slices, has_toolpaths,

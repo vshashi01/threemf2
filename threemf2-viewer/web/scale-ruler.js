@@ -27,7 +27,7 @@ export function createScaleRuler(element) {
   element.replaceChildren(drawing);
 
   return {
-    /// Takes the height of the view in units of the file and in pixels of the page. With perspective, the scale
+    /// Takes the height of the view in a unit with the symbol `unit`, and in pixels of the page. With perspective, the scale
     /// is only right at one depth.
     update: (visibleHeight, height, unit, isPerspective) => {
       const isKnown = visibleHeight > 0 && height > 0;

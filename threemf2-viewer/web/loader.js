@@ -31,7 +31,7 @@ export class FileLoader {
     this.#module = module;
   }
 
-  /// Returns `{ objects, hasSlices, hasToolpaths, problems, graph }`.
+  /// Returns `{ unit, objects, hasSlices, hasToolpaths, problems, graph }`.
   open() {
     this.stop();
     this.#worker = new Worker(new URL("loader-worker.js", import.meta.url), { type: "module" });

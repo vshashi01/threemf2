@@ -6,13 +6,10 @@ export const svg = (name, className) => {
   return element;
 };
 
-/// Returns a length with at most 4 digits after the point.
-const format = (value) => String(Number(value.toFixed(4)));
-
 /// Fills an element with the ruler.
 ///
-/// Points are `{ position, isCorner }` as from `Viewer.pickPoint`. Call `update` with the viewer after the points
-/// or the camera changed.
+/// Points are `{ position, isCorner }` as from `Viewer.pickPoint`. Call `update` with the viewer and a unit from
+/// units.js after the points or the camera changed.
 export function createRuler(element) {
   const drawing = svg("svg", "ruler-drawing");
   // The wide line below makes the other one visible on every color
@@ -82,7 +79,7 @@ export function createRuler(element) {
     hover: (point) => {
       hovered = point;
     },
-    update: (viewer) => {
+    update: (viewer, { format, symbol }) => {
       if (element.hidden) return;
       hint.textContent = ["Click the first point", "Click the second point", ""][points.length];
       // The point below the pointer is a preview, except next to a finished ruler
@@ -112,8 +109,7 @@ export function createRuler(element) {
       if (!hasLine) return;
       const [a, b] = shown.map((point) => point.position);
       const steps = [0, 1, 2].map((axis) => Math.abs(b[axis] - a[axis]));
-      const unit = viewer.unit();
-      distance.textContent = `${format(Math.hypot(...steps))} ${unit}`;
+      distance.textContent = `${format(Math.hypot(...steps))} ${symbol}`;
       parts.textContent = ["X", "Y", "Z"].map((name, axis) => `${name} ${format(steps[axis])}`).join("  ");
       label.style.left = `${(places[0][0] + places[1][0]) / 2}px`;
       label.style.top = `${(places[0][1] + places[1][1]) / 2}px`;

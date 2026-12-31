@@ -83,8 +83,10 @@ pub struct Settings {
     /// and Z in blue. They are faint where something is in front of them.
     pub origin_axes: Option<f32>,
     /// Draws an endless grid on the XY plane through the origin in this color. Its cells are 1, 10, 100 and so on
-    /// units wide, depending on the zoom.
+    /// times [`grid_unit`](Self::grid_unit) wide, depending on the zoom.
     pub grid_color: Option<[u8; 3]>,
+    /// The size of the unit of the grid, in the unit of the file.
+    pub grid_unit: f32,
     /// Draws the edges and the floor of a build platform, unless it has [wrong sizes](Platform::is_valid).
     pub platform: Option<Platform>,
     pub platform_color: [u8; 3],
@@ -122,6 +124,7 @@ impl Default for Settings {
             open_edge_color: None,
             origin_axes: None,
             grid_color: None,
+            grid_unit: 1.0,
             platform: None,
             platform_color: [70, 130, 180],
             model_colors: true,
@@ -259,7 +262,8 @@ struct Globals {
     open_section: u32,
     sample_offset: [f32; 2],
     samples: f32,
-    padding: [u32; 3],
+    grid_unit: f32,
+    padding: [u32; 2],
 }
 
 impl Globals {
@@ -295,7 +299,8 @@ impl Globals {
             open_section: settings.section.is_some_and(|section| !section.is_filled) as u32,
             sample_offset: [0.0; 2],
             samples: 1.0,
-            padding: [0; 3],
+            grid_unit: settings.grid_unit,
+            padding: [0; 2],
         }
     }
 }

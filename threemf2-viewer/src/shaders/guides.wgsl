@@ -138,9 +138,10 @@ fn fragment_grid(@builtin(position) position: vec4f) -> GuideOut {
     }
 
     // Three sizes of cells. The smallest one fades out before it gets too small, and the next one takes its place
-    let level = log2(largest * MIN_CELL * globals.settings.line_width) / log2(10.0);
+    let unit = globals.settings.grid_unit;
+    let level = log2(largest / unit * MIN_CELL * globals.settings.line_width) / log2(10.0);
     let part = fract(level);
-    var cell = pow(10.0, floor(level) + 1.0);
+    var cell = unit * pow(10.0, floor(level) + 1.0);
     let strengths = vec3f(FINE * (1.0 - part), mix(COARSE, FINE, part), COARSE);
     var opacity = 0.0;
     for (var i = 0u; i < 3u; i++) {

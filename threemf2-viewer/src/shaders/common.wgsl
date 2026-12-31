@@ -56,6 +56,8 @@ struct Settings {
     sample_offset: vec2f,
     // How many different places there are in both directions
     samples: f32,
+    // The size of the unit of the grid
+    grid_unit: f32,
 }
 
 struct Globals {

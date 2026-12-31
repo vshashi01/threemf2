@@ -10,7 +10,7 @@ use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::{OptionalResourceId, OptionalResourceIndex, PathResource};
 use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
-use threemf2_viewer::{Graph, GraphNodeKind, list_objects};
+use threemf2_viewer::{Graph, GraphNodeKind, LinkPlace, list_objects};
 
 const PART: &str = "/3D/part.model";
 
@@ -127,8 +127,11 @@ fn test_every_reference_is_a_link() {
         "Other > Assembly: component",
     ];
     assert_eq!(links(&graph), expected);
-    let places = &graph.links[6].places;
-    assert_eq!(places, &["at the origin", "at 5, 0, 0"]);
+    let places = [[0.0; 3], [5.0, 0.0, 0.0]].map(|position| LinkPlace {
+        position,
+        is_turned_or_scaled: false,
+    });
+    assert_eq!(graph.links[6].places, places);
 
     let kinds = graph
         .nodes
