@@ -26,7 +26,10 @@ threemf2-thumbnail = { path = "../threemf2-thumbnail", features = ["scene-parts"
 bytemuck = { version = "1.24.0", features = ["derive"] }
 glam = { version = "0.34.3", features = ["bytemuck"] }
 lyon_tessellation = { version = "1.0.20" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157" }
 thiserror = { version = "2.0.21" }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "webgpu"] }

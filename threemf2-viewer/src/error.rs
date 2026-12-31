@@ -29,6 +29,9 @@ pub enum Error {
     /// The package cannot be written as a file.
     #[error("{0}")]
     Save(String),
+    /// The project file cannot be read or written.
+    #[error("the project does not work: {0}")]
+    Project(String),
     /// The scene does not fit in a buffer of this GPU.
     #[error("the scene needs {needed} bytes, but this GPU only allows {available}")]
     TooLarge { needed: u64, available: u64 },

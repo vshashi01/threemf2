@@ -16,13 +16,14 @@ use web_sys::HtmlCanvasElement;
 
 use crate::edit::places;
 use crate::layers::millimeters;
+use crate::units::{unit_name, unit_with_name};
 use crate::{
     Camera, Change, Content, DirectionKind, Error, FieldKey, FieldKind, FieldPage, Graph,
     GraphNodeKind, LayerKind, LineColors, LinkKey, NewNode, NodeDetails, NodeKey, NodeRole,
-    ObjectInfo, ObjectTree, Platform, PlatformOrigin, PlatformShape, Renderer, SceneBounds,
-    SceneBox, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface, Shown, Undo,
-    apply_change, empty_package, has_slices, has_toolpaths, import_objects, list_losses,
-    list_objects, list_problems, request_device, save_package,
+    ObjectInfo, ObjectTree, Platform, PlatformOrigin, PlatformShape, Project, Renderer,
+    SceneBounds, SceneBox, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface,
+    Shown, Undo, apply_change, empty_package, has_slices, has_toolpaths, import_objects,
+    list_losses, list_objects, list_problems, request_device, save_package,
 };
 
 /// A strong blue, which is easy to tell from the default color of meshes.
@@ -37,30 +38,8 @@ const BACK_FACE_COLOR: [u8; 3] = [220, 30, 30];
 /// `millimeter`, `centimeter`, `inch`, `foot` or `meter`.
 #[wasm_bindgen(js_name = emptyFile)]
 pub fn empty_file(unit: &str) -> Result<Vec<u8>, JsValue> {
-    let unit = UNITS.into_iter().find(|other| unit_name(other) == unit);
-    let unit = unit.ok_or_else(|| js_sys::Error::new("there is no such unit"))?;
+    let unit = unit_with_name(unit).ok_or_else(|| js_sys::Error::new("there is no such unit"))?;
     Ok(save_package(&empty_package(unit)?)?)
-}
-
-const UNITS: [Unit; 6] = [
-    Unit::Micron,
-    Unit::Millimeter,
-    Unit::Centimeter,
-    Unit::Inch,
-    Unit::Foot,
-    Unit::Meter,
-];
-
-/// Returns the name that the unit has in 3MF files.
-fn unit_name(unit: &Unit) -> &'static str {
-    match unit {
-        Unit::Micron => "micron",
-        Unit::Millimeter => "millimeter",
-        Unit::Centimeter => "centimeter",
-        Unit::Inch => "inch",
-        Unit::Foot => "foot",
-        Unit::Meter => "meter",
-    }
 }
 
 /// Returns the version of this crate.
@@ -914,31 +893,37 @@ impl Viewer {
 /// for `Viewer.show`, whose buffers can be transferred. The others are texts for the user, see `problems`.
 #[wasm_bindgen]
 pub struct Loader {
-    package: ThreemfPackage,
+    /// The package is the content of a project, also if the file is not one.
+    project: Project,
+    is_project: bool,
     objects: Vec<ObjectInfo>,
-    /// How to undo the changes, with the last one at the end.
-    undo: Vec<Undo>,
+    /// How to undo the changes, with the last one at the end, and how many resources there were before.
+    undo: Vec<(Undo, usize)>,
 }
 
 impl Loader {
     fn apply(&mut self, change: Change, uuid: &str) -> Result<Option<NodeKey>, Error> {
-        let (undo, created) = apply_change(&mut self.package, &change, uuid)?;
-        self.undo.push(undo);
-        self.objects = list_objects(&self.package);
+        let (undo, created) = apply_change(&mut self.project.content, &change, uuid)?;
+        self.undo.push((undo, self.project.resources().len()));
+        self.objects = list_objects(&self.project.content);
         Ok(created)
     }
 }
 
 #[wasm_bindgen]
 impl Loader {
-    /// Reads a file.
+    /// Reads a 3MF or project file.
     #[wasm_bindgen(constructor)]
     pub fn new(file: Vec<u8>) -> Result<Loader, JsValue> {
-        let package = read_package(file)?;
-        let objects = list_objects(&package);
+        let is_project = Project::is_project(&file);
+        let project = match is_project {
+            true => Project::read(&file)?,
+            false => Project::new(read_package(file)?),
+        };
         Ok(Self {
-            package,
-            objects,
+            objects: list_objects(&project.content),
+            project,
+            is_project,
             undo: Vec::new(),
         })
     }
@@ -950,23 +935,30 @@ impl Loader {
 
     /// Returns the name of the unit of all lengths in the file, see `emptyFile`.
     pub fn unit(&self) -> String {
-        let unit = self.package.root.unit.as_ref();
+        let unit = self.project.content.root.unit.as_ref();
         unit_name(unit.unwrap_or(&Unit::Millimeter)).into()
+    }
+
+    /// Returns the settings of a project file as JSON, like in its `project.json`, or nothing for a 3MF file.
+    pub fn settings(&self) -> Result<Option<String>, JsValue> {
+        let settings = self.is_project.then_some(&self.project.settings);
+        let settings = settings.map(serde_json::to_string).transpose();
+        settings.map_err(|error| JsError::new(&error.to_string()).into())
     }
 
     #[wasm_bindgen(js_name = hasSlices)]
     pub fn has_slices(&self) -> bool {
-        has_slices(&self.package)
+        has_slices(&self.project.content)
     }
 
     #[wasm_bindgen(js_name = hasToolpaths)]
     pub fn has_toolpaths(&self) -> bool {
-        has_toolpaths(&self.package)
+        has_toolpaths(&self.project.content)
     }
 
     /// Returns what is ignored or shown differently than the file intends, as texts for the user.
     pub fn problems(&self) -> Vec<String> {
-        list_problems(&self.package)
+        list_problems(&self.project.content)
     }
 
     /// Returns everything in the file as `{ nodes, links }`, where links are the references between nodes.
@@ -976,7 +968,7 @@ impl Loader {
     /// `objects`. Links are `{ source, user, role, count, places, isCircular }`, where `source` and `user` are the
     /// positions of the nodes. `places` are the first ones as `{ position, isTurnedOrScaled }`.
     pub fn graph(&self) -> js_sys::Object {
-        let graph = Graph::new(&self.package);
+        let graph = Graph::new(&self.project.content);
         let texts =
             |values: Vec<String>| js_sys::Array::from_iter(values.iter().map(JsValue::from));
         let nodes = graph.nodes.into_iter().map(|node| {
@@ -1041,7 +1033,7 @@ impl Loader {
         count: usize,
     ) -> Result<js_sys::Object, JsValue> {
         let key = field_key(part, id, String::new())?;
-        let page = FieldPage::new(&self.package, key.part.as_ref(), id, first, count);
+        let page = FieldPage::new(&self.project.content, key.part.as_ref(), id, first, count);
         let fields = page.fields.into_iter().map(|field| {
             let kind = match field.kind {
                 FieldKind::Text => "text",
@@ -1195,16 +1187,18 @@ impl Loader {
     }
 
     /// Copies objects of another 3MF file with everything that they use, by their positions in `listImport`. With
-    /// `addsItems`, they are also added to the build, as its last items. Returns the number of those.
+    /// `addsItems`, they are also added to the build, as its last items. Returns the number of those. A project keeps the
+    /// file under its `name`.
     #[wasm_bindgen(js_name = importObjects)]
     pub fn import_objects(
         &mut self,
         file: Vec<u8>,
+        name: &str,
         objects: Vec<usize>,
         adds_items: bool,
         uuid: &str,
     ) -> Result<usize, JsValue> {
-        let source = read_package(file)?;
+        let source = read_package(file.clone())?;
         let known = list_objects(&source);
         let nodes = objects.iter().filter_map(|index| known.get(*index));
         let nodes = nodes.map(|object| NodeKey {
@@ -1212,9 +1206,11 @@ impl Loader {
             id: Some(object.id),
         });
         let nodes = Vec::from_iter(nodes);
-        let (undo, count) = import_objects(&mut self.package, &source, &nodes, adds_items, uuid)?;
-        self.undo.push(undo);
-        self.objects = list_objects(&self.package);
+        let (undo, count) =
+            import_objects(&mut self.project.content, &source, &nodes, adds_items, uuid)?;
+        self.undo.push((undo, self.project.resources().len()));
+        self.project.add_resource(name, file)?;
+        self.objects = list_objects(&self.project.content);
         Ok(count)
     }
 
@@ -1258,42 +1254,56 @@ impl Loader {
 
     /// Takes the last change back that was not undone yet.
     pub fn undo(&mut self) {
-        if let Some(undo) = self.undo.pop() {
-            undo.apply(&mut self.package);
-            self.objects = list_objects(&self.package);
+        if let Some((undo, resource_count)) = self.undo.pop() {
+            undo.apply(&mut self.project.content);
+            self.project.truncate_resources(resource_count);
+            self.objects = list_objects(&self.project.content);
         }
     }
 
-    /// Writes the file with all changes.
+    /// Writes a project file with all changes, the imported files, and `settings` like those that `settings()` returns.
+    #[wasm_bindgen(js_name = saveProject)]
+    pub fn save_project(&mut self, settings: &str) -> Result<Vec<u8>, JsValue> {
+        let settings = serde_json::from_str(settings);
+        self.project.settings = settings.map_err(|error| Error::Project(error.to_string()))?;
+        Ok(self.project.write()?)
+    }
+
+    /// Writes a 3MF file with all changes.
     pub fn save(&self) -> Result<Vec<u8>, JsValue> {
-        Ok(save_package(&self.package)?)
+        Ok(save_package(&self.project.content)?)
     }
 
     /// Returns what the file loses when it is saved, as texts for the user.
     pub fn losses(&self) -> Vec<String> {
-        list_losses(&self.package)
+        list_losses(&self.project.content)
     }
 
     /// Prepares the final result: everything in the build, placed, clipped and with boolean operations done.
     pub fn build(&self) -> Result<js_sys::Object, JsValue> {
-        Ok(content_object(Content::from_build(&self.package)?))
+        Ok(content_object(Content::from_build(&self.project.content)?))
     }
 
     /// Prepares the data of an object as it is stored: in its own coordinates, without clipping and with all
     /// parts of boolean shapes. `index` is its position in `objects`.
     pub fn object(&self, index: usize) -> Result<js_sys::Object, JsValue> {
         let object = self.objects.get(index).ok_or(Error::Empty)?;
-        Ok(content_object(Content::from_object(&self.package, object)?))
+        Ok(content_object(Content::from_object(
+            &self.project.content,
+            object,
+        )?))
     }
 
     /// Prepares the slices of everything in the build. There is no tree for them, and nothing to select.
     pub fn slices(&self) -> Result<js_sys::Object, JsValue> {
-        Ok(content_object(Content::from_slices(&self.package)?))
+        Ok(content_object(Content::from_slices(&self.project.content)?))
     }
 
     /// Prepares the toolpaths of the build. There is no tree for them, and nothing to select.
     pub fn toolpaths(&self) -> Result<js_sys::Object, JsValue> {
-        Ok(content_object(Content::from_toolpaths(&self.package)?))
+        Ok(content_object(Content::from_toolpaths(
+            &self.project.content,
+        )?))
     }
 }
 
@@ -1306,6 +1316,9 @@ fn field_key(part: Option<String>, id: Option<u32>, name: String) -> Result<Fiel
 fn read_package(file: Vec<u8>) -> Result<ThreemfPackage, JsValue> {
     if !file.starts_with(b"PK") {
         return Err(JsError::new("this is not a 3MF file").into());
+    }
+    if Project::is_project(&file) {
+        return Err(JsError::new("this is a project. Export it as 3MF first").into());
     }
     Ok(ThreemfPackage::from_reader(Cursor::new(file), true).map_err(Error::Package)?)
 }

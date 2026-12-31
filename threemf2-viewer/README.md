@@ -253,7 +253,7 @@ What is used but missing is red, and so are links that lead in a circle. In Java
 
 ## Save as 3MF
 
-The disk icon, or `Ctrl+S`, saves the file with all changes. A window asks for the name and the folder. Firefox and Safari
+The disk icon, or `Ctrl+S`, saves the file with all changes. For projects, this is **Export 3MF** in the menu next to it. A window asks for the name and the folder. Firefox and Safari
 do not offer that window to pages, so the page only asks for the name there, and the file is saved like a download. Content of unknown extensions and other files in the archive, such as the settings of slicers, are kept.
 Objects are put after those that they use, because 3MF requires this order.
 
@@ -270,7 +270,7 @@ A file cannot be saved if several of its model files point to the same image or 
 
 ## New project
 
-The icon with the page and the plus starts a project without objects and with an empty build. Fill it with
+The icon with the page and the plus starts a [project](#project-files) without objects and with an empty build. Fill it with
 **Import**, which adds objects of as many 3MF files as you like, one after the other. In JavaScript, `emptyFile(unit)` returns
 such a file for the `Loader`, and in Rust, use `empty_package`.
 
@@ -296,6 +296,26 @@ outside then. Where see-through surfaces of different colors are behind each oth
 
 In JavaScript, use `setSection(x, y, z, position)`, `sectionPositionAt(x, y, z, point)`, `setSectionFilled(enable)`, `clearSection()` and
 `setSeeThrough(nodes)`. In Rust, use `Settings::section`, `Settings::transparency` and `Selection::see_through`.
+
+## Project files
+
+**New project** starts one, and the arrow next to the disk icon saves an opened 3MF file as one. While a project is open,
+the disk icon and `Ctrl+S` save the project, and **Export 3MF** in the same menu writes the finished file. Chrome and Edge
+save a project again in the same place, and other browsers as another download. A project keeps
+
+- the build and everything else that is worked on,
+- the files that were imported, unless the import was undone,
+- the unit to work in and the build platform. While it is open, changing them only changes the project.
+
+The history, the camera and what is hidden are not kept. In JavaScript, use `saveProject(settings)` and `settings()` of the
+`Loader`, and in Rust `Project`. A project file ends in `.threemf2proj` and is a ZIP archive with
+
+- `project.json`: the version of the format, the settings with the sizes of the platform in millimeters, and the list of resources
+- `content.3mf`: the build and everything else that is worked on, as a normal 3MF file
+- `resources/`: the files that were imported, unchanged. The same file is only kept once
+
+A project of a newer version, or with something unknown in `project.json`, is refused, because it would lose that when it is
+saved again. As in other 3MF files that are saved, positions and rotations are rounded to 6 decimals.
 
 ## Save as image
 

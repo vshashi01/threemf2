@@ -283,7 +283,7 @@ async function load(name, from, [method, ...values], isUpdate = false) {
 /// Closes the file, so that the page looks as it did before the first one. The settings stay.
 async function clear() {
   if (isLost || !shownName) return;
-  if (source?.isUnsaved && !confirm("The changes to the current file are not saved. Close it anyway?")) return;
+  if (!mayClose()) return;
   latestLink = undefined;
   loading?.cancel();
   // Something may be about to be shown
@@ -292,6 +292,7 @@ async function clear() {
   if (loading) return;
   source?.stop();
   source = undefined;
+  adoptSettings();
   shownCount = changeCount;
   shownName = "";
   fileProblems = [];
@@ -327,11 +328,9 @@ element("clear").addEventListener("click", clear);
 element("new-project").addEventListener("click", () => {
   if (!viewer || !mayClose()) return;
   latestLink = undefined;
-  const name = "New project.3mf";
-  const project = new FileLoader(new Blob([emptyFile(element("unit").value || "millimeter")]), wasmModule, isFast());
-  // There is no opened file that it could replace by accident
-  project.savedName = name;
-  load(name, project, ["build"]);
+  const project = new FileLoader(new Blob([emptyFile(preferences.unit || "millimeter")]), wasmModule, isFast());
+  project.isProject = true;
+  load("New project.threemf2proj", project, ["build"]);
 });
 
 const hasScene = () => canvas.classList.contains("shown");
@@ -399,6 +398,7 @@ async function show(name, showContent, { summary, isNew = false, isUpdate = fals
   }
   if (summary) {
     fileProblems = summary.problems;
+    if (isNew) adoptSettings(summary.settings);
     setFileUnit(summary.unit);
     listObjects(summary, isNew);
     showGraph(summary.graph, isNew);
@@ -667,9 +667,22 @@ async function refresh() {
 // How many changes the menus list
 const MAX_STEPS = 100;
 
+/// Whether there is something to save. Projects also have settings.
+const isUnsaved = () =>
+  Boolean(source?.isUnsaved || (source?.savedSettings !== undefined && source.savedSettings !== settingsText()));
+
+/// Returns the name of a file without its extension.
+const baseName = (name) => name.replace(/\.(3mf|threemf2proj)$/i, "");
+
 function updateHistory() {
-  element("save-file").disabled = !source?.isUnsaved || isSaving;
-  if (shownName) document.title = `${source?.isUnsaved ? "• " : ""}${shownName} – 3MF viewer`;
+  element("save-file").disabled = !isUnsaved() || isSaving;
+  const [command, about] = source?.isProject
+    ? ["Save project", "Saves everything that you work on, with the imported files"]
+    : ["Save as", "Saves the file with your changes as 3MF"];
+  element("save-file").title = `${command} (Ctrl+S)\n${about}`;
+  element("save-file").ariaLabel = command;
+  element("save-list").disabled = !source || isSaving;
+  if (shownName) document.title = `${isUnsaved() ? "• " : ""}${shownName} – 3MF viewer`;
   element("clear").disabled = !shownName;
   element("import").disabled = !source;
   showSteps("undo", source?.undoNotes ?? [], "Undo", "Ctrl+Z");
@@ -724,50 +737,67 @@ function acceptLosses(losses) {
 
 element("save-as-cancel").addEventListener("click", () => element("save-as").close());
 
-/// Lets the user choose where to save a file, and stores it there. Returns its name, or nothing if the user cancels.
-async function store(bytes, name) {
+// The kinds of files that can be saved
+const PROJECT = { extension: ".threemf2proj", type: "application/x-threemf2-project", about: "3MF project", title: "Save project as" };
+const FILE = { extension: ".3mf", type: "model/3mf", about: "3MF file", title: "Save as 3MF" };
+
+/// Writes a file where the user has chosen before.
+async function write(target, bytes) {
+  const writer = await target.createWritable();
+  await writer.write(bytes);
+  await writer.close();
+}
+
+/// Lets the user choose where to save a file, and stores it there. Returns `{ name, target }`, or nothing if the user
+/// cancels. Not every browser has a `target`, which is for `write`.
+async function store(bytes, name, { extension, type, about, title }) {
   const hasWindow = "showSaveFilePicker" in window;
   // Browsers only open the window right after a click, but writing a large file takes longer
   if (!hasWindow || !navigator.userActivation.isActive) {
     const input = element("save-as-name");
+    element("save-as-title").textContent = title;
     element("save-as-place").hidden = hasWindow;
     input.value = name;
     const answer = ask(element("save-as"));
     input.focus();
-    input.setSelectionRange(0, name.replace(/\.3mf$/i, "").length);
+    input.setSelectionRange(0, baseName(name).length);
     if (!(await answer)) return undefined;
-    name = `${input.value.trim().replace(/\.3mf$/i, "").replace(/[\\/:*?"<>|]/g, "_") || "model"}.3mf`;
+    name = `${baseName(input.value.trim()).replace(/[\\/:*?"<>|]/g, "_") || "model"}${extension}`;
   }
   if (!hasWindow) {
-    download(new Blob([bytes], { type: "model/3mf" }), name);
-    return name;
+    download(new Blob([bytes], { type }), name);
+    return { name };
   }
   let target;
   try {
     target = await showSaveFilePicker({
       suggestedName: name,
-      types: [{ description: "3MF file", accept: { "model/3mf": [".3mf"] } }],
+      types: [{ description: about, accept: { [type]: [extension] } }],
     });
   } catch (error) {
     if (error.name === "AbortError") return undefined;
     throw error;
   }
-  const writer = await target.createWritable();
-  await writer.write(bytes);
-  await writer.close();
-  return target.name;
+  await write(target, bytes);
+  return { name: target.name, target };
 }
 
-/// Saves the file with all changes where the user wants.
-async function saveFile() {
+/// Saves everything as a project or 3MF file where the user wants, but a project that was saved before in the same place.
+/// A 3MF file made from a project is only a copy, and the project stays open.
+async function saveFile(kind = source?.isProject ? PROJECT : FILE, isAsked = false) {
   const from = source;
   // The last change may not have arrived yet
   await from?.edited();
-  if (isSaving || source !== from || !from?.isUnsaved) return;
+  if (isSaving || !from || source !== from || !(isAsked || isUnsaved())) return;
   isSaving = true;
   updateHistory();
+  const isCopy = kind === FILE && from.isProject;
+  const base = baseName(shownName);
+  let name = `${base}${kind.extension}`;
+  if (isCopy) name = from.exportName ?? name;
   // Not the name of the opened file, so that it is not replaced by accident
-  const name = from.savedName ?? `${shownName.replace(/\.3mf$/i, "")}-edited.3mf`;
+  else if (kind === FILE) name = from.savedName ?? `${base}-edited.3mf`;
+  const settings = kind === PROJECT ? settingsText() : undefined;
   const start = performance.now();
   let isWriting = true;
   let notice;
@@ -781,17 +811,35 @@ async function saveFile() {
   const timer = setInterval(update, 500);
   try {
     const file = await from.save(async (losses) => {
+      // Projects are saved often. The same again is not worth a question, however often it happens in the file
+      const keyOf = (text) => text.replace(/^\d+ /, "");
+      const news = kind === PROJECT ? losses.filter((text) => !from.accepted.has(keyOf(text))) : losses;
+      if (news.length === 0) return true;
       isWriting = false;
-      const isAccepted = await acceptLosses(losses);
+      const isAccepted = await acceptLosses(news);
       isWriting = true;
+      if (isAccepted && kind === PROJECT) for (const text of news) from.accepted.add(keyOf(text));
       return isAccepted;
-    });
+    }, settings);
     isWriting = false;
     if (messageText() === notice) showMessage("");
-    const savedName = file && (await store(file.bytes, name));
-    if (savedName) {
-      from.markSaved(file.last, savedName);
-      if (source === from) shownName = savedName;
+    let stored;
+    if (file && kind === PROJECT && from.target && !isAsked) {
+      await write(from.target, file.bytes);
+      stored = { name: from.target.name, target: from.target };
+    } else if (file) {
+      stored = await store(file.bytes, name, kind);
+    }
+    if (stored && isCopy) {
+      from.exportName = stored.name;
+    } else if (stored) {
+      from.markSaved(file.last, stored.name);
+      if (kind === PROJECT) {
+        from.isProject = true;
+        from.savedSettings = settings;
+        from.target = stored.target;
+      }
+      if (source === from) shownName = stored.name;
     }
   } catch (error) {
     // Nothing to say if the user has stopped it, or has opened another file
@@ -803,7 +851,9 @@ async function saveFile() {
   isSaving = false;
   updateHistory();
 }
-element("save-file").addEventListener("click", saveFile);
+element("save-file").addEventListener("click", () => saveFile());
+element("save-project-as").addEventListener("click", () => saveFile(PROJECT, true));
+element("export-file").addEventListener("click", () => saveFile(FILE, true));
 addEventListener("keydown", (event) => {
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return;
   // Not the page itself
@@ -844,7 +894,7 @@ addEventListener("keydown", (event) => {
   action();
 });
 addEventListener("beforeunload", (event) => {
-  if (source?.isUnsaved) event.preventDefault();
+  if (isUnsaved()) event.preventDefault();
 });
 
 // ---- Choosing nodes
@@ -1361,7 +1411,7 @@ async function importFile(file) {
     if (!chosen || source !== from) return;
     const { indices, addsItems } = chosen;
     const text = `Import ${indices.length === 1 ? objects[indices[0]].name : `${indices.length} objects`}`;
-    const values = [copy, indices, addsItems, crypto.randomUUID()];
+    const values = [copy, file.name, indices, addsItems, crypto.randomUUID()];
     const count = await edit(async (source) => {
       try {
         return await source.edit({ method: "importObjects", values, note: { text, place: `from ${file.name}` } });
@@ -1598,7 +1648,7 @@ element("fast-read").addEventListener("change", ({ target }) => {
 let latestLink;
 
 const mayClose = () =>
-  !source?.isUnsaved || confirm("The changes to the current file are not saved. Close it anyway?");
+  !isUnsaved() || confirm("The changes to the current file are not saved. Close it anyway?");
 
 function openFile(file) {
   if (!viewer || !mayClose()) return;
@@ -1958,7 +2008,7 @@ async function saveImage(factor) {
   const notice = "Saving the image…";
   showMessage(notice);
   try {
-    download(await drawImage(imageSize(factor)), `${shownName.replace(/\.3mf$/i, "")}.png`);
+    download(await drawImage(imageSize(factor)), `${baseName(shownName)}.png`);
     if (messageText() === notice) showMessage("");
   } catch (error) {
     showMessage(`Saving the image failed: ${error.message ?? error}`, true, isLost ? RELOAD : CLOSE);
@@ -2162,13 +2212,63 @@ function setFileUnit(name) {
   updateUnit();
 }
 
+// What was chosen while no project was open. Projects have settings of their own
+const preferences = { unit: "", platform: {} };
 try {
-  element("unit").value = localStorage.getItem("unit") ?? "";
+  preferences.unit = localStorage.getItem("unit") ?? "";
+  preferences.platform = JSON.parse(localStorage.getItem("platform")) ?? {};
 } catch {
-  // Nothing was stored
+  // Nothing useful was stored
 }
+
+/// Remembers the settings after the user has changed them.
+function keepSettings() {
+  if (source?.isProject) {
+    updateHistory();
+    return;
+  }
+  preferences.unit = element("unit").value;
+  preferences.platform = { shape: element("platform").value, ...platformSizes, origin: platformInput("origin").value };
+  try {
+    localStorage.setItem("unit", preferences.unit);
+    localStorage.setItem("platform", JSON.stringify(preferences.platform));
+  } catch {
+    // They are only used until the page is closed then
+  }
+}
+
+/// Returns the settings as they are in a project file.
+function settingsText() {
+  const shape = element("platform").value;
+  const { width, depth, height, radius } = platformSizes;
+  const origin = platformInput("origin").value;
+  const platform = {
+    cuboid: { shape, width, depth, height, origin },
+    rounded: { shape: "roundedCuboid", width, depth, height, cornerRadius: radius, origin },
+    cylinder: { shape, diameter: width, height, origin },
+  }[shape];
+  return JSON.stringify({ unit: element("unit").value || undefined, platform });
+}
+
+/// Uses the settings of a project, or those that were chosen before for everything else.
+function adoptSettings(text) {
+  if (text === undefined) {
+    element("unit").value = preferences.unit;
+    setPlatform(preferences.platform);
+  } else {
+    const { unit = "", platform } = JSON.parse(text);
+    element("unit").value = unit;
+    const { shape, width, diameter = width, cornerRadius, ...others } = platform ?? { shape: "" };
+    setPlatform({ ...others, width: diameter, radius: cornerRadius, shape: shape === "roundedCuboid" ? "rounded" : shape });
+  }
+  if (!source) return;
+  if (text !== undefined) source.isProject = true;
+  if (source.isProject) source.savedSettings = settingsText();
+}
+
+element("unit").value = preferences.unit;
 // Something else may have been stored
-if (element("unit").selectedIndex < 0) element("unit").value = "";
+if (element("unit").selectedIndex < 0) element("unit").value = preferences.unit = "";
 unit = createUnit(fileUnit, element("unit").value);
 showUnit();
 change((viewer) => viewer.setGridUnit(unit.size));
@@ -2177,13 +2277,9 @@ element("view-unit").addEventListener("click", () => {
   showSettings(true);
   element("unit").focus();
 });
-element("unit").addEventListener("change", ({ target }) => {
+element("unit").addEventListener("change", () => {
   updateUnit();
-  try {
-    localStorage.setItem("unit", target.value);
-  } catch {
-    // It is only used until the page is closed then
-  }
+  keepSettings();
 });
 
 // ---- The build platform
@@ -2219,35 +2315,28 @@ function updatePlatform() {
     const { width, depth, height, radius } = platformSizes;
     const isCentered = platformInput("origin").value === "center";
     change((viewer) => viewer.setPlatform(shape, width, depth, height, radius, isCentered));
-  } else {
-    return;
-  }
-  const origin = platformInput("origin").value;
-  try {
-    localStorage.setItem("platform", JSON.stringify({ shape, ...platformSizes, origin }));
-  } catch {
-    // It is only used until the page is closed then
   }
 }
 
-try {
-  const stored = JSON.parse(localStorage.getItem("platform")) ?? {};
+let isCylinder = false;
+
+/// Shows the platform with these values. Sizes that are missing stay.
+function setPlatform({ shape = "", origin, ...sizes }) {
   for (const name of Object.keys(platformSizes)) {
-    const size = Number(stored[name] ?? NaN);
+    const size = Number(sizes[name] ?? NaN);
     if (Number.isFinite(size)) platformSizes[name] = size;
   }
-  if (stored.origin) platformInput("origin").value = stored.origin;
-  element("platform").value = stored.shape ?? "";
-} catch {
-  // Nothing useful was stored
+  if (origin) platformInput("origin").value = origin;
+  element("platform").value = shape;
+  // Lists have no choice for something else that was stored
+  for (const list of [element("platform"), platformInput("origin")]) {
+    if (list.selectedIndex < 0) list.selectedIndex = 0;
+  }
+  isCylinder = element("platform").value === "cylinder";
+  showPlatformSizes();
+  updatePlatform();
 }
-// Lists have no choice for something else that was stored
-for (const list of [element("platform"), platformInput("origin")]) {
-  if (list.selectedIndex < 0) list.selectedIndex = 0;
-}
-let isCylinder = element("platform").value === "cylinder";
-showPlatformSizes();
-updatePlatform();
+setPlatform(preferences.platform);
 
 element("platform").addEventListener("change", ({ target }) => {
   if (target.value && isCylinder !== (target.value === "cylinder")) {
@@ -2256,6 +2345,7 @@ element("platform").addEventListener("change", ({ target }) => {
     platformInput("origin").value = isCylinder ? "center" : "corner";
   }
   updatePlatform();
+  keepSettings();
   // It can be much larger than the model
   if (target.value) change((viewer) => viewer.fitPlatform());
 });
@@ -2263,9 +2353,13 @@ for (const name of Object.keys(platformSizes)) {
   platformInput(name).addEventListener("input", ({ target }) => {
     if (target.validity.valid) platformSizes[name] = Number((Number(target.value) * unit.millimeters).toPrecision(12));
     updatePlatform();
+    keepSettings();
   });
 }
-platformInput("origin").addEventListener("input", updatePlatform);
+platformInput("origin").addEventListener("input", () => {
+  updatePlatform();
+  keepSettings();
+});
 element("platform-fit").addEventListener("click", () => change((viewer) => viewer.fitPlatform()));
 element("platform-settings").addEventListener("submit", (event) => event.preventDefault());
 

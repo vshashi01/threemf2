@@ -39,11 +39,14 @@
 </svg>
 <header>
   <button id="new-project" class="tool" aria-label="New project" title="New project&#10;Starts with an empty build, to which you can import objects of 3MF files"><svg class="icon"><use href="#icon-new"/></svg></button>
-  <label class="button" title="Open&#10;Opens a 3MF file from your computer. You can also drop one on the page"><svg class="icon"><use href="#icon-open"/></svg>Open<input id="file" type="file" accept=".3mf"></label>
+  <label class="button" title="Open&#10;Opens a 3MF or project file from your computer. You can also drop one on the page"><svg class="icon"><use href="#icon-open"/></svg>Open<input id="file" type="file" accept=".3mf,.threemf2proj"></label>
   <button id="demos" class="tool menu-button" popovertarget="demos-menu" aria-label="Open a demo file" hidden title="Demo files&#10;Opens one of the example files"><svg class="icon"><use href="#icon-demos"/></svg></button>
   <button id="import" class="tool" aria-label="Import objects" disabled title="Import objects&#10;Adds objects of another 3MF file to this one"><svg class="icon"><use href="#icon-import"/></svg></button>
   <input id="import-file" type="file" accept=".3mf" hidden>
-  <button id="save-file" class="tool" disabled aria-label="Save as" title="Save as (Ctrl+S)&#10;Saves the file with your changes as 3MF" aria-keyshortcuts="Control+S"><svg class="icon"><use href="#icon-save-file"/></svg></button>
+  <span class="split">
+    <button id="save-file" class="tool" disabled aria-label="Save as" title="Save as (Ctrl+S)&#10;Saves the file with your changes as 3MF" aria-keyshortcuts="Control+S"><svg class="icon"><use href="#icon-save-file"/></svg></button>
+    <button id="save-list" class="tool menu-button" popovertarget="file-menu" aria-label="Save project or export 3MF" disabled title="More ways to save&#10;Saves a project, or exports a 3MF file"></button>
+  </span>
   <button id="clear" class="tool" disabled aria-label="Clear" title="Clear&#10;Closes the file and starts again. The settings stay"><svg class="icon"><use href="#icon-clear"/></svg></button>
   <button id="example" class="tool" hidden title="Example of an implicit surface" aria-label="Example of an implicit surface"><svg class="icon"><use href="#icon-example"/></svg></button>
   <span class="divider"></span>
@@ -71,6 +74,10 @@
   <button id="about-button" class="tool" aria-haspopup="dialog" aria-label="About" title="About&#10;The version, and which 3MF specifications are supported"><svg class="icon"><use href="#icon-about"/></svg></button>
 </header>
 <form id="demos-menu" class="menu steps" popover aria-label="Demo files"><b>Demo files</b></form>
+<form id="file-menu" class="menu steps" popover aria-label="Save">
+  <button id="save-project-as" type="button" title="Saves a project file under a new name, and continues with it"><span>Save project as…</span><span>Keeps the imported files and settings</span></button>
+  <button id="export-file" type="button" title="Saves a 3MF file for slicers and other programs"><span>Export 3MF…</span><span>The finished file for slicers and other programs</span></button>
+</form>
 <form id="view-menu" class="menu" popover aria-label="Look from">
   <button type="button" value="120,30" title="Looks from the front right, a bit from above">Default</button>
   <button type="button" value="90,0" title="Looks at the front, along Y">Front</button>

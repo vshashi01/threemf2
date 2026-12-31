@@ -1,4 +1,4 @@
-// Reads a 3MF file in a web worker, and changes it there.
+// Reads a 3MF or project file in a web worker, and changes it there.
 
 /// The error of requests that did not finish because of `stop`.
 export const STOPPED = "it was stopped";
@@ -23,6 +23,15 @@ export class FileLoader {
   #saved;
   /// The name of the saved file.
   savedName;
+  /// Whether this is a project, and its settings as they are in the saved file. Only the page uses these.
+  isProject = false;
+  savedSettings;
+  /// Where the browser lets the page save the project again without asking.
+  target;
+  /// The name of the last 3MF file that was made from a project.
+  exportName;
+  /// What the user has agreed to lose in this project.
+  accepted = new Set();
   /// Settles once the last change is done, but never fails.
   #lastEdit = Promise.resolve();
 
@@ -34,7 +43,7 @@ export class FileLoader {
     this.#isFast = isFast;
   }
 
-  /// Returns `{ unit, objects, hasSlices, hasToolpaths, problems, graph }`.
+  /// Returns `{ settings, unit, objects, hasSlices, hasToolpaths, problems, graph }`. Only projects have `settings`.
   open() {
     this.stop();
     this.#worker = new Worker(new URL("loader-worker.js", import.meta.url), { type: "module" });
@@ -96,13 +105,15 @@ export class FileLoader {
 
   /// Writes the file with all changes. `accept` gets the texts about what would be lost, and returns whether to go on.
   /// Returns the bytes, or nothing if it was not accepted. Call `markSaved` with the same `last` once they are stored.
-  save(accept) {
+  /// `settings` makes it a project file with these.
+  save(accept, settings) {
     return this.#inOrder(async () => {
       // The user may replace the opened file, which cannot be read again then
       this.#file = new Blob([await this.#file.arrayBuffer()]);
       const losses = await this.call("losses");
       if (losses.length > 0 && !(await accept(losses))) return undefined;
-      return { bytes: await this.call("save"), last: this.#edits.at(-1) };
+      const bytes = await (settings === undefined ? this.call("save") : this.call("saveProject", settings));
+      return { bytes, last: this.#edits.at(-1) };
     });
   }
 

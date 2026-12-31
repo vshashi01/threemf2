@@ -24,6 +24,7 @@ async function call(method, values) {
 
 function summary() {
   return {
+    settings: loader.settings(),
     unit: loader.unit(),
     objects: loader.objects(),
     hasSlices: loader.hasSlices(),
