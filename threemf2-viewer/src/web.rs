@@ -1046,7 +1046,7 @@ impl Loader {
     /// fields from `first`. `part` and `id` are those of the node.
     ///
     /// Fields are `{ group, label, kind, value, part, id, key }`. The `kind` is `text`, `type`, `operation`, `number`,
-    /// `color`, `position` or `rotation`. The last three are for `set`.
+    /// `color`, `position`, `rotation`, `length`, `channel`, `tiling` or `filter`. `part`, `id` and `key` are for `set`.
     pub fn fields(
         &self,
         part: Option<String>,
@@ -1065,6 +1065,10 @@ impl Loader {
                 FieldKind::Color => "color",
                 FieldKind::Position => "position",
                 FieldKind::Rotation => "rotation",
+                FieldKind::Length => "length",
+                FieldKind::Channel => "channel",
+                FieldKind::TileStyle => "tiling",
+                FieldKind::Filter => "filter",
             };
             let part = field.key.part.as_ref().map(ToString::to_string);
             js_object([
@@ -1265,6 +1269,20 @@ impl Loader {
         let from = node_key(part, id)?;
         let created = self.apply(Change::Create { node, from }, uuid)?;
         Ok(created.and_then(|node| node.id))
+    }
+
+    /// Lets a displacement use another image, a PNG or JPEG file with this `name`.
+    #[wasm_bindgen(js_name = replaceImage)]
+    pub fn replace_image(
+        &mut self,
+        part: Option<String>,
+        id: Option<u32>,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<(), JsValue> {
+        let node = node_key(part, id)?;
+        self.apply(Change::ReplaceImage { node, name, bytes }, "")?;
+        Ok(())
     }
 
     /// Deletes a node and all links to it.

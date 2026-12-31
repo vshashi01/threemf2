@@ -15,6 +15,39 @@ const OPERATIONS = [
   ["difference", "Difference"],
   ["intersection", "Intersection"],
 ];
+const TILINGS = [
+  ["wrap", "Repeat"],
+  ["mirror", "Repeat mirrored"],
+  ["clamp", "Extend the edge"],
+  ["none", "None"],
+];
+// What can be chosen for some kinds of fields, and what it means
+const CHOICES = {
+  type: { options: TYPES },
+  operation: { options: OPERATIONS },
+  channel: {
+    options: [
+      ["R", "Red"],
+      ["G", "Green"],
+      ["B", "Blue"],
+      ["A", "Alpha"],
+    ],
+    title: "Which color of the image raises the surface",
+  },
+  tiling: { options: TILINGS, title: "What is outside of the image. U goes across, and V up" },
+  filter: {
+    options: [
+      ["auto", "Automatic"],
+      ["linear", "Smooth"],
+      ["nearest", "Steps"],
+    ],
+    title: "What is between the pixels of the image",
+  },
+};
+const LENGTHS = {
+  height: "How far white raises the surface. Black leaves it where it is",
+  offset: "Moves the whole surface, also where the image is black",
+};
 const AXES = ["X", "Y", "Z"];
 
 /// Whether angles in degrees turn things the same way, as there are always several that do.
@@ -42,14 +75,13 @@ export function describeEdit({ kind, label }, value, unit) {
   let text = value;
   if (kind === "position") text = `${value.split(" ").map((length) => unit.fromFile(Number(length))).join(", ")} ${unit.symbol}`;
   else if (kind === "rotation") text = value.split(" ").map((angle) => `${angle}°`).join(", ");
-  else if (kind === "type" || kind === "operation") {
-    text = [...TYPES, ...OPERATIONS].find(([name]) => name === value)?.[1] ?? value;
-  }
+  else if (kind === "length") text = `${unit.fromFile(Number(value))} ${unit.symbol}`;
+  else if (CHOICES[kind]) text = CHOICES[kind].options.find(([name]) => name === value)?.[1] ?? value;
   return `${label}: ${text || "none"}`;
 }
 
 /// Creates the inputs of a field. Returns its row, and a function that sets its value.
-function createField(field, edit) {
+function createField(field, edit, replaceImage) {
   const name = field.group ? `${field.label}, ${field.group}` : field.label;
   const isRotation = field.kind === "rotation";
   if (field.kind === "position" || isRotation) {
@@ -92,13 +124,32 @@ function createField(field, edit) {
     return { row, inputs, set };
   }
 
+  if (field.kind === "image") {
+    const button = create("button", { type: "button", title: "Replace the image\nLets you choose a PNG or JPEG file to use instead" });
+    button.addEventListener("click", () => replaceImage(field));
+    const row = create("div", { className: "field" }, create("span", { textContent: field.label }), button);
+    return { row, inputs: [button], set: (value) => (button.textContent = value ? `Replace ${value}…` : "Choose…") };
+  }
+
+  const label = create("span", { textContent: field.label });
   let input;
   let set;
   let read = () => input.value;
-  if (field.kind === "type" || field.kind === "operation") {
-    const options = field.kind === "type" ? TYPES : OPERATIONS;
-    input = create("select", {}, ...options.map(([value, text]) => new Option(text, value)));
+  if (CHOICES[field.kind]) {
+    const { options, title = "" } = CHOICES[field.kind];
+    input = create("select", { title }, ...options.map(([value, text]) => new Option(text, value)));
     set = (value) => (input.value = value);
+  } else if (field.kind === "length") {
+    // The number of the file, which stays as it is if only the unit changes
+    let stored = "0";
+    let unit;
+    input = create("input", { type: "number", step: "any", required: true, title: LENGTHS[field.key] ?? "" });
+    set = (value, shownUnit) => {
+      [stored, unit] = [value, shownUnit];
+      input.value = String(unit.fromFile(Number(value)));
+      label.replaceChildren(field.label, create("small", { textContent: ` ${unit.symbol}` }));
+    };
+    read = () => (input.value === String(unit.fromFile(Number(stored))) ? stored : String(unit.toFile(Number(input.value))));
   } else if (field.kind === "number") {
     input = create("input", { type: "number", min: 1, step: 1, title: "Which color of the group everything without its own has" });
     set = (value) => (input.value = value);
@@ -123,13 +174,13 @@ function createField(field, edit) {
     if (input.checkValidity()) edit(field, read());
     else input.reportValidity();
   });
-  const row = create("label", { className: "field" }, create("span", { textContent: field.label }), input);
+  const row = create("label", { className: "field" }, label, input);
   return { row, inputs: [input], set };
 }
 
 /// Fills an element with fields. `edit` is called with a field and its new value, `remove` with a field of a place to
-/// remove, and `turn` with the first group to show when another page is chosen.
-export function createNodeFields(area, { edit, remove, turn }) {
+/// remove, `replaceImage` with a field for an image, and `turn` with the first group to show when another page is chosen.
+export function createNodeFields(area, { edit, remove, replaceImage, turn }) {
   let shown = [];
   let signature = "";
 
@@ -142,7 +193,7 @@ export function createNodeFields(area, { edit, remove, turn }) {
       // The same inputs stay, so that the keyboard does not lose its place
       if (next !== signature) {
         signature = next;
-        shown = fields.map((field) => createField(field, edit));
+        shown = fields.map((field) => createField(field, edit, replaceImage));
         const parts = [];
         fields.forEach((field, i) => {
           if (field.group && field.group !== fields[i - 1]?.group) {

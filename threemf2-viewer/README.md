@@ -229,6 +229,9 @@ The fields next to the nodes change the chosen one, and the 3D view follows afte
   the operation of boolean shapes, and which color of a group is the default one.
 - **Build**: position, rotation and part number of every item.
 - **Colors**: each color, and the names of materials.
+- **Displacement groups**: how high the image raises the surface, and an offset for all of it.
+- **Displacements**: the color channel, tiling and filter of the image. **Replace** uses a PNG or JPEG file instead, which is
+  stored in the 3MF file. The old image is removed if nothing else uses it.
 
 Rotations are angles in degrees around the X, Y and Z axis of the build or the object that contains it, one after the
 other. They turn an object around its own origin, so its position stays. Scale and mirroring are kept as well.
@@ -236,7 +239,7 @@ other. They turn an object around its own origin, so its position stays. Scale a
 Links can be changed as well:
 
 - **Add**: drag the round handle on the right of a node to what should use it, or click both. An object can go to the
-  build, an assembly or a boolean shape, and colors and slices to a mesh.
+  build, an assembly or a boolean shape, colors and slices to a mesh, and a displacement to a displacement group.
 - **Replace**: drag a link to another node to use that instead. This changes all places that the link stands for, which
   keep their position.
 - **Remove**: click a link and press `Del`. The "✕" next to a place in the fields removes only that one.
@@ -254,13 +257,13 @@ In the 3D view and the tree, `Del` removes the selected items from the build, an
 else. The same buttons are below the details of the selection. The object itself stays in the file.
 
 What 3MF does not allow is refused with a reason, such as an object that would contain itself. Only the main model file
-can use objects of other ones. Links to textures, displacements and images cannot be changed yet.
+can use objects of other ones. Links to textures, and those from meshes to displacement groups, cannot be changed yet.
 
 `Ctrl+Z` and `Ctrl+Y` undo and redo changes. The arrows next to "Undo" and "Redo" list them all, with the latest first.
 Choosing one also undoes or redoes those above it.
 
 In JavaScript, use `fields(part, id, first, count)` of the `Loader`, and change the file with `set`, `connect`,
-`reconnect`, `disconnect`, `setCount`, `copyItems`, `removeItems`, `listImport`, `importObjects`, `removePlace`, `create`, `deleteNode` and `undo`. Then prepare the content again, and show it
+`reconnect`, `disconnect`, `setCount`, `copyItems`, `removeItems`, `listImport`, `importObjects`, `removePlace`, `create`, `replaceImage`, `deleteNode` and `undo`. Then prepare the content again, and show it
 with `update` of the `Viewer`, which keeps the camera and the section. In Rust, use `FieldPage::new`, `apply_change`, `import_objects` and
 `Camera::keep_view`.
 

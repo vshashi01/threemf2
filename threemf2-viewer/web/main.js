@@ -497,8 +497,31 @@ const nodeFields = createNodeFields(element("graph-fields"), {
     const note = { text: "Remove a place", place: group };
     edit((source) => source.edit({ method: "removePlace", values: [part, id, key], note }));
   },
+  replaceImage: () => element("image-file").click(),
   turn: showFields,
 });
+element("image-file").addEventListener("change", ({ target }) => {
+  if (target.files[0]) replaceImage(target.files[0]);
+  // The same file can be chosen again
+  target.value = "";
+});
+
+const isDisplacementImage = (node) => node?.description === "displacement image";
+
+/// Lets the chosen displacement use the image in a file.
+async function replaceImage(file) {
+  const index = graphView.chosen();
+  const node = index === undefined ? undefined : graphView.node(index);
+  if (!isDisplacementImage(node)) return;
+  const values = partAndId(index);
+  const note = { text: `Image: ${file.name}`, place: node.name };
+  await edit(async (source) => {
+    // The history needs it again after a restart, when the file may have changed
+    const copy = new Blob([await file.arrayBuffer()]);
+    return source.edit({ method: "replaceImage", values: [...values, file.name, copy], note });
+  });
+}
+
 // The node and page of the fields, and whether the view is about to be updated
 let shownFields = { index: undefined, first: 0 };
 let isRefreshing = false;
@@ -516,13 +539,19 @@ async function showFields(first = 0) {
     return;
   }
   const node = index === undefined ? undefined : graphView.node(index);
-  const isResource = node && ["build", "object", "colors"].includes(node.kind);
+  const isResource = node && ["build", "object", "colors", "image"].includes(node.kind);
   if (!isResource || !source) {
     nodeFields.show();
     return;
   }
   try {
     const page = await source.call("fields", node.part, node.id, first, PAGE_SIZE);
+    if (isDisplacementImage(node) && shownFields === request) {
+      const link = graphView.inputs(index).find(({ role }) => role === "image");
+      const path = link ? graphView.node(link.source).name : "";
+      const image = { group: "", label: "Image", kind: "image", value: path.split("/").at(-1), part: node.part, id: node.id, key: "image" };
+      page.fields.unshift(image);
+    }
     // Something else was chosen in the meantime
     if (shownFields === request) nodeFields.show(page, unit, first);
   } catch {

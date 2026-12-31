@@ -2,11 +2,12 @@
 
 use threemf2::model::domain::boolean::{BooleanOperation, BooleanShape};
 use threemf2::model::domain::component::Components;
+use threemf2::model::domain::displacement::{ChannelName, Filter, TileStyle};
 use threemf2::model::domain::model::Model;
 use threemf2::model::domain::object::{Object, ObjectKind, ObjectType};
 use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::{
-    Color, OptionalResourceIndex, PathResource, ResourceId, StrResource,
+    Color, Double, OptionalResourceIndex, PathResource, ResourceId, StrResource,
 };
 use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::parts::is_root_part;
@@ -30,6 +31,14 @@ pub enum FieldKind {
     Position,
     /// Three angles in degrees with a space between them, around the X, Y and Z axis, one after the other.
     Rotation,
+    /// A number in the unit of the model.
+    Length,
+    /// `R`, `G`, `B` or `A`.
+    Channel,
+    /// `wrap`, `mirror`, `clamp` or `none`.
+    TileStyle,
+    /// `auto`, `linear` or `nearest`.
+    Filter,
 }
 
 /// Names a value in a package that can be changed.
@@ -186,6 +195,35 @@ impl FieldPage {
                     vec![field(&label, "Color", FieldKind::Color, name, value)]
                 });
             }
+        } else if let Some(image) = resources.displacement2d.iter().find(|i| i.id == id) {
+            page.add(|| {
+                let channel = channel_text(&image.channel.unwrap_or_default());
+                let [across, up] = [&image.tilestyleu, &image.tilestylev]
+                    .map(|style| tile_style_text(&style.unwrap_or_default()).to_string());
+                let filter = filter_text(&image.filter.unwrap_or_default());
+                let style = FieldKind::TileStyle;
+                [
+                    ("Channel", FieldKind::Channel, "channel", channel.into()),
+                    ("Tiling U", style, "tilestyleu", across),
+                    ("Tiling V", style, "tilestylev", up),
+                    ("Filter", FieldKind::Filter, "filter", filter.into()),
+                ]
+                .map(|(label, kind, name, value)| field("", label, kind, name.into(), value))
+                .into()
+            });
+        } else if let Some(group) = resources.disp2dgroup.iter().find(|g| g.id == id) {
+            page.add(|| {
+                let offset = group.offset.as_ref().map_or(0.0, Double::value);
+                [
+                    ("Height", "height", group.height.value()),
+                    ("Offset", "offset", offset),
+                ]
+                .map(|(label, name, value)| {
+                    let value = value.to_string();
+                    field("", label, FieldKind::Length, name.into(), value)
+                })
+                .into()
+            });
         }
         page.page
     }
@@ -221,6 +259,9 @@ pub fn set_field(
     }
     if key.name.ends_with(".rotation") && value.split_whitespace().count() != 3 {
         return problem("the rotation needs three numbers");
+    }
+    if matches!(key.name.as_str(), "height" | "offset") && parse_length(value).is_none() {
+        return problem(&format!("the {} needs a number", key.name));
     }
     if key.name.starts_with("base.") && key.name.ends_with(".name") && value.trim().is_empty() {
         return problem("a material needs a name");
@@ -304,6 +345,33 @@ fn write_field(package: &mut ThreemfPackage, key: &FieldKey, value: &str) -> Res
             let new = Color::from_hex(value).ok_or_else(invalid)?;
             Ok(std::mem::replace(&mut color.color, new).to_hex())
         }
+        [name @ ("channel" | "tilestyleu" | "tilestylev" | "filter")] => {
+            let mut images = resources.displacement2d.iter_mut();
+            let image = images.find(|image| image.id == id).ok_or_else(missing)?;
+            let old = match name {
+                "channel" => write_choice(&mut image.channel, value, &CHANNELS, channel_text),
+                "filter" => write_choice(&mut image.filter, value, &FILTERS, filter_text),
+                "tilestyleu" => {
+                    write_choice(&mut image.tilestyleu, value, &TILE_STYLES, tile_style_text)
+                }
+                _ => write_choice(&mut image.tilestylev, value, &TILE_STYLES, tile_style_text),
+            };
+            old.ok_or_else(invalid)
+        }
+        [name @ ("height" | "offset")] => {
+            let mut groups = resources.disp2dgroup.iter_mut();
+            let group = groups.find(|group| group.id == id).ok_or_else(missing)?;
+            // Only the offset can be left out
+            let new = match value {
+                "" if name == "offset" => None,
+                value => Some(Double::new(parse_length(value).ok_or_else(invalid)?)),
+            };
+            let old = match new {
+                Some(new) if name == "height" => Some(std::mem::replace(&mut group.height, new)),
+                new => std::mem::replace(&mut group.offset, new),
+            };
+            Ok(old.map_or(String::new(), |old| old.value().to_string()))
+        }
         _ => {
             let mut objects = resources.object.iter_mut();
             let object = objects.find(|object| object.id == id).ok_or_else(missing)?;
@@ -384,6 +452,27 @@ fn write_text(text: &mut Option<StrResource>, value: &str) -> String {
     std::mem::replace(text, new)
         .map(|text| text.to_string())
         .unwrap_or_default()
+}
+
+/// Sets an optional value to one of all possible ones by its text, where an empty one is none.
+fn write_choice<T: Clone>(
+    choice: &mut Option<T>,
+    value: &str,
+    all: &[T],
+    text: fn(&T) -> &'static str,
+) -> Option<String> {
+    let new = match value {
+        "" => None,
+        value => Some(all.iter().find(|choice| text(choice) == value)?.clone()),
+    };
+    let old = std::mem::replace(choice, new);
+    Some(old.as_ref().map(text).unwrap_or_default().to_string())
+}
+
+/// Returns `None` for numbers that the GPU cannot have.
+fn parse_length(text: &str) -> Option<f64> {
+    let length = text.trim().parse::<f64>().ok()?;
+    (length.abs() <= 1e30).then_some(length)
 }
 
 /// Moves a transform to a position, and returns the one before. That is empty without a transform, and removes it.
@@ -486,6 +575,48 @@ fn operation_from_text(text: &str) -> Option<BooleanOperation> {
     ];
     all.into_iter()
         .find(|operation| operation_text(operation) == text)
+}
+
+const CHANNELS: [ChannelName; 4] = [
+    ChannelName::R,
+    ChannelName::G,
+    ChannelName::B,
+    ChannelName::A,
+];
+
+fn channel_text(channel: &ChannelName) -> &'static str {
+    match channel {
+        ChannelName::R => "R",
+        ChannelName::G => "G",
+        ChannelName::B => "B",
+        ChannelName::A => "A",
+    }
+}
+
+const TILE_STYLES: [TileStyle; 4] = [
+    TileStyle::Wrap,
+    TileStyle::Mirror,
+    TileStyle::Clamp,
+    TileStyle::None,
+];
+
+fn tile_style_text(style: &TileStyle) -> &'static str {
+    match style {
+        TileStyle::Wrap => "wrap",
+        TileStyle::Mirror => "mirror",
+        TileStyle::Clamp => "clamp",
+        TileStyle::None => "none",
+    }
+}
+
+const FILTERS: [Filter; 3] = [Filter::Auto, Filter::Linear, Filter::Nearest];
+
+fn filter_text(filter: &Filter) -> &'static str {
+    match filter {
+        Filter::Auto => "auto",
+        Filter::Linear => "linear",
+        Filter::Nearest => "nearest",
+    }
 }
 
 /// Returns the number of a color for the user, who counts from 1.

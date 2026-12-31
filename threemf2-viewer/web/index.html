@@ -43,6 +43,7 @@
   <button id="demos" class="tool menu-button" popovertarget="demos-menu" aria-label="Open a demo file" hidden title="Demo files&#10;Opens one of the example files"><svg class="icon"><use href="#icon-demos"/></svg></button>
   <button id="import" class="tool" aria-label="Import objects" disabled title="Import objects&#10;Adds objects of another 3MF file to this one"><svg class="icon"><use href="#icon-import"/></svg></button>
   <input id="import-file" type="file" accept=".3mf" hidden>
+  <input id="image-file" type="file" accept=".png,.jpg,.jpeg" aria-label="Image for the displacement" hidden>
   <span class="split">
     <button id="save-file" class="tool" disabled aria-label="Save as" title="Save as (Ctrl+S)&#10;Saves the file with your changes as 3MF" aria-keyshortcuts="Control+S"><svg class="icon"><use href="#icon-save-file"/></svg></button>
     <button id="save-list" class="tool menu-button" popovertarget="file-menu" aria-label="Save project or export 3MF" disabled title="More ways to save&#10;Saves a project, or exports a 3MF file"></button>
@@ -263,10 +264,11 @@
           <dt>Copy</dt><dd>Click a link to the build or an assembly, and change its count</dd>
           <dt>Remove</dt><dd>Click a link and press <kbd>Del</kbd></dd>
         </dl>
-        <p>Objects can go to the build, assemblies and boolean shapes, and colors and slices to meshes.</p>
+        <p>Objects can go to the build, assemblies and boolean shapes, colors and slices to meshes, and displacement images to displacement groups.</p>
         <h3>Change nodes</h3>
         <dl>
           <dt>Edit</dt><dd>Click a node, and use its fields for names, positions, rotations and colors</dd>
+          <dt>Displace</dt><dd>Click a displacement group for its height, or a displacement for its image and how it is used</dd>
           <dt>Add</dt><dd>“New” adds a material, or an assembly or boolean shape with the chosen object</dd>
           <dt>Import</dt><dd>“Import” adds objects of another 3MF file, with everything that they use</dd>
           <dt>Delete</dt><dd>Click a node and press <kbd>Del</kbd></dd>
