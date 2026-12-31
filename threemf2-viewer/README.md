@@ -308,7 +308,7 @@ save a project again in the same place, and other browsers as another download. 
 - the unit to work in and the build platform. While it is open, changing them only changes the project.
 
 The history, the camera and what is hidden are not kept. In JavaScript, use `saveProject(settings)` and `settings()` of the
-`Loader`, and in Rust `Project`. A project file ends in `.3mfproj` and is a ZIP archive with
+`Loader`, and in Rust `Project`. A project file ends in `.threemf2proj` and is a ZIP archive with
 
 - `project.json`: the version of the format, the settings with the sizes of the platform in millimeters, and the list of resources
 - `content.3mf`: the build and everything else that is worked on, as a normal 3MF file

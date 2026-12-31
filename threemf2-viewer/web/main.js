@@ -330,7 +330,7 @@ element("new-project").addEventListener("click", () => {
   latestLink = undefined;
   const project = new FileLoader(new Blob([emptyFile(preferences.unit || "millimeter")]), wasmModule, isFast());
   project.isProject = true;
-  load("New project.3mfproj", project, ["build"]);
+  load("New project.threemf2proj", project, ["build"]);
 });
 
 const hasScene = () => canvas.classList.contains("shown");
@@ -672,7 +672,7 @@ const isUnsaved = () =>
   Boolean(source?.isUnsaved || (source?.savedSettings !== undefined && source.savedSettings !== settingsText()));
 
 /// Returns the name of a file without its extension.
-const baseName = (name) => name.replace(/\.3mf(proj)?$/i, "");
+const baseName = (name) => name.replace(/\.(3mf|threemf2proj)$/i, "");
 
 function updateHistory() {
   element("save-file").disabled = !isUnsaved() || isSaving;
@@ -738,7 +738,7 @@ function acceptLosses(losses) {
 element("save-as-cancel").addEventListener("click", () => element("save-as").close());
 
 // The kinds of files that can be saved
-const PROJECT = { extension: ".3mfproj", type: "application/x-3mf-project", about: "3MF project", title: "Save project as" };
+const PROJECT = { extension: ".threemf2proj", type: "application/x-threemf2-project", about: "3MF project", title: "Save project as" };
 const FILE = { extension: ".3mf", type: "model/3mf", about: "3MF file", title: "Save as 3MF" };
 
 /// Writes a file where the user has chosen before.
