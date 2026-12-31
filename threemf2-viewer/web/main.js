@@ -328,7 +328,7 @@ element("new-project").addEventListener("click", () => {
   if (!viewer || !mayClose()) return;
   latestLink = undefined;
   const name = "New project.3mf";
-  const project = new FileLoader(new Blob([emptyFile(element("unit").value || "millimeter")]), wasmModule);
+  const project = new FileLoader(new Blob([emptyFile(element("unit").value || "millimeter")]), wasmModule, isFast());
   // There is no opened file that it could replace by accident
   project.savedName = name;
   load(name, project, ["build"]);
@@ -1579,6 +1579,21 @@ function showChoice() {
   load(names[mode] ?? list.selectedOptions[0].text, source, requestFor(mode, list.value));
 }
 
+/// Whether the next file is read with the fast reader.
+const isFast = () => element("fast-read").checked;
+try {
+  element("fast-read").checked = localStorage.getItem("fast-read") === "on";
+} catch {
+  // Nothing was stored
+}
+element("fast-read").addEventListener("change", ({ target }) => {
+  try {
+    localStorage.setItem("fast-read", target.checked ? "on" : "");
+  } catch {
+    // It is only used until the page is closed then
+  }
+});
+
 // The latest download, which is the only one that is still opened when it is there
 let latestLink;
 
@@ -1588,7 +1603,7 @@ const mayClose = () =>
 function openFile(file) {
   if (!viewer || !mayClose()) return;
   latestLink = undefined;
-  load(file.name, new FileLoader(file, wasmModule), ["build"]);
+  load(file.name, new FileLoader(file, wasmModule, isFast()), ["build"]);
 }
 
 /// Opens a file of the server that the page is from.
@@ -1604,7 +1619,7 @@ async function openLink(link, title) {
     const content = await response.blob();
     if (latestLink !== current) return;
     latestLink = undefined;
-    load(title, new FileLoader(new File([content], url.pathname.split("/").pop()), wasmModule), ["build"]);
+    load(title, new FileLoader(new File([content], url.pathname.split("/").pop()), wasmModule, isFast()), ["build"]);
   } catch (error) {
     if (latestLink === current) showMessage(`${title} cannot be downloaded: ${error.message ?? error}`, true);
   }

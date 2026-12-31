@@ -17,7 +17,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
     let files = std::env::args().nth(1).map(PathBuf::from);
-    build(&page)?;
+    build(&page, "pkg", &[])?;
+    // The page only loads this one if it is chosen in the settings
+    build(&page, "pkg-fast", &["--features", "experimental-fast-read"])?;
 
     let listener = TcpListener::bind(ADDRESS)?;
     println!("Open http://localhost:8080");
@@ -32,16 +34,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn build(page: &Path) -> Result<(), Box<dyn Error>> {
+fn build(page: &Path, folder: &str, options: &[&str]) -> Result<(), Box<dyn Error>> {
     let target = "wasm32-unknown-unknown";
     let workspace = page.ancestors().nth(2).ok_or("the workspace is missing")?;
     run(Command::new(env!("CARGO"))
         .current_dir(workspace)
         .args(["build", "--release", "-p", "threemf2-viewer", "--lib"])
-        .args(["--target", target, "--target-dir", "target"]))?;
+        .args(["--target", target, "--target-dir", "target"])
+        .args(options))?;
     run(Command::new("wasm-bindgen")
         .args(["--target", "web", "--no-typescript", "--out-dir"])
-        .arg(page.join("pkg"))
+        .arg(page.join(folder))
         .arg(workspace.join(format!("target/{target}/release/threemf2_viewer.wasm"))))
 }
 

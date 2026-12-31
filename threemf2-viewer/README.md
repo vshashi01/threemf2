@@ -332,6 +332,17 @@ If the graphics memory is not enough for an image, the browser shows an empty on
 tells whether that happened; draw with a smaller canvas then. `lostReason()` tells whether the browser stopped the GPU,
 which needs a new viewer.
 
+## Fast reader
+
+**Fast reader (experimental)** in the settings reads files with the `experimental-fast-read` feature of `threemf2`, which is
+faster for large meshes, slices and toolpaths. It is off by default: use it only for files you trust, and see the
+[caveats](../README.md#caveats-of-experimental-fast-read). It applies to the next file that is opened, and to what is
+imported into it. Preparing the 3D view takes as long with both.
+
+The reader is chosen when the module is built, so there are two builds: `web/pkg`, and `web/pkg-fast` with the
+`experimental-fast-read` feature of this crate. The page itself always uses the first one. The worker that reads the file
+loads the one for the chosen reader, so the second one is only downloaded once it is used.
+
 ## Implicit surfaces
 
 A surface is WGSL code with a function that is negative inside the solid, and a box to search:
