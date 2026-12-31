@@ -20,6 +20,7 @@ mod objects;
 mod open_edges;
 mod platform;
 mod problems;
+mod project;
 mod renderer;
 mod rotation;
 mod save;
@@ -27,6 +28,7 @@ mod scene_data;
 mod surface;
 mod transfer;
 mod tree;
+mod units;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -43,6 +45,7 @@ pub use layers::{
 pub use objects::{Counts, ObjectInfo, ObjectKind, list_objects};
 pub use platform::{Platform, PlatformOrigin, PlatformShape};
 pub use problems::list_problems;
+pub use project::{Project, ProjectOrigin, ProjectPlatform, ProjectResource};
 pub use renderer::{
     DirectionKind, Renderer, Section, Settings, SurfaceDirection, SurfacePoint, request_device,
 };

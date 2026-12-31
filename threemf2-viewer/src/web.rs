@@ -16,6 +16,7 @@ use web_sys::HtmlCanvasElement;
 
 use crate::edit::places;
 use crate::layers::millimeters;
+use crate::units::{unit_name, unit_with_name};
 use crate::{
     Camera, Change, Content, DirectionKind, Error, FieldKey, FieldKind, FieldPage, Graph,
     GraphNodeKind, LayerKind, LineColors, LinkKey, NewNode, NodeDetails, NodeKey, NodeRole,
@@ -37,30 +38,8 @@ const BACK_FACE_COLOR: [u8; 3] = [220, 30, 30];
 /// `millimeter`, `centimeter`, `inch`, `foot` or `meter`.
 #[wasm_bindgen(js_name = emptyFile)]
 pub fn empty_file(unit: &str) -> Result<Vec<u8>, JsValue> {
-    let unit = UNITS.into_iter().find(|other| unit_name(other) == unit);
-    let unit = unit.ok_or_else(|| js_sys::Error::new("there is no such unit"))?;
+    let unit = unit_with_name(unit).ok_or_else(|| js_sys::Error::new("there is no such unit"))?;
     Ok(save_package(&empty_package(unit)?)?)
-}
-
-const UNITS: [Unit; 6] = [
-    Unit::Micron,
-    Unit::Millimeter,
-    Unit::Centimeter,
-    Unit::Inch,
-    Unit::Foot,
-    Unit::Meter,
-];
-
-/// Returns the name that the unit has in 3MF files.
-fn unit_name(unit: &Unit) -> &'static str {
-    match unit {
-        Unit::Micron => "micron",
-        Unit::Millimeter => "millimeter",
-        Unit::Centimeter => "centimeter",
-        Unit::Inch => "inch",
-        Unit::Foot => "foot",
-        Unit::Meter => "meter",
-    }
 }
 
 /// Returns the version of this crate.

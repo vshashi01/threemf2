@@ -297,6 +297,17 @@ outside then. Where see-through surfaces of different colors are behind each oth
 In JavaScript, use `setSection(x, y, z, position)`, `sectionPositionAt(x, y, z, point)`, `setSectionFilled(enable)`, `clearSection()` and
 `setSeeThrough(nodes)`. In Rust, use `Settings::section`, `Settings::transparency` and `Selection::see_through`.
 
+## Project files
+
+The page has no commands for projects yet. In Rust, `Project` writes and reads them. A project file is a ZIP archive with
+
+- `project.json`: the version of the format, the unit to work in, the build platform in millimeters, and the list of resources
+- `content.3mf`: the build and everything else that is worked on, as a normal 3MF file
+- `resources/`: the files that were imported, unchanged. The same file is only kept once
+
+A project of a newer version, or with something unknown in `project.json`, is refused, because it would lose that when it is
+saved again. As in other 3MF files that are saved, positions and rotations are rounded to 6 decimals.
+
 ## Save as image
 
 The camera in the toolbar saves the view as a PNG image, as large as on the screen, or 2 or 4 times that in both

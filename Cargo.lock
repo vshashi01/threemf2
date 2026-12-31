@@ -1982,6 +1982,8 @@ dependencies = [
  "lyon_tessellation",
  "pollster",
  "pretty_assertions",
+ "serde",
+ "serde_json",
  "thiserror",
  "threemf2",
  "threemf2-thumbnail",
@@ -1989,6 +1991,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "wgpu",
+ "zip 9.9.0",
 ]
 
 [[package]]
