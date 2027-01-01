@@ -11,7 +11,8 @@ const READABLE_ZOOM = 0.45;
 const MAX_OPEN = 1500;
 // What can be used by others, and links that can be changed
 const SOURCES = ["object", "colors", "slices", "toolpath"];
-const ROLES = ["item", "component", "base", "operand", "colors", "slices", "toolpath", "clipping mesh", "representation mesh", "displacement image"];
+const IMAGE_SOURCES = ["displacement image", "texture"];
+const ROLES = ["item", "component", "base", "operand", "colors", "slices", "toolpath", "clipping mesh", "representation mesh", "displacement image", "texture"];
 // How far the pointer can move for a click
 const CLICK_DISTANCE = 4;
 
@@ -117,7 +118,7 @@ export function createGraphView(area, { choose, open, chooseLink, connect: addLi
     main.addEventListener("click", () => (wire ? finishWire(index) : choose(index)));
     main.addEventListener("dblclick", () => open(index));
     element.append(main);
-    if (SOURCES.includes(node.kind) || node.description === "displacement image") {
+    if (SOURCES.includes(node.kind) || IMAGE_SOURCES.includes(node.description)) {
       const plug = create("button", "graph-plug");
       plug.title = "Drag to what should use it, or click both";
       plug.setAttribute("aria-label", `Link ${node.name} to what should use it`);
@@ -497,6 +498,8 @@ export function createGraphView(area, { choose, open, chooseLink, connect: addLi
   }
 
   return {
+    /// Returns the node under the pointer of an event.
+    nodeAt,
     /// Shows another graph, as from `Loader.graph`.
     show: (other) => {
       setWire(undefined);

@@ -6,6 +6,7 @@ use image::{DynamicImage, GrayImage, ImageFormat};
 use pretty_assertions::assert_eq;
 use threemf2::model::builder::ModelBuilder;
 use threemf2::model::domain::boolean::BooleanOperation;
+use threemf2::model::domain::material::Texture2DGroup;
 use threemf2::model::domain::model::Unit;
 use threemf2::model::domain::types::{OptionalResourceIndex, PathResource};
 use threemf2::package::ThreemfPackage;
@@ -395,4 +396,55 @@ fn test_wrong_images_change_nothing() {
     for id in [GROUP, MESH, 99] {
         error(&mut package, &replace(node(id), "new.png", png(17)));
     }
+    let bytes = b"GIF89a".to_vec();
+    let name = "new.gif".into();
+    error(&mut package, &Change::AddTexture { name, bytes });
+}
+
+#[test]
+fn test_textures_can_be_added_and_linked() {
+    let mut package = package();
+    package.sub_models.clear();
+    let before = images(&package).len();
+    let add = |package: &mut ThreemfPackage, name: &str, value| {
+        let (name, bytes) = (name.into(), png(value));
+        apply(package, &Change::AddTexture { name, bytes });
+        node(package.root.resources.texture2d.last().unwrap().id)
+    };
+    let first = add(&mut package, "wood.png", 17);
+    let second = add(&mut package, "stone.png", 18);
+    let textures = &package.root.resources.texture2d;
+    assert_eq!(textures[0].path, path("/3D/Textures/wood.png"));
+    assert_eq!(images(&package).len(), before + 2);
+
+    let group = Texture2DGroup {
+        id: 90,
+        texid: first.id.unwrap(),
+        tex2coord: Vec::new(),
+        any_extensions: Default::default(),
+        tex2coord_any_extensions: Default::default(),
+    };
+    package.root.resources.texture2dgroup.push(group);
+    let connect = |source: &NodeKey, user| Change::Connect {
+        source: source.clone(),
+        user: node(user),
+    };
+    apply(&mut package, &connect(&second, 90));
+    assert_eq!(
+        package.root.resources.texture2dgroup[0].texid,
+        second.id.unwrap()
+    );
+    assert!(error(&mut package, &connect(&first, MESH)).contains("texture group"));
+    let used = Change::Delete(second.clone());
+    assert!(error(&mut package, &used).contains("needs an image"));
+
+    apply(
+        &mut package,
+        &replace(second.clone(), "stone2.png", png(19)),
+    );
+    assert!(!images(&package).contains(&"/3D/Textures/stone.png"));
+    apply(&mut package, &Change::Delete(first));
+    assert_eq!(package.root.resources.texture2d.len(), 1);
+    assert_eq!(images(&package).len(), before + 1);
+    check_saved(&package);
 }

@@ -255,7 +255,8 @@ The fields next to the nodes change the chosen one, and the 3D view follows afte
 - **Build**: position, rotation and part number of every item.
 - **Colors**: each color, and the names of materials.
 - **Displacement groups**: how high the image raises the surface, and an offset for all of it.
-- **Displacements**: the color channel, tiling and filter of the image. **Replace** uses a PNG or JPEG file instead, which is
+- **Displacements**: the color channel, tiling and filter of the image.
+- **Images** of displacements and textures: **Replace** uses a PNG or JPEG file instead, which is
   stored in the 3MF file. The old image is removed if nothing else uses it.
 
 Rotations are angles in degrees around the X, Y and Z axis of the build or the object that contains it, one after the
@@ -264,13 +265,13 @@ other. They turn an object around its own origin, so its position stays. Scale a
 Links can be changed as well:
 
 - **Add**: drag the round handle on the right of a node to what should use it, or click both. An object can go to the
-  build, an assembly or a boolean shape, colors and slices to a mesh, and a displacement to a displacement group.
+  build, an assembly or a boolean shape, colors and slices to a mesh, a texture to a texture group, and a displacement to a displacement group.
 - **Replace**: drag a link to another node to use that instead. This changes all places that the link stands for, which
   keep their position.
 - **Remove**: click a link and press `Del`. The "✕" next to a place in the fields removes only that one.
 - **Copy**: click a link to the build or an assembly, and change its count. New copies are turned like the last one, and
   placed next to everything that is there.
-- **New** adds a material, or an assembly or boolean shape that starts with the chosen object. **Delete** removes the
+- **New** adds a material or color, or an assembly or boolean shape that starts with the chosen object. **Delete** removes the
   chosen node and all links to it.
 
 **Import** adds objects of another 3MF file, together with everything that they use, such as components, colors, images
@@ -282,7 +283,7 @@ In the 3D view and the tree, `Del` removes the selected items from the build, an
 else. The same buttons are below the details of the selection. The object itself stays in the file.
 
 What 3MF does not allow is refused with a reason, such as an object that would contain itself. Only the main model file
-can use objects of other ones. Links to textures, and those from meshes to displacement groups, cannot be changed yet.
+can use objects of other ones. Links from meshes to displacement groups cannot be changed yet.
 
 `Ctrl+Z` and `Ctrl+Y` undo and redo changes. The arrows next to "Undo" and "Redo" list them all, with the latest first.
 Choosing one also undoes or redoes those above it.
@@ -293,6 +294,58 @@ with `update` of the `Viewer`, which keeps the camera and the section. In Rust, 
 `Camera::keep_view`.
 
 What is used but missing is red, and so are links that lead in a circle. In JavaScript, use `graph()` of the `Loader`, which returns `{ nodes, links }`. In Rust, use `Graph::new`.
+
+## Resources
+
+**Resources**, below the objects on the left, lists files to take something from. Add 3MF, STL and OBJ files and PNG or JPEG images with
+**+ Add**, or drop them on the panel, also several together. Nothing uses them until you do one of these:
+
+- **Look at it first**: click an object to see it on its own in the 3D view. The file does not change, and **Back** shows
+  again what was there before.
+- **Add it to the build**: click **+**, double-click the object or drag it into the 3D view. It is placed next to everything
+  else.
+- **Only link it**: drag an object into the Nodes view, where it becomes a node that nothing uses yet.
+- **Use an image**: drag it into the Nodes view. On a texture or displacement, it replaces the image there, and otherwise
+  it becomes a new texture, as with **+**. A texture is only visible once a texture group uses it, which has the position
+  of each corner in the image. The viewer cannot create those.
+
+An object that is "used" is in the file already. Adding it again makes another item of the same object, with the changes that
+were made to it. **Import** adds its file to the list as well.
+
+Pointing at **used** tells what uses an object, image or file, and a click selects it in the 3D view. An image counts as used
+wherever the same image is, also if it came with an object.
+
+**⋯** replaces or renames a resource, downloads the unchanged file, or removes it. What was taken from it stays. All of this
+can be undone.
+
+### STL and OBJ files
+
+These do not tell the unit of their sizes, so the page asks for it. **⋯** can change it later. Corners at the same position
+become one, and triangles without an area are left out.
+
+Choose an OBJ file together with its `.mtl` file and the images of that. Each `o` becomes an object, and if there are several,
+there is also an assembly with all of them in their places. Materials keep their name, color (`Kd`), opacity (`d` or `Tr`)
+and image (`map_Kd`, as PNG or JPEG). Groups, colors of corners, lines and everything else are not used. The page tells
+which files are missing.
+
+### Newer versions of a file
+
+**Replace** takes another version of a file. What was taken from it changes wherever it is used, and keeps its place. Objects
+are found by their name, or by their id if they have none. An assembly that is named after its OBJ file is found under the new
+file name as well. A file with a single object always replaces a single one. Objects
+that are the same in both files stay as they are, with all changes that were made to them. Others keep a name, part number or
+type that was changed, and a color that was given to an object without any.
+
+The page lists what does not match, and asks first:
+
+- Used objects that are missing in the new file. They stay as they are.
+- Objects that do not fit where they are used, such as an assembly that cuts a boolean shape. They stay as well.
+- Other changes that were made to an object, which its new version does not have.
+- Objects that are more than twice as large or small as before, which can mean another unit. Changing the unit does not ask this.
+- Images with other proportions. Only projects keep the list, so saving as 3MF asks once whether to save a project instead.
+
+In JavaScript, use `resources`, `addResource`, `companionsOf`, `checkReplacement`, `replaceResource`, `renameResource`, `removeResource`, `resourceFile`, `resourceObjects`,
+`useResource`, `useImage` and `resource` of the `Loader`. In Rust, use `Project` and `Content::from_import`.
 
 ## Save as 3MF
 
@@ -347,15 +400,20 @@ the disk icon and `Ctrl+S` save the project, and **Export 3MF** in the same menu
 save a project again in the same place, and other browsers as another download. A project keeps
 
 - the build and everything else that is worked on,
-- the files that were imported, unless the import was undone,
+- the resources, and which of their objects are used,
 - the unit to work in and the build platform. While it is open, changing them only changes the project.
 
 The history, the camera and what is hidden are not kept. In JavaScript, use `saveProject(settings)` and `settings()` of the
 `Loader`, and in Rust `Project`. A project file ends in `.threemf2proj` and is a ZIP archive with
 
 - `project.json`: the version of the format, the settings with the sizes of the platform in millimeters, and the list of resources
+  with the objects that were taken from them
 - `content.3mf`: the build and everything else that is worked on, as a normal 3MF file
-- `resources/`: the files that were imported, unchanged. The same file is only kept once
+- `resources/`: the files to take something from, unchanged. The same file is only kept once
+
+Version 2 of the format added which objects were taken from a resource, the unit of STL and OBJ files, and the other files
+that an OBJ file uses. Projects without that are still version 1, which older
+versions of the viewer can open.
 
 A project of a newer version, or with something unknown in `project.json`, is refused, because it would lose that when it is
 saved again. As in other 3MF files that are saved, positions and rotations are rounded to 6 decimals.

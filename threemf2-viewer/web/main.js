@@ -4,6 +4,7 @@ import { createGraphView } from "./graph-view.js";
 import { createIndicator } from "./indicator.js";
 import { FileLoader, STOPPED } from "./loader.js";
 import { createNodeFields, describeEdit, PAGE_SIZE } from "./node-fields.js";
+import { createResources, usesOf } from "./resources.js";
 import { createRuler } from "./ruler.js";
 import { createScaleRuler } from "./scale-ruler.js";
 import { createUnit } from "./units.js";
@@ -179,6 +180,8 @@ let isShowing = false;
 let shownName = "";
 // What the lists were set to for what is shown
 let shownChoice = ["build", ""];
+// The object of a resource that the mode "resource" is for
+let preview;
 // What a file has besides the build
 const NO_FILE = {
   unit: "millimeter",
@@ -187,6 +190,7 @@ const NO_FILE = {
   hasToolpaths: false,
   problems: [],
   graph: { nodes: [], links: [] },
+  resources: [],
 };
 // How often a file was changed, and how often it was when what is shown was read
 let changeCount = 0;
@@ -252,7 +256,12 @@ async function load(name, from, [method, ...values], isUpdate = false) {
         const object = summary.graph.nodes.find((node) => node.kind === "object" && objectKey(node) === key);
         [method, values] = object ? ["object", [object.object]] : ["build", []];
         summary.choice = object ? ["objects", object.object] : ["build", 0];
+      } else if (method === "resource" && !summary.resources.some(({ id }) => id === values[0])) {
+        [method, values] = ["build", []];
+        summary.choice = ["build", 0];
       }
+      // Something else is somewhere else
+      if (summary.choice?.[0] === "build") isUpdate = false;
     }
     content = await from.call(method, ...values);
   } catch (error) {
@@ -312,7 +321,9 @@ async function clear() {
   listObjects(NO_FILE, true);
   shownChoice = ["build", ""];
   restoreChoice();
-  document.body.classList.remove("shows-object");
+  document.body.classList.remove("shows-object", "has-file");
+  showPreview();
+  resources.show([], { isNew: true });
   showTree(false);
   showLayers(false);
   showProblems([]);
@@ -336,12 +347,17 @@ element("new-project").addEventListener("click", () => {
   load("New project.threemf2proj", project, ["build"]);
 });
 
+/// Whether a single object is shown, and not at its places in the build.
+const showsObject = () => ["objects", "resource"].includes(element("mode").value);
+
 const hasScene = () => canvas.classList.contains("shown");
 
 /// Sets the lists back to what is shown.
 function restoreChoice() {
   const list = element("object");
-  [element("mode").value, list.value] = shownChoice;
+  element("mode").value = shownChoice[0];
+  if (shownChoice[0] === "resource") preview = shownChoice[1];
+  else list.value = shownChoice[1];
   list.hidden = shownChoice[0] !== "objects";
   list.disabled = false;
   element("mode").disabled = list.options.length === 0;
@@ -404,13 +420,16 @@ async function show(name, showContent, { summary, isNew = false, isUpdate = fals
     if (isNew) adoptSettings(summary.settings);
     setFileUnit(summary.unit);
     listObjects(summary, isNew);
+    showResources(summary.resources, isNew);
     showGraph(summary.graph, isNew);
     updateHistory();
   }
   element("save").disabled = !hasScene();
-  shownChoice = [element("mode").value, element("object").value];
+  shownChoice = [element("mode").value, element("mode").value === "resource" ? preview : element("object").value];
   restoreChoice();
-  document.body.classList.toggle("shows-object", element("mode").value === "objects");
+  document.body.classList.toggle("has-file", Boolean(source) || hasScene());
+  document.body.classList.toggle("shows-object", showsObject());
+  showPreview();
   showTree(keepsView);
   showLayers(keepsView);
   showProblems([...fileProblems, ...problems]);
@@ -465,6 +484,9 @@ let createdNode;
 
 const objectKey = ({ part, id }) => `${part ?? ""}#${id}`;
 
+/// Returns the node of the graph for an object in the 3D view. Those of a preview are not in the file.
+const graphIndexOf = (node) => (shownChoice[0] === "resource" ? undefined : graphObjects.get(objectKey(node)));
+
 function showGraph(graph, isNew) {
   const objects = graph.nodes.flatMap((node, index) => (node.kind === "object" ? [[objectKey(node), index]] : []));
   // The first one counts if an id is there twice
@@ -509,13 +531,13 @@ element("image-file").addEventListener("change", ({ target }) => {
   target.value = "";
 });
 
-const isDisplacementImage = (node) => node?.description === "displacement image";
+const isImageNode = (node) => ["displacement image", "texture"].includes(node?.description);
 
-/// Lets the chosen displacement use the image in a file.
+/// Lets the chosen displacement or texture use the image in a file.
 async function replaceImage(file) {
   const index = graphView.chosen();
   const node = index === undefined ? undefined : graphView.node(index);
-  if (!isDisplacementImage(node)) return;
+  if (!isImageNode(node)) return;
   const values = partAndId(index);
   const note = { text: `Image: ${file.name}`, place: node.name };
   await edit(async (source) => {
@@ -549,7 +571,7 @@ async function showFields(first = 0) {
   }
   try {
     const page = await source.call("fields", node.part, node.id, first, PAGE_SIZE);
-    if (isDisplacementImage(node) && shownFields === request) {
+    if (isImageNode(node) && shownFields === request) {
       const link = graphView.inputs(index).find(({ role }) => role === "image");
       const path = link ? graphView.node(link.source).name : "";
       const image = { group: "", label: "Image", kind: "image", value: path.split("/").at(-1), part: node.part, id: node.id, key: "image" };
@@ -563,19 +585,25 @@ async function showFields(first = 0) {
   }
 }
 
-/// Changes the file with a function, and then the view. Returns the result, or nothing if it was refused.
-async function edit(apply) {
+/// Changes the file with a function, and then the view. Returns the result, or nothing if it was refused. Without
+/// `isVisible`, only the resources change, and nothing has to be prepared again.
+async function edit(apply, isVisible = true) {
   const from = source;
   if (!from) return;
   element("edit-error").textContent = "";
   let result;
   try {
     result = await apply(from);
+    const others = isVisible ? undefined : await from.call("resources");
     if (source !== from) return;
+    if (others && changeCount === shownCount && !loading && !isShowing) {
+      shownCount += 1;
+      showResources(others);
+    }
     changeCount += 1;
   } catch (error) {
     if (source !== from) return;
-    element("edit-error").textContent = `Not changed: ${error.message ?? error}`;
+    if (isVisible) element("edit-error").textContent = `Not changed: ${error.message ?? error}`;
   }
   updateHistory();
   // Also shows the value from before if the new one was refused
@@ -641,15 +669,15 @@ function deleteChosen() {
 /// Whether a node can be deleted. For something that is missing, this removes the links to it.
 function canDelete(index) {
   const node = index === undefined ? undefined : graphView.node(index);
-  return Boolean(node && node.id !== undefined && ["object", "colors", "slices", "missing"].includes(node.kind));
+  return Boolean(node && node.id !== undefined && (["object", "colors", "slices", "missing"].includes(node.kind) || node.description === "texture"));
 }
 
-/// Adds a node, and chooses it. All except materials start with the chosen object.
+/// Adds a node, and chooses it. All except colors start with the chosen object.
 async function createNode(kind) {
   const chosen = graphView.chosen();
   const node = chosen === undefined ? undefined : graphView.node(chosen);
-  const names = { material: "New material", assembly: "New assembly", boolean: "New boolean shape" };
-  const note = { text: names[kind], place: kind === "material" ? "" : `with ${node.name}` };
+  const names = { material: "New material", colors: "New color", assembly: "New assembly", boolean: "New boolean shape" };
+  const note = { text: names[kind], place: ["material", "colors"].includes(kind) ? "" : `with ${node.name}` };
   const values = [kind, node?.part, node?.id, crypto.randomUUID()];
   const from = source;
   await edit(async (source) => {
@@ -664,7 +692,7 @@ element("graph-new-menu").addEventListener("beforetoggle", ({ newState }) => {
   const node = chosen === undefined ? undefined : graphView.node(chosen);
   const isObject = node?.kind === "object";
   const isMesh = isObject && /mesh|beam lattice/.test(node.description);
-  const [, assembly, boolean] = element("graph-new-menu").querySelectorAll("button");
+  const [, , assembly, boolean] = element("graph-new-menu").querySelectorAll("button");
   assembly.disabled = !isObject;
   assembly.lastChild.textContent = isObject ? `Starts with ${node.name}` : "Choose an object first";
   boolean.disabled = !isMesh;
@@ -773,6 +801,9 @@ element("save-as-cancel").addEventListener("click", () => element("save-as").clo
 const PROJECT = { extension: ".threemf2proj", type: "application/x-threemf2-project", about: "3MF project", title: "Save project as" };
 const FILE = { extension: ".3mf", type: "model/3mf", about: "3MF file", title: "Save as 3MF" };
 
+// What the user has accepted after being asked to keep the resources
+const KEEP_RESOURCES = "resources";
+
 /// Writes a file where the user has chosen before.
 async function write(target, bytes) {
   const writer = await target.createWritable();
@@ -821,6 +852,14 @@ async function saveFile(kind = source?.isProject ? PROJECT : FILE, isAsked = fal
   // The last change may not have arrived yet
   await from?.edited();
   if (isSaving || !from || source !== from || !(isAsked || isUnsaved())) return;
+  if (kind === FILE && !from.isProject && !resources.isEmpty() && !from.accepted.has(KEEP_RESOURCES)) {
+    const dialog = element("keep-resources");
+    if (dialog.open) return;
+    if (await ask(dialog)) return saveFile(PROJECT, true);
+    if (dialog.returnValue !== "file" || source !== from) return;
+    // Once is enough
+    from.accepted.add(KEEP_RESOURCES);
+  }
   isSaving = true;
   updateHistory();
   const isCopy = kind === FILE && from.isProject;
@@ -933,7 +972,7 @@ addEventListener("beforeunload", (event) => {
 
 /// Highlights the nodes of the selected objects, and shows more about one. Without it, this is the only one selected.
 function markGraph(chosen) {
-  const objects = [...selected].map((index) => graphObjects.get(objectKey(nodes[index])));
+  const objects = [...selected].map((index) => graphIndexOf(nodes[index]));
   const indices = new Set(objects.filter((index) => index !== undefined));
   graphView.mark(indices, chosen ?? (indices.size === 1 ? [...indices][0] : undefined));
   showGraphInfo();
@@ -958,12 +997,14 @@ function objectsUsing(index) {
   return found;
 }
 
+/// Returns the rows of the tree for objects of the graph.
+const nodesUsing = (objects) => nodes.filter((node) => objects.has(graphIndexOf(node))).map((node) => node.index);
+
 /// Selects the objects of a node wherever they are in the 3D view, or nothing.
 function chooseInGraph(index) {
   element("edit-error").textContent = "";
   const objects = index === undefined ? new Set() : objectsUsing(index);
-  const isWanted = (node) => objects.has(graphObjects.get(objectKey(node)));
-  selected = new Set(nodes.filter(isWanted).map((node) => node.index));
+  selected = new Set(nodesUsing(objects));
   markGraph(index);
   updateSelection();
   if (selected.size > 0) showRow([...selected][0]);
@@ -1305,7 +1346,7 @@ function createRow(node) {
 
   // The parts of a finished boolean shape are not drawn on their own
   const isPart = node.role === "base" || node.role === "operand";
-  if (!isPart || element("mode").value === "objects") {
+  if (!isPart || showsObject()) {
     const visible = document.createElement("input");
     visible.type = "checkbox";
     visible.checked = !hidden.has(node.index);
@@ -1514,7 +1555,7 @@ function changeItemsByKey(event) {
   changeItems(isCopy ? "copyItems" : "removeItems");
 }
 canvas.addEventListener("keydown", changeItemsByKey);
-element("tree-panel").addEventListener("keydown", changeItemsByKey);
+element("tree").addEventListener("keydown", changeItemsByKey);
 for (const [id, method] of [["copy-items", "copyItems"], ["remove-items", "removeItems"]]) {
   element(id).addEventListener("click", () => {
     changeItems(method);
@@ -1557,7 +1598,7 @@ function showDetails(viewer) {
   const count = (value) => (value > 0 ? value.toLocaleString("en") : undefined);
   const roles = { item: "build item", component: "component", base: "base", operand: "operand" };
   // An object on its own is not in the build
-  const role = element("mode").value === "objects" && !node.parent ? undefined : roles[node.role];
+  const role = showsObject() && !node.parent ? undefined : roles[node.role];
   const entries = [
     ["Kind", isSingle ? node.kind : undefined],
     ["Used as", isSingle ? role : undefined],
@@ -1651,7 +1692,11 @@ function listObjects(summary, isNew) {
 }
 
 /// Returns the method of the `Loader` for a mode, and its values.
-const requestFor = (mode, object) => (mode === "objects" ? ["object", Number(object)] : [mode]);
+function requestFor(mode, object) {
+  if (mode === "objects") return ["object", Number(object)];
+  if (mode === "resource") return ["resource", object.id, object.index];
+  return [mode];
+}
 
 /// Shows what is chosen in the toolbar.
 function showChoice() {
@@ -1659,7 +1704,8 @@ function showChoice() {
   const mode = element("mode").value;
   list.hidden = mode !== "objects";
   const names = { build: "the build", slices: "the slices", toolpaths: "the toolpaths" };
-  load(names[mode] ?? list.selectedOptions[0].text, source, requestFor(mode, list.value));
+  if (mode === "resource") return load(preview.name, source, requestFor(mode, preview));
+  return load(names[mode] ?? list.selectedOptions[0].text, source, requestFor(mode, list.value));
 }
 
 /// Whether the next file is read with the fast reader.
@@ -1684,6 +1730,11 @@ const mayClose = () =>
   !isUnsaved() || confirm("The changes to the current file are not saved. Close it anyway?");
 
 function openFile(file) {
+  if (needsUnit(file)) {
+    const text = source ? "Drop it on the resources instead" : "Create a new project first, and add it to the resources";
+    showMessage(`${file.name} is not a 3MF file. ${text}`, true, CLOSE);
+    return;
+  }
   if (!viewer || !mayClose()) return;
   latestLink = undefined;
   load(file.name, new FileLoader(file, wasmModule, isFast()), ["build"]);
@@ -1724,6 +1775,365 @@ async function listDemos() {
     element("demos-menu").append(button);
   }
   element("demos").hidden = false;
+}
+
+// ---- Resources
+
+const resources = createResources(element("resources"), {
+  read: (id) => source.call("resourceObjects", id),
+  readImage: (id) => source.call("resourceFile", id),
+  use: (object) => (object.isImage ? useImage(object) : useObject(object, true)),
+  preview: previewObject,
+  openMenu: openResourceMenu,
+  showUse,
+  describeUse,
+});
+// Whether those that are added next are opened in the list
+let opensResources = false;
+
+function showResources(list, isNew = false) {
+  resources.show(list, { isNew, opensNew: opensResources });
+  opensResources = false;
+}
+
+const isNamed = (pattern) => ({ name }) => pattern.test(name);
+const isImageFile = isNamed(/\.(png|jpe?g)$/i);
+const isMaterialFile = isNamed(/\.mtl$/i);
+const isObjFile = isNamed(/\.obj$/i);
+/// Whether a file does not tell the unit of its sizes.
+const needsUnit = isNamed(/\.(stl|obj)$/i);
+
+/// Returns the bytes of a file. The history needs them again after a restart, when the file may have changed.
+const copyOf = async (file) => new Blob([await file.arrayBuffer()]);
+
+/// Returns files as the loader takes them, each name followed by the bytes.
+const withNames = async (files) => (await Promise.all(files.map(async (file) => [file.name, await copyOf(file)]))).flat();
+
+/// Asks for the unit of files. Returns its name, or nothing if the user does not want to go on.
+async function askUnit(names, before) {
+  const list = element("file-unit-value");
+  element("file-unit-names").textContent = names.slice(0, 5).join(", ") + (names.length > 5 ? ` and ${names.length - 5} more` : "");
+  let last;
+  try {
+    last = localStorage.getItem("file-unit");
+  } catch {
+    // The browser does not let the page store anything
+  }
+  list.value = before ?? last ?? "";
+  if (!list.value) list.value = "millimeter";
+  if (!(await ask(element("file-unit")))) return undefined;
+  try {
+    if (!before) localStorage.setItem("file-unit", list.value);
+  } catch {
+    // The browser does not let the page store anything
+  }
+  return list.value;
+}
+
+/// Adds files to take something from, one after the other. Materials and their images go with the OBJ file that uses them.
+async function addResources(files) {
+  const from = source;
+  if (!from) return;
+  const withoutUnit = files.filter(needsUnit);
+  const unit = withoutUnit.length > 0 ? await askUnit(withoutUnit.map(({ name }) => name)) : undefined;
+  if ((withoutUnit.length > 0 && !unit) || source !== from) return;
+
+  const problems = [];
+  const notes = [];
+  const companions = files.filter((file) => isMaterialFile(file) || isImageFile(file));
+  const used = new Set();
+  if (companions.length > 0) {
+    for (const file of files.filter(isObjFile)) {
+      try {
+        const names = await from.call("companionsOf", await copyOf(file), await withNames(companions));
+        names.forEach((name) => used.add(name));
+      } catch {
+        // Adding it fails as well, and tells why
+      }
+      if (source !== from) return;
+    }
+  }
+  const added = files.filter((file) => !used.has(file.name) && !isMaterialFile(file));
+  for (const { name } of files.filter((file) => isMaterialFile(file) && !used.has(file.name))) {
+    problems.push(`${name} was not added: choose it together with the OBJ file that uses it`);
+  }
+  for (const file of added) {
+    await edit(async () => {
+      try {
+        const others = isObjFile(file) ? await withNames(companions) : [];
+        const values = [await copyOf(file), file.name, needsUnit(file) ? unit : undefined, others];
+        const missing = await from.edit({ method: "addResource", values, note: { text: `Add ${file.name}`, place: "Resources" } });
+        notes.push(...missing.map((text) => `${file.name}: ${text}`));
+        opensResources = added.length === 1;
+      } catch (error) {
+        problems.push(`${file.name} was not added: ${error.message}`);
+        throw error;
+      }
+    }, false);
+    if (source !== from) return;
+  }
+  foldResources(false);
+  const texts = [...problems, ...notes];
+  if (texts.length > 0) showMessage(texts.join("\n"), problems.length > 0, CLOSE);
+}
+
+// The resource that the chosen files replace
+let replacedResource;
+element("replace-files").addEventListener("change", ({ target }) => {
+  replaceResource(replacedResource, [...target.files]);
+  // The same file can be chosen again
+  target.value = "";
+});
+
+/// Lets everything that was taken from a resource use a newer version of its file, or only another unit without files.
+async function replaceResource({ id, name, format, unit: before }, files) {
+  const from = source;
+  if (!from) return;
+  const isMain = format === "image" ? isImageFile : (file) => !isImageFile(file) && !isMaterialFile(file);
+  const file = files?.find(isMain) ?? files?.[0];
+  if (files && !file) return;
+  let unit = before;
+  if (!files || (needsUnit(file) && !before)) {
+    unit = await askUnit([file?.name ?? name], before);
+    if (!unit || source !== from || (!files && unit === before)) return;
+  }
+  const newName = file?.name ?? name;
+  let result;
+  try {
+    const others = files ? await withNames(files.filter((other) => other !== file)) : [];
+    const values = [id, file && (await copyOf(file)), newName, unit, others, crypto.randomUUID()];
+    showMessage(`Comparing ${newName}…`);
+    result = await from.call("checkReplacement", ...values);
+    if (source !== from) return;
+    showMessage("");
+    if (result.warnings.length > 0) {
+      element("replace-title").textContent = files ? `Replace ${name}?` : `Change the unit of ${name}?`;
+      const items = result.warnings.map((text) => Object.assign(document.createElement("li"), { textContent: text }));
+      element("replace-list").replaceChildren(...items);
+      if (!(await ask(element("replace-resource"))) || source !== from) return;
+    }
+    const isShown = element("mode").value === "resource" && preview.id === id;
+    const isVisible = result.updated.length > 0 || isShown;
+    const note = files ? { text: `Replace ${name}`, place: `with ${newName}` } : { text: `Unit of ${name}`, place: createUnit(unit).symbol };
+    await edit(async (source) => {
+      try {
+        await source.edit({ method: "replaceResource", values, note });
+      } catch (error) {
+        result.error = error;
+        throw error;
+      }
+    }, isVisible);
+    if (result.error) throw result.error;
+    if (source !== from) return;
+    if (isShown) showBuild();
+  } catch (error) {
+    if (source === from && error.message !== STOPPED) showMessage(`${name} was not replaced: ${error.message}`, true, CLOSE);
+    return;
+  }
+  const count = (number, word) => `${number} ${word}${number === 1 ? "" : "s"}`;
+  const texts = [];
+  if (result.updated.length > 0) texts.push(`${count(result.updated.length, format === "image" ? "image" : "object")} updated`);
+  if (result.unchanged > 0) texts.push(`${count(result.unchanged, "object")} already the same`);
+  const text = texts.length > 0 ? texts.join(", ") : "nothing of it is used";
+  // Updating the view clears the message
+  while (source === from && (isRefreshing || loading || busy || isShowing)) await new Promise((resolve) => setTimeout(resolve, 50));
+  if (source === from && !messageText()) showMessage(files ? `${name} was replaced: ${text}` : `The unit was changed: ${text}`, false, CLOSE);
+}
+
+/// Returns the positions of nodes `{ part, id }` in the graph.
+const findNodes = (nodes) => nodes.map(({ part, id }) => graphView.indexOf(part, id)).filter((index) => index !== undefined);
+
+/// Describes what uses nodes, except for these themselves.
+function describeUse(nodes) {
+  const indices = findNodes(nodes);
+  const users = new Set(indices.flatMap((index) => graphView.users(index).map(({ user }) => user)));
+  const names = [...users].filter((index) => !indices.includes(index)).map((index) => graphView.node(index).name);
+  if (names.length === 0) return "It is in the file, but nothing uses it";
+  return `Used by: ${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}`;
+}
+
+/// Selects everything in the 3D view that uses nodes, and shows them in the Nodes view if there is nothing.
+async function showUse(nodes, name) {
+  const from = source;
+  if (element("mode").value !== "build") {
+    element("mode").value = "build";
+    await showChoice();
+    if (source !== from || shownChoice[0] !== "build") return;
+  }
+  const indices = findNodes(nodes);
+  if (indices.length === 0) return;
+  const users = new Set(indices.flatMap((index) => [...objectsUsing(index)]));
+  selected = new Set(nodesUsing(users));
+  markGraph(indices.length === 1 ? indices[0] : undefined);
+  updateSelection();
+  if (selected.size > 0) {
+    showRow([...selected][0]);
+    return;
+  }
+  if (element("graph").hidden) element("graph-toggle").click();
+  markGraph(indices[0]);
+  showMessage(`${name} is in the file, but not visible in the build. The Nodes view shows it`, false, CLOSE);
+}
+element("resource-add").addEventListener("click", () => element("resource-files").click());
+element("resource-files").addEventListener("change", ({ target }) => {
+  addResources([...target.files]);
+  // The same file can be chosen again
+  target.value = "";
+});
+
+/// Takes an object from a resource. Without `addsItem`, it is only a node that can be linked.
+async function useObject({ id, index, name, file, copy }, addsItem) {
+  if (!addsItem && copy !== undefined) {
+    chooseInGraph(graphView.indexOf(undefined, copy));
+    return;
+  }
+  const from = source;
+  const note = { text: `Add ${name}`, place: `from ${file}` };
+  const values = [id, index, addsItem, crypto.randomUUID()];
+  const object = await edit(async (source) => {
+    try {
+      return await source.edit({ method: "useResource", values, note });
+    } catch (error) {
+      if (error.message !== STOPPED) showMessage(`${name} was not added: ${error.message}`, true, CLOSE);
+      throw error;
+    }
+  });
+  if (object === undefined || source !== from) return;
+  if (!addsItem) createdNode = { part: undefined, id: object };
+  else if (element("mode").value === "build") itemChange = { added: 1 };
+  else if (element("mode").value === "resource") showBuild();
+}
+
+/// Lets a node use an image of the resources, or adds a texture with it.
+async function useImage({ id, name }, index) {
+  const node = index === undefined ? undefined : graphView.node(index);
+  const from = source;
+  const isReplaced = isImageNode(node);
+  const note = isReplaced ? { text: `Image: ${name}`, place: node.name } : { text: `Add texture ${name}`, place: "from the resources" };
+  const values = [id, ...(isReplaced ? partAndId(index) : [undefined, undefined])];
+  const texture = await edit(async (source) => {
+    try {
+      return await source.edit({ method: "useImage", values, note });
+    } catch (error) {
+      if (error.message !== STOPPED) showMessage(`${name} was not used: ${error.message}`, true, CLOSE);
+      throw error;
+    }
+  });
+  if (texture === undefined || source !== from) return;
+  createdNode = { part: undefined, id: texture };
+  // It can only be seen there
+  if (element("graph-toggle").getAttribute("aria-expanded") !== "true") element("graph-toggle").click();
+}
+
+function showBuild() {
+  element("mode").value = "build";
+  showChoice();
+}
+
+// What was shown before the preview
+let beforePreview = ["build", ""];
+
+/// Shows an object of a resource on its own, without changing the file.
+function previewObject(object) {
+  if (!source || isLost) return;
+  const isShown = shownChoice[0] === "resource" && shownChoice[1].id === object.id && shownChoice[1].index === object.index;
+  if (isShown && !loading) return;
+  if (shownChoice[0] !== "resource") beforePreview = shownChoice;
+  preview = object;
+  element("mode").value = "resource";
+  showChoice();
+}
+
+/// Updates the bar above the preview.
+function showPreview() {
+  const isShown = shownChoice[0] === "resource";
+  element("preview-bar").hidden = !isShown;
+  resources.mark(isShown ? preview : undefined);
+  if (isShown) element("preview-name").textContent = `Preview: ${preview.name}, from ${preview.file}`;
+}
+element("preview-add").addEventListener("click", () => useObject(preview, true));
+element("preview-close").addEventListener("click", () => {
+  const [mode, object] = beforePreview;
+  element("mode").value = mode;
+  if (mode === "objects") element("object").value = object;
+  showChoice();
+});
+
+// The resource that the menu is open for
+let menuResource;
+
+function openResourceMenu(resource, button) {
+  const menu = element("resource-menu");
+  menuResource = resource;
+  menu.querySelector("[value=use]").disabled = usesOf(resource).length === 0;
+  menu.querySelector("[value=unit]").hidden = !resource.unit;
+  menu.showPopover();
+  const box = button.getBoundingClientRect();
+  const { width, height } = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(box.left, innerWidth - width - 4))}px`;
+  menu.style.top = `${box.bottom + height + 4 < innerHeight ? box.bottom + 4 : Math.max(4, box.top - height - 4)}px`;
+}
+element("rename-cancel").addEventListener("click", () => element("rename-resource").close());
+element("file-unit-cancel").addEventListener("click", () => element("file-unit").close());
+element("resource-menu").addEventListener("submit", (event) => event.preventDefault());
+element("resource-menu").addEventListener("click", async ({ target }) => {
+  if (!target.matches("button")) return;
+  element("resource-menu").hidePopover();
+  const { id, name, format, files } = menuResource;
+  const from = source;
+  if (target.value === "use") {
+    showUse(usesOf(menuResource), name);
+  } else if (target.value === "replace") {
+    replacedResource = menuResource;
+    element("replace-files").accept = format === "image" ? ".png,.jpg,.jpeg" : ".3mf,.stl,.obj,.mtl,.png,.jpg,.jpeg";
+    element("replace-files").click();
+  } else if (target.value === "unit") {
+    replaceResource(menuResource);
+  } else if (target.value === "rename") {
+    const input = element("rename-name");
+    input.value = name;
+    const answer = ask(element("rename-resource"));
+    input.select();
+    const isAccepted = await answer;
+    const newName = input.value.trim();
+    if (!isAccepted || !newName || newName === name || source !== from) return;
+    const note = { text: `Rename ${name}`, place: `to ${newName}` };
+    edit((source) => source.edit({ method: "renameResource", values: [id, newName], note }), false);
+  } else if (target.value === "remove") {
+    const isShown = element("mode").value === "resource" && preview.id === id;
+    const note = { text: `Remove ${name}`, place: "Resources" };
+    edit((source) => source.edit({ method: "removeResource", values: [id], note }), isShown);
+  } else {
+    try {
+      const bytes = await from.call("resourceFile", id);
+      const extension = { package: ".3mf", stl: ".stl", obj: ".obj" }[format] ?? (bytes[0] === 0x89 ? ".png" : ".jpg");
+      const hasExtension = name.toLowerCase().endsWith(extension) || (extension === ".jpg" && isImageFile({ name }));
+      download(new Blob([bytes], { type: format === "package" ? FILE.type : "" }), hasExtension ? name : `${name}${extension}`);
+      for (const [index, file] of files.entries()) download(new Blob([await from.call("resourceFile", id, index)]), file);
+    } catch (error) {
+      if (source === from) showMessage(`${name} was not saved: ${error.message}`, true, CLOSE);
+    }
+  }
+});
+
+function foldResources(isFolded) {
+  element("resource-panel").classList.toggle("folded", isFolded);
+  element("resources-toggle").setAttribute("aria-expanded", String(!isFolded));
+  element("resources-toggle").title = isFolded ? "Show the resources" : "Hide the resources";
+}
+element("resources-toggle").addEventListener("click", () => {
+  const isFolded = !element("resource-panel").classList.contains("folded");
+  foldResources(isFolded);
+  try {
+    localStorage.setItem("resources", isFolded ? "folded" : "");
+  } catch {
+    // The browser does not let the page store anything
+  }
+});
+try {
+  foldResources(localStorage.getItem("resources") === "folded");
+} catch {
+  foldResources(false);
 }
 
 // ---- The toolbar
@@ -1809,7 +2219,7 @@ try {
 function collapseTree(isCollapsed) {
   element("tree-panel").classList.toggle("collapsed", isCollapsed);
   element("tree-toggle").setAttribute("aria-expanded", String(!isCollapsed));
-  element("tree-toggle").title = isCollapsed ? "Show the objects" : "Hide the objects";
+  element("tree-toggle").title = isCollapsed ? "Show the objects and resources" : "Hide the objects and resources";
 }
 element("tree-toggle").addEventListener("click", () => {
   const isCollapsed = !element("tree-panel").classList.contains("collapsed");
@@ -2691,7 +3101,26 @@ canvas.addEventListener("keydown", (event) => {
 document.addEventListener("dragover", (event) => event.preventDefault());
 document.addEventListener("drop", (event) => {
   event.preventDefault();
-  if (event.dataTransfer.files[0]) openFile(event.dataTransfer.files[0]);
+  element("tree-panel").classList.remove("receives-files");
+  const object = resources.dragged();
+  if (object) {
+    if (object.isImage && event.target.closest("#graph-area")) useImage(object, graphView.nodeAt(event));
+    else if (object.isImage) return;
+    else if (event.target.closest("#graph-area")) useObject(object, false);
+    else if (event.target.closest("#view-area")) useObject(object, true);
+    return;
+  }
+  const { files } = event.dataTransfer;
+  const areResources = event.target.closest("#tree-panel") || [...files].some(needsUnit);
+  if (files.length > 0 && source && areResources) addResources([...files]);
+  else if (files[0]) openFile(files[0]);
+});
+document.addEventListener("dragover", ({ target, dataTransfer }) => {
+  const isOver = Boolean(source) && dataTransfer.types.includes("Files") && target.closest?.("#tree-panel");
+  element("tree-panel").classList.toggle("receives-files", Boolean(isOver));
+});
+document.addEventListener("dragleave", ({ relatedTarget }) => {
+  if (!relatedTarget) element("tree-panel").classList.remove("receives-files");
 });
 new ResizeObserver(() => change(() => {})).observe(canvas);
 

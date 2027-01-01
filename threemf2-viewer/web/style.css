@@ -222,7 +222,9 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 }
 .question { box-sizing: border-box; width: min(480px, calc(100vw - 32px)); padding: 18px 22px; color: inherit; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .question h2 { margin: 0; font-size: 17px; }
-#losses ul { margin: 10px 0 18px; padding-left: 20px; overflow-wrap: anywhere; }
+#file-unit label { display: grid; gap: 6px; margin: 14px 0 16px; }
+#file-unit span { overflow-wrap: anywhere; }
+:is(#losses, #replace-resource) ul { max-height: 50dvh; overflow: auto;  margin: 10px 0 18px; padding-left: 20px; overflow-wrap: anywhere; }
 #import-name { margin: 6px 0 12px; color: var(--muted); overflow-wrap: anywhere; }
 #import-list { max-height: min(340px, 45dvh); margin: 6px 0 12px; padding: 6px 10px; overflow: auto; list-style: none; border: 1px solid var(--line); border-radius: 5px; }
 #import-list label { display: block; padding: 3px 0; overflow-wrap: anywhere; }
@@ -341,9 +343,9 @@ main { display: flex; flex: 1; min-height: 0; }
   background: var(--panel);
   border-right: 1px solid var(--line);
 }
-#tree-panel:has(#tree:empty) { display: none; }
+body:not(.has-file) #tree-panel, .shows-layers #tree-panel { display: none; }
 #tree-panel.collapsed { width: auto; }
-#tree-panel.collapsed #tree { display: none; }
+#tree-panel.collapsed :is(#tree, #resource-panel) { display: none; }
 #tree-toggle { display: flex; align-items: center; gap: 6px; border: 0; border-radius: 0; padding: 6px 10px; }
 #tree-toggle:focus-visible { outline-offset: -2px; }
 #tree-toggle span::before { content: "▾"; }
@@ -351,6 +353,23 @@ main { display: flex; flex: 1; min-height: 0; }
 #tree { flex: 1; min-height: 0; overflow: auto; padding: 0 6px 6px; }
 #tree ul { list-style: none; margin: 0; padding: 0; }
 #tree ul ul { padding-left: 18px; }
+#resource-panel { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 34px; max-height: 50%; border-top: 1px solid var(--line); }
+#resource-panel > div { display: flex; flex: none; }
+#resource-panel > div button { border: 0; border-radius: 0; padding: 6px 10px; }
+#resource-panel > div button:focus-visible { outline-offset: -2px; }
+#resources-toggle { display: flex; flex: 1; gap: 6px; }
+#resources-toggle span::before { content: "▾"; }
+#resource-panel.folded #resources-toggle span::before { content: "▸"; }
+#resource-panel.folded #resources { display: none; }
+#resources { margin: 0; padding: 0 6px 6px; overflow: auto; list-style: none; }
+#resources ul { margin: 0; padding-left: 24px; list-style: none; }
+#resources .name { padding: 4px; cursor: pointer; }
+#resources .row > button:last-child { min-width: 28px; }
+#resources img { display: block; max-width: 100%; max-height: 160px; margin: 2px 4px 6px; border-radius: 4px; }
+#resources .used { color: var(--muted); font-size: 12px; }
+#resources .used:hover { text-decoration: underline; }
+#resources .note { padding: 4px; color: var(--muted); }
+#tree-panel.receives-files #resource-panel, .drags-image #graph-area, .drags-resource :is(#graph-area, #view-area) { outline: 2px dashed var(--focus); outline-offset: -2px; }
 .row { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
 .row:hover { background: var(--hover); }
 .row.selected { background: var(--selected); }
@@ -505,6 +524,10 @@ canvas.measures { cursor: crosshair; }
   pointer-events: auto;
 }
 .gizmo-turning[hidden] { display: none; }
+/* There is no space for both next to each other */
+@media (max-width: 900px) {
+  #view-area:has(.gizmo-turning:not([hidden])) #details { bottom: 58px; max-height: calc(60% - 46px); }
+}
 .gizmo-handle { pointer-events: stroke; cursor: grab; touch-action: none; fill: none; stroke-linejoin: round; }
 .gizmo-across { pointer-events: all; }
 .gizmo-handle.grabbed { cursor: grabbing; }

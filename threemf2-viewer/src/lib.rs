@@ -18,12 +18,14 @@ mod gizmo;
 mod graph;
 mod import;
 mod layers;
+mod mesh_file;
 mod objects;
 mod open_edges;
 mod platform;
 mod problems;
 mod project;
 mod renderer;
+mod replace;
 mod rotation;
 mod save;
 mod scene_data;
@@ -44,18 +46,23 @@ pub use gizmo::{
     places_to_move,
 };
 pub use graph::{Graph, GraphLink, GraphNode, GraphNodeKind, LinkPlace};
-pub use import::import_objects;
+pub use import::{ImportItems, Imported, ObjectCopy, import_objects};
 pub use layers::{
     LayerData, LayerKind, LayerView, LegendEntry, LineColors, has_slices, has_toolpaths,
 };
+pub use mesh_file::{CompanionFile, ResourceFormat, list_companions};
 pub use objects::{Counts, ObjectInfo, ObjectKind, list_objects};
 pub use platform::{Platform, PlatformOrigin, PlatformShape};
 pub use problems::list_problems;
-pub use project::{Project, ProjectOrigin, ProjectPlatform, ProjectResource, ProjectSettings};
+pub use project::{
+    Project, ProjectOrigin, ProjectPlatform, ProjectResource, ProjectSettings, ResourceFile,
+    UsedObjects,
+};
 pub use renderer::{
     DirectionKind, DisplacementView, Renderer, Section, Settings, SurfaceDirection, SurfacePoint,
     request_device,
 };
+pub use replace::Replacement;
 pub use save::{empty_package, list_losses, save_package};
 pub use scene_data::{SceneBounds, SceneBox, SceneData};
 pub use surface::ShaderSurface;

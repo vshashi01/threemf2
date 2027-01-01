@@ -27,6 +27,12 @@ pub(crate) struct Bounds {
     max: DVec3,
 }
 
+/// Returns the sizes of an object in the unit of its package, or `None` if there is nothing in it.
+pub(crate) fn object_size(package: &ThreemfPackage, node: &NodeKey) -> Option<[f64; 3]> {
+    let bounds = object_bounds(package, node, &mut HashMap::new(), 0)?;
+    Some((bounds.max - bounds.min).into())
+}
+
 impl Bounds {
     fn join(self, other: Self) -> Self {
         Self {

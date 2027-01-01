@@ -18,7 +18,10 @@ async function call(method, values) {
   if (!Object.hasOwn(Loader.prototype, method) || typeof loader[method] !== "function") {
     throw new Error(`the loader has no method "${method}"`);
   }
-  const read = async (value) => (value instanceof Blob ? new Uint8Array(await value.arrayBuffer()) : value);
+  const read = async (value) => {
+    if (Array.isArray(value)) return Promise.all(value.map(read));
+    return value instanceof Blob ? new Uint8Array(await value.arrayBuffer()) : value;
+  };
   return loader[method](...(await Promise.all(values.map(read))));
 }
 
@@ -31,6 +34,7 @@ function summary() {
     hasToolpaths: loader.hasToolpaths(),
     problems: loader.problems(),
     graph: loader.graph(),
+    resources: loader.resources(),
   };
 }
 
