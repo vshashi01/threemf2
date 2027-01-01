@@ -68,7 +68,7 @@
   <button class="tool menu-button scene-only" popovertarget="display-menu" aria-label="Display" title="Display&#10;Shows or hides surfaces, wireframe, model colors and displacement"><svg class="icon"><use href="#icon-display"/></svg></button>
   <span class="divider scene-only"></span>
   <button class="tool menu-button scene-only" popovertarget="selection-menu" aria-label="Selection" title="Selection&#10;Chooses if clicks and frames select items, objects or parts, and can hide everything else"><svg class="icon"><use href="#icon-select"/></svg></button>
-  <button id="frame-select" class="tool scene-only" aria-pressed="false" aria-label="Select with a frame" title="Select with a frame (S)&#10;Drag a frame around what to select. Without this, hold Ctrl and drag to add to the selection" aria-keyshortcuts="S"><svg class="icon"><use href="#icon-frame"/></svg></button>
+  <button id="frame-select" class="tool scene-only" aria-pressed="false" aria-label="Select with a frame" title="Select with a frame&#10;Dragging with a finger selects instead of turning the view. With a mouse, the left button always does"><svg class="icon"><use href="#icon-frame"/></svg></button>
   <button id="move" class="tool scene-only" aria-pressed="false" aria-label="Move and turn" title="Move and turn (T)&#10;Shows handles at the selection to change its position and rotation, also for several build items or parts of an assembly. Hold Ctrl for round steps" aria-keyshortcuts="T"><svg class="icon"><use href="#icon-move"/></svg></button>
   <button id="see-through" class="tool scene-only" aria-label="See-through" title="See-through&#10;Makes the selection see-through, or everything if nothing is selected"><svg class="icon"><use href="#icon-see-through"/></svg></button>
   <button id="section-button" class="tool menu-button scene-only" popovertarget="section-menu" aria-label="Section" title="Section&#10;Cuts the model open to look inside"><svg class="icon"><use href="#icon-section"/></svg></button>
@@ -121,6 +121,7 @@
   <label title="Selects a single mesh, beam lattice or boolean shape. Click it again for the part of a shape"><input name="unit" type="radio" value="object" checked> Object</label>
   <label title="Selects the part of a boolean shape that the surface comes from"><input name="unit" type="radio" value="part"> Part</label>
   <hr>
+  <label title="Frames leave out what is only partly in them"><input id="frame-inside" type="checkbox"> Only completely in frame</label>
   <label title="Hides everything that is not selected"><input id="only-selected" type="checkbox"> Only show selection</label>
 </form>
 <form id="scene-menu" class="menu" popover aria-label="Selection">
@@ -176,7 +177,7 @@
   <div id="view-row">
   <div id="view-column">
   <div id="view-area">
-  <canvas id="canvas" tabindex="0" aria-label="3D view. Drag to turn, drag with the right button or Shift to move, scroll to zoom."></canvas>
+  <canvas id="canvas" tabindex="0" aria-label="3D view. Drag to select, drag with the middle button or Alt to turn, drag with the right button or Shift to move, scroll to zoom."></canvas>
   <!-- The view list does the same for the keyboard and screen readers -->
   <div id="ruler" hidden></div>
   <div id="indicator" hidden></div>
@@ -209,15 +210,6 @@
       <label title="Click near an edge of a triangle to use its direction"><input name="kind" type="radio" value="edge"> Triangle edge</label>
     </div>
     <small>Enter a vector, or click the model</small>
-  </form>
-  <form id="frame-settings" class="scene-only" hidden>
-    <div role="radiogroup" aria-label="What a frame selects"><b>Drag a frame to select</b>
-      <label title="Selects whole build items, with everything in them"><input name="unit" type="radio" value="item"> Items</label>
-      <label title="Selects single meshes, beam lattices and boolean shapes"><input name="unit" type="radio" value="object" checked> Objects</label>
-      <label title="Selects the parts of boolean shapes"><input name="unit" type="radio" value="part"> Parts</label>
-    </div>
-    <label title="Leaves out what is only partly in the frame"><input id="frame-inside" type="checkbox"> Only what is completely inside</label>
-    <small>Hold Ctrl to add to the selection</small>
   </form>
   <form id="section-settings" class="scene-only" hidden>
     <div id="section-direction" hidden>

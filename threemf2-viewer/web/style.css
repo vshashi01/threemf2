@@ -485,6 +485,9 @@ canvas.measures { cursor: crosshair; }
 .ruler-line { stroke: #111; stroke-width: 2; }
 #frame { position: absolute; border: 1px dashed var(--focus); background: color-mix(in srgb, var(--focus) 15%, transparent); pointer-events: none; }
 #frame[hidden] { display: none; }
+@media not (any-pointer: coarse) {
+  #frame-select { display: none; }
+}
 #scene-menu button { display: flex; justify-content: space-between; gap: 12px; }
 #scene-menu button[hidden] { display: none; }
 #scene-menu b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

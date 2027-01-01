@@ -39,12 +39,12 @@ of the repository.
 
 | Control | Mouse | Touch | Keyboard |
 |---|---|---|---|
-| Turn around a point of the model | Drag from there | One finger | Arrow keys |
-| Move | Drag with the right or middle button, or with Shift | Two fingers | |
+| Turn around a point of the model | Drag from there with the middle button, or with Alt | One finger | Arrow keys |
+| Move | Drag with the right button, or with Shift | Two fingers | |
 | Zoom | Wheel | Two fingers | `+` and `-` |
 | Select | Click, or Ctrl and click for several | Tap | `Esc` for nothing |
 | Select the part of a boolean shape, or what is inside of an item | Click it again | Tap it again | |
-| Select with a frame | Drag with Ctrl, or "Select with a frame" in the toolbar | "Select with a frame" in the toolbar | `s` |
+| Select with a frame | Drag, or with Ctrl to add to the selection | One finger, after "Select with a frame" in the toolbar | |
 | Menu for the selection | Right click | Long touch | Menu key |
 | Look at the selection, or everything | Double click in the tree, or the menu | The menu | `f` |
 | Turn the ruler on or off | "Ruler" in the toolbar | "Ruler" in the toolbar | `r` |
@@ -237,9 +237,10 @@ What clicks and frames in the view select is chosen in the selection menu:
 A second click selects what is inside: the object of an item, then the part of a boolean shape. Clicks on other things in
 the same item or shape then stay at that level, until you click something else.
 
-A frame selects everything that is visible in it, and what is completely in it behind other things. **Only what is
-completely inside** leaves out what is also visible outside of it. Something that is covered by other things has to be in
-the frame with its whole box along the axes, which can be larger than the object. Hold Ctrl to add to the selection.
+A frame selects everything that is visible in it, and what is completely in it behind other things. **Only completely
+in frame** in the selection menu leaves out what is also visible outside of it. Something that is covered by other things
+has to be in the frame with its whole box along the axes, which can be larger than the object. While the ruler or another
+tool needs clicks on the model, and in the Slices and Toolpaths modes, the left button turns the view instead.
 
 A right click opens a menu to zoom to the selection, hide it or everything else, see through it, move it, or duplicate and
 delete items. On empty space, it is for everything. This also works in the tree.

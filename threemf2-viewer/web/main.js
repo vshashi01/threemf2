@@ -2490,7 +2490,7 @@ element("scale").addEventListener("change", ({ target }) => {
 const ruler = createRuler(element("ruler"));
 const indicator = createIndicator(element("indicator"));
 // The tool that clicks are for: `measure`, `indicate`, `cut` for the direction of the section, `frame` to select with
-// drags, or nothing to select objects
+// drags of a finger, or nothing to select objects
 let tool;
 // Where the pointer is, until the point there was found
 let hover;
@@ -2511,7 +2511,6 @@ function setTool(name) {
   element("ruler").hidden = tool !== "measure";
   element("indicator").hidden = tool !== "indicate" && tool !== "cut";
   element("indicate-settings").hidden = tool !== "indicate";
-  element("frame-settings").hidden = tool !== "frame";
   stopFrame();
   for (const [name, id] of Object.entries(TOOL_BUTTONS)) {
     element(id).setAttribute("aria-pressed", String(tool === name));
@@ -2523,14 +2522,6 @@ function setTool(name) {
     if (tool === "indicate") showVector(viewer.towardCamera());
   });
 }
-
-// Both have the same choice
-for (const [id, other] of [["selection-menu", "frame-settings"], ["frame-settings", "selection-menu"]]) {
-  element(id).addEventListener("change", ({ target }) => {
-    if (target.name === "unit") element(other).elements.unit.value = target.value;
-  });
-}
-element("frame-settings").addEventListener("submit", (event) => event.preventDefault());
 
 const toggleTool = (name) => setTool(tool === name ? undefined : name);
 
@@ -3262,11 +3253,23 @@ function fromMiddle(x, y) {
   ];
 }
 
-/// Whether a drag selects with a frame instead of turning the view.
+/// Whether a drag with the left button, a finger or a pen selects with a frame. Otherwise, it turns the view. Alt is for
+/// devices without a middle button.
 function canFrame(event) {
-  if (event.shiftKey || nodes.length === 0) return false;
-  return tool === "frame" || (!tool && (event.ctrlKey || event.metaKey));
+  if (event.shiftKey || event.altKey || needsPoints() || nodes.length === 0) return false;
+  return tool === "frame" || event.pointerType === "mouse";
 }
+
+// The browser would scroll with the middle button
+element("view-area").addEventListener("mousedown", (event) => {
+  if (event.button !== 1) return;
+  event.preventDefault();
+  canvas.focus({ preventScroll: true });
+});
+// The handles are only for the left button
+element("gizmo").addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) canvas.dispatchEvent(new PointerEvent("pointerdown", event));
+});
 
 canvas.addEventListener("pointerdown", (event) => {
   turn = undefined;
@@ -3311,7 +3314,7 @@ canvas.addEventListener("pointermove", (event) => {
   const after = grip();
   const [dx, dy] = [after.x - before.x, after.y - before.y];
 
-  const moves = pointers.size > 1 || event.shiftKey || (event.buttons & 6) !== 0;
+  const moves = pointers.size > 1 || event.shiftKey || (event.buttons & 2) !== 0;
   if (!moves) {
     if (!dragging) startTurning(start?.x ?? before.x, start?.y ?? before.y);
     turnBy(dragging, -dx * 0.4, dy * 0.4);
@@ -3352,7 +3355,7 @@ canvas.addEventListener("pointerleave", () => {
 /// Keys that also work from the toolbar and the layer slider, where the focus is after a click.
 document.addEventListener("keydown", (event) => {
   const isLayerKey = ["PageUp", "PageDown"].includes(event.key) && layerHeights.length > 0;
-  if (!isLayerKey && !["f", "r", "s", "t", "v"].includes(event.key)) return;
+  if (!isLayerKey && !["f", "r", "t", "v"].includes(event.key)) return;
   if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector("dialog[open]")) return;
   if (event.target !== document.body && !event.target.closest("header button, #layer-bar")) return;
   event.preventDefault();
@@ -3386,7 +3389,7 @@ canvas.addEventListener("keydown", (event) => {
     return;
   }
   if (event.key === "Escape") select(undefined, false);
-  const toolKey = { r: "measure", s: "frame", v: "indicate" }[event.key];
+  const toolKey = { r: "measure", v: "indicate" }[event.key];
   if (toolKey && !event.ctrlKey && !event.metaKey && layerHeights.length === 0) {
     toggleTool(toolKey);
     return;
