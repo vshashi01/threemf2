@@ -18,9 +18,9 @@ use crate::edit::places;
 use crate::layers::millimeters;
 use crate::units::{unit_name, unit_with_name};
 use crate::{
-    Camera, Change, Content, DirectionKind, Error, FieldKey, FieldKind, FieldPage, Graph,
-    GraphNodeKind, LayerKind, LineColors, LinkKey, NewNode, NodeDetails, NodeKey, NodeRole,
-    ObjectInfo, ObjectTree, Platform, PlatformOrigin, PlatformShape, Project, Renderer,
+    Camera, Change, Content, DirectionKind, DisplacementView, Error, FieldKey, FieldKind,
+    FieldPage, Graph, GraphNodeKind, LayerKind, LineColors, LinkKey, NewNode, NodeDetails, NodeKey,
+    NodeRole, ObjectInfo, ObjectTree, Platform, PlatformOrigin, PlatformShape, Project, Renderer,
     SceneBounds, SceneBox, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface,
     Shown, Undo, apply_change, empty_package, has_slices, has_toolpaths, import_objects,
     list_losses, list_objects, list_problems, request_device, save_package,
@@ -71,6 +71,7 @@ pub struct Viewer {
     lost: Arc<Mutex<Option<String>>>,
     unit: Unit,
     tree: ObjectTree,
+    has_displacement: bool,
     /// More about the nodes of the tree.
     details: Vec<NodeDetails>,
     selection: Selection,
@@ -155,6 +156,7 @@ impl Viewer {
             lost,
             unit: Unit::default(),
             tree: ObjectTree::default(),
+            has_displacement: false,
             details: Vec::new(),
             selection: Selection::default(),
             boxes: Vec::new(),
@@ -167,6 +169,7 @@ impl Viewer {
             perspective: false,
             is_fitted: true,
             settings: Settings {
+                displacement: DisplacementView::Shape,
                 transparency: true,
                 back_face_color: BACK_FACE_COLOR,
                 support_color: Some(SUPPORT_COLOR),
@@ -760,6 +763,25 @@ impl Viewer {
         self.settings.model_colors = enable;
     }
 
+    /// Returns whether something that is shown is displaced by an image.
+    #[wasm_bindgen(js_name = hasDisplacement)]
+    pub fn has_displacement(&self) -> bool {
+        self.has_displacement
+    }
+
+    /// Sets how to draw displaced triangles: `shape` for their real shape, `image` for the image on the flat
+    /// triangles, or `off`. While a filled section cuts the scene, `shape` is like `image`.
+    #[wasm_bindgen(js_name = setDisplacement)]
+    pub fn set_displacement(&mut self, view: &str) -> Result<(), JsValue> {
+        self.settings.displacement = match view {
+            "shape" => DisplacementView::Shape,
+            "image" => DisplacementView::Image,
+            "off" => DisplacementView::Off,
+            _ => return Err(JsError::new("the view is not shape, image or off").into()),
+        };
+        Ok(())
+    }
+
     /// Returns whether a mesh that is shown is not manifold.
     #[wasm_bindgen(js_name = hasOpenEdges)]
     pub fn has_open_edges(&self) -> bool {
@@ -1024,7 +1046,7 @@ impl Loader {
     /// fields from `first`. `part` and `id` are those of the node.
     ///
     /// Fields are `{ group, label, kind, value, part, id, key }`. The `kind` is `text`, `type`, `operation`, `number`,
-    /// `color`, `position` or `rotation`. The last three are for `set`.
+    /// `color`, `position`, `rotation`, `length`, `channel`, `tiling` or `filter`. `part`, `id` and `key` are for `set`.
     pub fn fields(
         &self,
         part: Option<String>,
@@ -1043,6 +1065,10 @@ impl Loader {
                 FieldKind::Color => "color",
                 FieldKind::Position => "position",
                 FieldKind::Rotation => "rotation",
+                FieldKind::Length => "length",
+                FieldKind::Channel => "channel",
+                FieldKind::TileStyle => "tiling",
+                FieldKind::Filter => "filter",
             };
             let part = field.key.part.as_ref().map(ToString::to_string);
             js_object([
@@ -1245,6 +1271,20 @@ impl Loader {
         Ok(created.and_then(|node| node.id))
     }
 
+    /// Lets a displacement use another image, a PNG or JPEG file with this `name`.
+    #[wasm_bindgen(js_name = replaceImage)]
+    pub fn replace_image(
+        &mut self,
+        part: Option<String>,
+        id: Option<u32>,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<(), JsValue> {
+        let node = node_key(part, id)?;
+        self.apply(Change::ReplaceImage { node, name, bytes }, "")?;
+        Ok(())
+    }
+
     /// Deletes a node and all links to it.
     #[wasm_bindgen(js_name = deleteNode)]
     pub fn delete_node(&mut self, part: Option<String>, id: Option<u32>) -> Result<(), JsValue> {
@@ -1374,6 +1414,7 @@ impl Viewer {
         match content.shown {
             Shown::Scene(data) => {
                 self.tree = data.tree().clone();
+                self.has_displacement = data.has_displacement();
                 self.boxes = data.boxes().to_vec();
                 self.look_at(data.bounds());
             }
@@ -1398,6 +1439,7 @@ impl Viewer {
         self.angles = self.angles().or(self.angles.take());
         self.camera = None;
         self.tree = ObjectTree::default();
+        self.has_displacement = false;
         self.details.clear();
         self.boxes.clear();
         self.layers = None;

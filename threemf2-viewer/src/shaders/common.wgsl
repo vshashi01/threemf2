@@ -58,6 +58,8 @@ struct Settings {
     samples: f32,
     // The size of the unit of the grid
     grid_unit: f32,
+    // How to draw displaced triangles, one of the constants below
+    displacement: u32,
 }
 
 struct Globals {
@@ -70,7 +72,7 @@ struct Globals {
 // What to do with every node of the tree of objects. The first one stands for objects without a node
 @group(0) @binding(2) var<storage, read> nodes: array<u32>;
 
-const OBJECT_SIZE: u32 = 51u;
+const OBJECT_SIZE: u32 = 52u;
 const NONE: u32 = 0xffffffffu;
 const FAR_AWAY: f32 = 1e30;
 
@@ -94,6 +96,10 @@ const OUTPUT_EDGE: u32 = 10u;
 // Which surfaces to draw. 0 stands for all of them
 const LAYER_OPAQUE: u32 = 1u;
 const LAYER_SEE_THROUGH: u32 = 2u;
+
+// Displaced triangles have their real shape, or the image of the displacement on them
+const DISPLACEMENT_SHAPE: u32 = 0u;
+const DISPLACEMENT_IMAGE: u32 = 1u;
 
 // Surfaces that hide less than this are drawn as see-through
 const OPAQUE_FROM: f32 = 0.999;
@@ -139,6 +145,9 @@ fn object_nodes(o: u32) -> u32 { return words[o + 33u]; }
 fn object_paint(o: u32) -> u32 { return words[o + 34u]; }
 fn object_node(o: u32) -> u32 { return words[o + 49u]; }
 fn object_edges(o: u32) -> u32 { return words[o + 50u]; }
+// 0 without displaced triangles. Otherwise, there are the positions of the paint without the images of
+// displacements, of a bit for every triangle, and of the shells
+fn object_displaced(o: u32) -> u32 { return words[o + 51u]; }
 
 // Returns true if an object has the color of supports instead of its own.
 fn is_marked_support(o: u32) -> bool {

@@ -18,6 +18,8 @@ use crate::beam_lattice::BeamLatticeSurface;
 use crate::boolean::{Base, BooleanSolid, Operand};
 use crate::clipped::Clipped;
 use crate::displacement::undisplaced;
+#[cfg(feature = "scene-parts")]
+use crate::height_map::Displacement;
 use crate::implicit::ImplicitSurface;
 use crate::materials::{LatticePalette, MeshPaint, Palette};
 use crate::rgba::Rgba;
@@ -79,6 +81,9 @@ pub struct MeshEntry<'a> {
     pub color: Option<Rgba>,
     /// The number of the node of its object, starting at 1, or 0 if it has none.
     pub node: usize,
+    /// How the mesh is displaced, which thumbnails do not show.
+    #[cfg(feature = "scene-parts")]
+    pub displacement: Option<Arc<Displacement>>,
 }
 
 /// An implicit surface placed in a [`Scene`].
@@ -214,6 +219,8 @@ impl<'a> Scene<'a> {
             paint: None,
             color: None,
             node: 0,
+            #[cfg(feature = "scene-parts")]
+            displacement: None,
         });
         self
     }
@@ -231,6 +238,8 @@ impl<'a> Scene<'a> {
             paint: None,
             color: Some(color),
             node: 0,
+            #[cfg(feature = "scene-parts")]
+            displacement: None,
         });
         self
     }
@@ -392,6 +401,15 @@ struct Collector<'a> {
     booleans: HashMap<ObjectKey<'a>, Arc<BooleanSolid>>,
     /// The meshes made from displacement meshes, by their object.
     undisplaced: HashMap<ObjectKey<'a>, Arc<Mesh>>,
+    #[cfg(feature = "scene-parts")]
+    displacements: HashMap<ObjectKey<'a>, Option<Arc<Displacement>>>,
+}
+
+fn load_image(package: &ThreemfPackage, path: &PathResource) -> Option<Vec<u8>> {
+    let part = package.unknown_parts.get(path);
+    // Files can use the same image as texture and as thumbnail
+    part.or_else(|| package.thumbnails.get(path).map(|image| &image.data))
+        .cloned()
 }
 
 impl<'a> Collector<'a> {
@@ -407,6 +425,8 @@ impl<'a> Collector<'a> {
             trees: HashMap::new(),
             booleans: HashMap::new(),
             undisplaced: HashMap::new(),
+            #[cfg(feature = "scene-parts")]
+            displacements: HashMap::new(),
         }
     }
 
@@ -486,6 +506,8 @@ impl<'a> Collector<'a> {
                 paint: self.paint(key, object, &mesh),
                 color: None,
                 node,
+                #[cfg(feature = "scene-parts")]
+                displacement: self.displacement(key, object),
             });
 
             if let Some(lattice) = &mesh.beamlattice {
@@ -584,6 +606,29 @@ impl<'a> Collector<'a> {
         Some(SceneMesh::Shared(mesh))
     }
 
+    /// Returns how a displacement mesh object is displaced.
+    #[cfg(feature = "scene-parts")]
+    fn displacement(
+        &mut self,
+        key: ObjectKey<'a>,
+        object: &'a Object,
+    ) -> Option<Arc<Displacement>> {
+        let mesh = object.get_displacement_mesh()?;
+        if let Some(displacement) = self.displacements.get(&key) {
+            return displacement.clone();
+        }
+        let palette = self.palette(key.part);
+        let package = self.package;
+        let load = |path: &PathResource| load_image(package?, path);
+        let paint = || MeshPaint::new(&palette?, object, &undisplaced(mesh, None)).map(Arc::new);
+        let displacement = self
+            .resources(key.part)
+            .and_then(|resources| Displacement::new(mesh, resources, load, paint))
+            .map(Arc::new);
+        self.displacements.insert(key, displacement.clone());
+        displacement
+    }
+
     /// Returns the property groups of a model part.
     fn palette(&mut self, part: Part<'a>) -> Option<Arc<Palette>> {
         if let Some(palette) = self.palettes.get(&part) {
@@ -591,13 +636,7 @@ impl<'a> Collector<'a> {
         }
 
         let package = self.package;
-        let load = |path: &PathResource| {
-            let package = package?;
-            let part = package.unknown_parts.get(path);
-            // Files can use the same image as texture and as thumbnail
-            part.or_else(|| package.thumbnails.get(path).map(|image| &image.data))
-                .cloned()
-        };
+        let load = |path: &PathResource| load_image(package?, path);
         let palette = self
             .resources(part)
             .and_then(|resources| Palette::new(resources, load))

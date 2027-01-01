@@ -3,6 +3,24 @@
 // Keeps the back faces behind the front faces at the edges they share.
 const BACK_FACE_DEPTH_BIAS: f32 = 1e-6;
 
+// Returns true for a triangle that is drawn by `displacement.wgsl` instead.
+fn is_displaced(o: u32, triangle: u32) -> bool {
+    let displaced = object_displaced(o);
+    if displaced == 0u || globals.settings.displacement != DISPLACEMENT_SHAPE {
+        return false;
+    }
+    let flags = words[words[displaced + 1u] + triangle / 32u];
+    return ((flags >> (triangle % 32u)) & 1u) != 0u;
+}
+
+fn mesh_paint(o: u32) -> u32 {
+    let displaced = object_displaced(o);
+    if displaced == 0u || globals.settings.displacement == DISPLACEMENT_IMAGE {
+        return object_paint(o);
+    }
+    return words[displaced];
+}
+
 struct MeshOut {
     @builtin(position) position: vec4f,
     @location(0) world: vec3f,
@@ -23,7 +41,7 @@ fn vertex_mesh(
     @builtin(instance_index) instance: u32,
 ) -> MeshOut {
     let o = object_position(instance);
-    if is_hidden(o) {
+    if is_hidden(o) || is_displaced(o, vertex / 3u) {
         var hidden: MeshOut;
         hidden.position = NOWHERE;
         return hidden;
@@ -89,7 +107,7 @@ fn fragment_mesh(in: MeshOut) -> MeshPoint {
     let toward = dot(in.normal, view);
     let pixel = sample_size(in.world);
     let pixel_area = 0.5 * abs(toward) / (pixel * pixel);
-    let point = PaintPoint(object_paint(in.object), in.triangle, in.weights, pixel_area);
+    let point = PaintPoint(mesh_paint(in.object), in.triangle, in.weights, pixel_area);
     var color = object_color(in.object, paint_color(point));
     var normal = in.normal;
     if toward > 0.0 {
@@ -155,7 +173,7 @@ fn fragment_mesh_section(in: BoxOut) -> RayOut {
     if cross_mesh(ray, object_data(o), object_nodes(o), from_depth(t), t) <= 0 {
         discard;
     }
-    let color = object_color(o, paint_color(solid_paint(object_paint(o))));
+    let color = object_color(o, paint_color(solid_paint(mesh_paint(o))));
     let normal = globals.settings.section.xyz;
     return draw_ray_point(object_node(o), color, normal, normalize(world.direction), t);
 }

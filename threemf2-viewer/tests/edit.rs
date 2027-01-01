@@ -180,6 +180,10 @@ fn test_every_field_can_be_changed_and_restored() {
                 FieldKind::Color => "#0A0B0C0D",
                 FieldKind::Position => "1.25 -3 0.46748745",
                 FieldKind::Rotation => "10.5 -20 135",
+                FieldKind::Length => "1.5",
+                FieldKind::Channel => "B",
+                FieldKind::TileStyle => "clamp",
+                FieldKind::Filter => "linear",
             };
             let old = set_field(&mut package, &field.key, value).unwrap();
             assert_eq!(read(&package)[i].value, value, "{field:?}");

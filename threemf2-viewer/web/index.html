@@ -43,6 +43,7 @@
   <button id="demos" class="tool menu-button" popovertarget="demos-menu" aria-label="Open a demo file" hidden title="Demo files&#10;Opens one of the example files"><svg class="icon"><use href="#icon-demos"/></svg></button>
   <button id="import" class="tool" aria-label="Import objects" disabled title="Import objects&#10;Adds objects of another 3MF file to this one"><svg class="icon"><use href="#icon-import"/></svg></button>
   <input id="import-file" type="file" accept=".3mf" hidden>
+  <input id="image-file" type="file" accept=".png,.jpg,.jpeg" aria-label="Image for the displacement" hidden>
   <span class="split">
     <button id="save-file" class="tool" disabled aria-label="Save as" title="Save as (Ctrl+S)&#10;Saves the file with your changes as 3MF" aria-keyshortcuts="Control+S"><svg class="icon"><use href="#icon-save-file"/></svg></button>
     <button id="save-list" class="tool menu-button" popovertarget="file-menu" aria-label="Save project or export 3MF" disabled title="More ways to save&#10;Saves a project, or exports a 3MF file"></button>
@@ -61,7 +62,7 @@
   <button id="fit" class="tool" aria-label="Fit everything into the view" title="Fit&#10;Shows everything. F zooms to the selection instead, if there is one" aria-keyshortcuts="F"><svg class="icon"><use href="#icon-fit"/></svg></button>
   <button class="tool menu-button" popovertarget="view-menu" aria-label="Look from" title="Look from&#10;Turns the view to a side. The cube in the corner does the same"><svg class="icon"><use href="#icon-view"/></svg></button>
   <button id="indicate" class="tool scene-only" aria-pressed="false" aria-label="Indicate view orientation" title="View orientation (V)&#10;Looks along a vector that you enter, or that you pick from the model" aria-keyshortcuts="V"><svg class="icon"><use href="#icon-indicate"/></svg></button>
-  <button class="tool menu-button scene-only" popovertarget="display-menu" aria-label="Display" title="Display&#10;Shows or hides surfaces, wireframe and model colors"><svg class="icon"><use href="#icon-display"/></svg></button>
+  <button class="tool menu-button scene-only" popovertarget="display-menu" aria-label="Display" title="Display&#10;Shows or hides surfaces, wireframe, model colors and displacement"><svg class="icon"><use href="#icon-display"/></svg></button>
   <span class="divider scene-only"></span>
   <button class="tool menu-button scene-only" popovertarget="selection-menu" aria-label="Selection" title="Selection&#10;Chooses if a click selects items, objects or parts, and can hide everything else"><svg class="icon"><use href="#icon-select"/></svg></button>
   <button id="see-through" class="tool scene-only" aria-label="See-through" title="See-through&#10;Makes the selection see-through, or everything if nothing is selected"><svg class="icon"><use href="#icon-see-through"/></svg></button>
@@ -93,6 +94,13 @@
   <label title="Shows the surfaces of the model"><input id="surface" type="checkbox" checked> Surface</label>
   <label title="Shows the edges of all triangles"><input id="wireframe" type="checkbox"> Wireframe</label>
   <label title="Shows the colors and textures of the file. Without them, everything has a default color"><input id="colors" type="checkbox" checked> Model colors</label>
+  <div id="displacement-options" hidden>
+    <hr>
+    <b>Displacement</b>
+    <label title="Raises or lowers surfaces as the image says. Boolean shapes and filled sections stay flat and show the image"><input name="displacement" type="radio" value="shape" checked> Real shape</label>
+    <label title="Leaves surfaces flat, and shows the image of the displacement on them like a texture"><input name="displacement" type="radio" value="image"> Image on the surface</label>
+    <label title="Leaves surfaces flat, without the image"><input name="displacement" type="radio" value="off"> Flat surface</label>
+  </div>
 </form>
 <form id="selection-menu" class="menu" popover aria-label="Selection">
   <b>A click selects</b>
@@ -176,6 +184,7 @@
     <input id="section-position" type="range" min="0" max="1" step="0.001" value="0.5" aria-label="Position of the section" title="Moves the cut through the model">
     <label title="Cuts off the other side"><input id="section-flip" type="checkbox"> Other side</label>
     <label title="Closes the cut with a flat face. Turn it off to look at the inside"><input id="section-filled" type="checkbox" checked> Filled</label>
+    <small id="section-displaced" hidden>Filled cuts show displaced surfaces flat</small>
   </form>
   </div>
   <div id="view-cube" aria-hidden="true" hidden></div>
@@ -255,10 +264,11 @@
           <dt>Copy</dt><dd>Click a link to the build or an assembly, and change its count</dd>
           <dt>Remove</dt><dd>Click a link and press <kbd>Del</kbd></dd>
         </dl>
-        <p>Objects can go to the build, assemblies and boolean shapes, and colors and slices to meshes.</p>
+        <p>Objects can go to the build, assemblies and boolean shapes, colors and slices to meshes, and displacement images to displacement groups.</p>
         <h3>Change nodes</h3>
         <dl>
           <dt>Edit</dt><dd>Click a node, and use its fields for names, positions, rotations and colors</dd>
+          <dt>Displace</dt><dd>Click a displacement group for its height, or a displacement for its image and how it is used</dd>
           <dt>Add</dt><dd>“New” adds a material, or an assembly or boolean shape with the chosen object</dd>
           <dt>Import</dt><dd>“Import” adds objects of another 3MF file, with everything that they use</dd>
           <dt>Delete</dt><dd>Click a node and press <kbd>Del</kbd></dd>
@@ -380,7 +390,7 @@
         <tr><th scope="row">Boolean Operations</th><td>1.1.1</td><td>Shown</td></tr>
         <tr><th scope="row">Slice</th><td>1.0.2</td><td>Shown in the Slices mode</td></tr>
         <tr><th scope="row">Materials and Properties</th><td>1.2.1</td><td>Colors and textures are shown, display properties such as metallic are not</td></tr>
-        <tr><th scope="row">Displacement</th><td>1.0.0</td><td>The image is shown on the surface, which is not displaced</td></tr>
+        <tr><th scope="row">Displacement</th><td>1.0.0</td><td>Shown in its real shape. Boolean shapes and filled sections use the flat surface</td></tr>
         <tr><th scope="row">Toolpath</th><td>1.0.0</td><td>Shown in the Toolpaths mode</td></tr>
       </tbody>
     </table>

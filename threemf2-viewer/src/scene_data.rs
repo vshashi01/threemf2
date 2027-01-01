@@ -5,6 +5,7 @@
 //! `shaders/common.wgsl`.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
@@ -13,19 +14,23 @@ use threemf2::model::domain::boolean::BooleanOperation;
 use threemf2::model::domain::material::{BlendMethod, Filter, TileStyle};
 use threemf2::model::domain::mesh::Vertex;
 use threemf2_thumbnail::parts::{
-    Aabb, Base, BooleanSolid, BoundingBox, Bvh, Cap, ColorKind, Group, Lattice, MeshPaint, Paint,
-    Palette, Shape, Texture, TriangleTree,
+    Aabb, Base, BooleanSolid, BoundingBox, Bvh, Cap, ColorKind, Displacement, Group, HeightMap,
+    Lattice, MeshPaint, Paint, Palette, Shape, Texture, TriangleTree,
 };
 use threemf2_thumbnail::{BeamLatticeSurface, ImplicitSurface, Rgba, Scene};
 
 use crate::Error;
 use crate::camera::{Camera, axes};
+use crate::displacement::{Shell, Wall, height_map_words, shells};
 use crate::open_edges::open_edges;
 use crate::surface::ShaderSurface;
 use crate::transfer::transfer_struct;
 use crate::tree::ObjectTree;
 
-const OBJECT_SIZE: usize = 51;
+const OBJECT_SIZE: usize = 52;
+
+/// Words of a displaced triangle, see `shaders/displacement.wgsl`.
+const SHELL_SIZE: usize = 38;
 
 /// Position of the list of shapes in the record of an object.
 const LIST: usize = 48;
@@ -33,6 +38,8 @@ const LIST: usize = 48;
 const NODE: usize = 49;
 /// Position of the open edges of a mesh.
 const EDGES: usize = 50;
+/// Position of the displaced triangles of a mesh.
+const DISPLACED: usize = 51;
 
 /// Most levels of boolean shapes in each other, see `MAX_LEVELS` in `shaders/boolean.wgsl`.
 const MAX_LEVELS: usize = 16;
@@ -71,6 +78,8 @@ const EXACT_VIEWS: [[f32; 2]; 7] = [
 pub struct SceneData {
     pub(crate) words: Vec<u32>,
     pub(crate) meshes: Vec<Draw>,
+    /// The displaced triangles of the meshes.
+    pub(crate) displaced: Vec<Draw>,
     /// The open edges of the meshes.
     pub(crate) open_edges: Vec<Draw>,
     /// Beams and balls that are drawn whole.
@@ -90,6 +99,7 @@ pub struct SceneData {
 // The words are transferred on their own, and files have no surfaces
 transfer_struct!(SceneData {
     meshes,
+    displaced,
     open_edges,
     lattices,
     cut_lattices,
@@ -187,12 +197,22 @@ impl SceneData {
             return Err(Error::RustSurface);
         }
 
-        let (center, bounds) = measure(scene, surfaces)?;
+        let meshes = scene.meshes();
+        // Copies of a mesh are displaced in the same way
+        let shells: Vec<Vec<Shell>> = meshes
+            .iter()
+            .map(|(mesh, entries)| {
+                let displacement = entries.first().and_then(|e| e.displacement.as_deref());
+                displacement.map_or(Vec::new(), |displacement| shells(mesh, displacement))
+            })
+            .collect();
+        let (center, bounds) = measure(scene, surfaces, &shells)?;
         let mut packer = Packer {
             words: Vec::new(),
             world: DMat4::from_translation(-center.as_dvec3()),
             palettes: HashMap::new(),
             images: HashMap::new(),
+            height_maps: HashMap::new(),
             trees: HashMap::new(),
             mesh_paints: HashMap::new(),
             boxes: Vec::new(),
@@ -201,7 +221,6 @@ impl SceneData {
         };
 
         // The records come first, so that they can be found by the number of the object
-        let meshes = scene.meshes();
         let mesh_objects: usize = meshes.iter().map(|(_, entries)| entries.len()).sum();
         let lattices = group_lattices(scene);
         let lattice_objects = scene.lattices().len();
@@ -222,6 +241,7 @@ impl SceneData {
         let mut data = Self {
             words: Vec::new(),
             meshes: Vec::new(),
+            displaced: Vec::new(),
             open_edges: Vec::new(),
             lattices: Vec::new(),
             cut_lattices: Vec::new(),
@@ -234,7 +254,7 @@ impl SceneData {
             problems: Vec::new(),
         };
 
-        for (mesh, entries) in &meshes {
+        for ((mesh, entries), shells) in meshes.iter().zip(&shells) {
             // The section view needs the tree to find the inside
             let tree = TriangleTree::new(mesh)?;
             let count = tree.order().len();
@@ -253,6 +273,16 @@ impl SceneData {
                     ..draw
                 });
             }
+            let mut displaced = 0;
+            if let Some(displacement) = entries.first().and_then(|e| e.displacement.as_deref())
+                && !shells.is_empty()
+            {
+                displaced = packer.displaced(displacement, shells, &tree, &local);
+                data.displaced.push(Draw {
+                    count: shells.len() as u32,
+                    ..draw
+                });
+            }
             for (object, entry) in (draw.first_object..).zip(entries) {
                 if !data.tree.is_open(entry.node) {
                     data.tree.set_open_edges(entry.node, edges.len());
@@ -263,6 +293,7 @@ impl SceneData {
                 record.nodes = nodes;
                 record.paint = paint;
                 record.edges = edge_position;
+                record.displaced = displaced;
                 record.node = entry.node as u32;
                 let transform = packer.world * entry.transform.as_dmat4();
                 packer.add_box(record.node, mesh_bounds(&tree, &transform));
@@ -363,6 +394,12 @@ impl SceneData {
         &self.problems
     }
 
+    /// Returns true if there are displaced triangles outside of boolean shapes, see
+    /// [`Settings::displacement`](crate::Settings::displacement).
+    pub fn has_displacement(&self) -> bool {
+        !self.displaced.is_empty()
+    }
+
     /// Returns the objects in the scene.
     pub fn tree(&self) -> &ObjectTree {
         &self.tree
@@ -381,13 +418,32 @@ impl SceneData {
 }
 
 /// Returns the center and the size of a scene.
-fn measure(scene: &Scene, surfaces: &[ShaderSurface]) -> Result<(Vec3, SceneBounds), Error> {
+fn measure(
+    scene: &Scene,
+    surfaces: &[ShaderSurface],
+    shells: &[Vec<Shell>],
+) -> Result<(Vec3, SceneBounds), Error> {
+    let displaced: Vec<(_, Vec<Vec3>)> = scene
+        .meshes()
+        .into_iter()
+        .zip(shells)
+        .filter(|(_, shells)| !shells.is_empty())
+        .map(|((_, entries), shells)| (entries, shells.iter().flat_map(Shell::reach).collect()))
+        .collect();
     let along = |transform: &Mat4| -> Result<Aabb, Error> {
         let bounds = scene.bounding_box(transform)?;
         let mut bounds = Aabb {
             min: bounds.min,
             max: bounds.max,
         };
+        for (entries, points) in &displaced {
+            for entry in entries {
+                let transform = *transform * entry.transform;
+                for point in points {
+                    bounds.include(transform.transform_point3(*point));
+                }
+            }
+        }
         for surface in surfaces {
             let (min, max) = (Vec3::from(surface.min), Vec3::from(surface.max));
             if !(min.cmple(max).all() && min.is_finite() && max.is_finite()) {
@@ -518,6 +574,8 @@ struct Record {
     /// The number of its node in the tree, starting at 1, or 0 for none.
     node: u32,
     edges: u32,
+    /// Its displaced triangles, see [`Packer::displaced`].
+    displaced: u32,
 }
 
 impl Record {
@@ -585,6 +643,7 @@ impl Record {
         words[LIST] = self.list;
         words[NODE] = self.node;
         words[EDGES] = self.edges;
+        words[DISPLACED] = self.displaced;
         for (word, value) in words.iter_mut().zip(floats.chain(rest)) {
             *word = value;
         }
@@ -625,6 +684,8 @@ struct Packer {
     palettes: HashMap<*const Palette, u32>,
     /// Position of the images that are packed already, by a hash of their size and content.
     images: HashMap<u64, u32>,
+    /// Position of the images of displacements that are packed already.
+    height_maps: HashMap<*const HeightMap, u32>,
     /// Position of the triangles and nodes of the parts of boolean shapes that are packed already.
     trees: HashMap<*const TriangleTree, [u32; 2]>,
     /// Position of the properties of triangles that are packed already. The order of the triangles depends
@@ -706,6 +767,77 @@ impl Packer {
     fn tree(&mut self, tree: &TriangleTree, local: &Local) -> [u32; 2] {
         let triangles = self.triangles(tree.triangles(), local);
         [triangles, self.nodes(tree.tree(), local)]
+    }
+
+    /// Packs the shells of a mesh, see `shaders/displacement.wgsl`. Returns the position of three words: the paint
+    /// without the images of displacements, a bit for each triangle that tells whether it is displaced, and the
+    /// shells.
+    fn displaced(
+        &mut self,
+        displacement: &Displacement,
+        shells: &[Shell],
+        tree: &TriangleTree,
+        local: &Local,
+    ) -> u32 {
+        let order = tree.order();
+        let paint = self.mesh_paint(displacement.paint.as_deref(), tree, order.len());
+        // From the order of the mesh to that of the tree
+        let mut places = HashMap::new();
+        for (place, triangle) in (0u32..).zip(order) {
+            places.insert(*triangle as usize, place);
+        }
+
+        let mut flags = vec![0; order.len().div_ceil(32)];
+        for shell in shells {
+            if let Some(place) = places.get(&shell.triangle) {
+                flags[*place as usize / 32] |= 1u32 << (place % 32);
+            }
+        }
+        let flags_position = self.position();
+        self.words.extend(flags);
+
+        for shell in shells {
+            let map = &shell.source.map;
+            let position = self.position();
+            if let Entry::Vacant(entry) = self.height_maps.entry(Arc::as_ptr(map)) {
+                entry.insert(position);
+                self.words.extend(height_map_words(map, position));
+            }
+        }
+
+        let first = self.position();
+        for shell in shells {
+            let source = shell.source;
+            for corner in shell.corners {
+                self.floats(local.point(corner).to_array());
+            }
+            for corner in &source.corners {
+                self.floats(corner.direction.to_array());
+            }
+            for corner in &source.corners {
+                self.floats(corner.uv);
+            }
+            self.floats(source.corners.map(|corner| corner.factor));
+            self.floats([source.height, source.offset]);
+            self.words.push(self.height_maps[&Arc::as_ptr(&source.map)]);
+            let walls = shell.walls.map(|wall| match wall {
+                Wall::None => NONE,
+                Wall::Original => 0,
+                Wall::Neighbor(other, edge) => {
+                    (first + (other * SHELL_SIZE) as u32) << 2 | (edge as u32 + 1)
+                }
+            });
+            self.words.extend(walls);
+            self.floats(shell.range);
+            self.words
+                .push(places.get(&shell.triangle).copied().unwrap_or(0));
+            self.words.push(shell.is_straight as u32);
+            self.floats([shell.bulge()]);
+        }
+
+        let position = self.position();
+        self.words.extend([paint, flags_position, first]);
+        position
     }
 
     /// Packs the properties of the triangles of a mesh, in the order of the tree.

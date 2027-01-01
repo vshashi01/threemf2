@@ -9,8 +9,9 @@ nothing is turned into a mesh first and curves stay round at every zoom:
 - **Beam lattices**: the exact shape of every beam, cap and ball, also when clipped by a mesh
 - **Boolean shapes**: all operations, nested up to 16 levels, also with beam lattices
 - **Implicit surfaces**: a function in WGSL, evaluated by stepping along the ray
+- **Displacement meshes**: the real shape of the surface, found in the image by rays, without making more triangles
 
-Colors, textures, split model files and displacement meshes (with their image as a texture) work as in thumbnails.
+Colors, textures and split model files work as in thumbnails.
 
 ## Run it
 
@@ -162,6 +163,20 @@ neither are those of the parts of finished boolean shapes.
 In JavaScript, use `hasOpenEdges()` and `setOpenEdges(enable)`. In Rust, use `Settings::open_edge_color`, which is off by
 default, and `TreeNode::open_edges`.
 
+## Displacement
+
+Surfaces that an image raises or lowers have their real shape, with the colors of the mesh. The graphics card finds it for every
+pixel with a ray through the image, so the file keeps its few triangles. The gaps next to flat triangles are closed with walls,
+as the specification asks for. The menu with the eye can put the image on the flat surface instead, as in thumbnails, or
+leave it out. This choice is only there for files with displaced surfaces.
+
+- Boolean shapes and filled sections use the flat surface with the image on it. Open sections cut the real shape.
+- The wireframe, the open edges and the corners for the ruler are those of the flat mesh, and so is the size in the details.
+- Triangles stay flat if their displacement is incomplete, the image cannot be read, or a direction does not point outward.
+
+In JavaScript, use `hasDisplacement()` and `setDisplacement(view)` with `shape`, `image` or `off`. In Rust, use
+`Settings::displacement`, which is `Image` by default, and `SceneData::has_displacement`.
+
 ## Slices and toolpaths
 
 A slider on the right goes through the layers, and `Page Up` and `Page Down` move it by one. All layers up to the chosen one are
@@ -214,6 +229,9 @@ The fields next to the nodes change the chosen one, and the 3D view follows afte
   the operation of boolean shapes, and which color of a group is the default one.
 - **Build**: position, rotation and part number of every item.
 - **Colors**: each color, and the names of materials.
+- **Displacement groups**: how high the image raises the surface, and an offset for all of it.
+- **Displacements**: the color channel, tiling and filter of the image. **Replace** uses a PNG or JPEG file instead, which is
+  stored in the 3MF file. The old image is removed if nothing else uses it.
 
 Rotations are angles in degrees around the X, Y and Z axis of the build or the object that contains it, one after the
 other. They turn an object around its own origin, so its position stays. Scale and mirroring are kept as well.
@@ -221,7 +239,7 @@ other. They turn an object around its own origin, so its position stays. Scale a
 Links can be changed as well:
 
 - **Add**: drag the round handle on the right of a node to what should use it, or click both. An object can go to the
-  build, an assembly or a boolean shape, and colors and slices to a mesh.
+  build, an assembly or a boolean shape, colors and slices to a mesh, and a displacement to a displacement group.
 - **Replace**: drag a link to another node to use that instead. This changes all places that the link stands for, which
   keep their position.
 - **Remove**: click a link and press `Del`. The "✕" next to a place in the fields removes only that one.
@@ -239,13 +257,13 @@ In the 3D view and the tree, `Del` removes the selected items from the build, an
 else. The same buttons are below the details of the selection. The object itself stays in the file.
 
 What 3MF does not allow is refused with a reason, such as an object that would contain itself. Only the main model file
-can use objects of other ones. Links to textures, displacements and images cannot be changed yet.
+can use objects of other ones. Links to textures, and those from meshes to displacement groups, cannot be changed yet.
 
 `Ctrl+Z` and `Ctrl+Y` undo and redo changes. The arrows next to "Undo" and "Redo" list them all, with the latest first.
 Choosing one also undoes or redoes those above it.
 
 In JavaScript, use `fields(part, id, first, count)` of the `Loader`, and change the file with `set`, `connect`,
-`reconnect`, `disconnect`, `setCount`, `copyItems`, `removeItems`, `listImport`, `importObjects`, `removePlace`, `create`, `deleteNode` and `undo`. Then prepare the content again, and show it
+`reconnect`, `disconnect`, `setCount`, `copyItems`, `removeItems`, `listImport`, `importObjects`, `removePlace`, `create`, `replaceImage`, `deleteNode` and `undo`. Then prepare the content again, and show it
 with `update` of the `Viewer`, which keeps the camera and the section. In Rust, use `FieldPage::new`, `apply_change`, `import_objects` and
 `Camera::keep_view`.
 

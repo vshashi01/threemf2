@@ -10,6 +10,7 @@ mod camera;
 mod change;
 mod content;
 mod copies;
+mod displacement;
 mod edit;
 mod error;
 mod foreign;
@@ -47,7 +48,8 @@ pub use platform::{Platform, PlatformOrigin, PlatformShape};
 pub use problems::list_problems;
 pub use project::{Project, ProjectOrigin, ProjectPlatform, ProjectResource, ProjectSettings};
 pub use renderer::{
-    DirectionKind, Renderer, Section, Settings, SurfaceDirection, SurfacePoint, request_device,
+    DirectionKind, DisplacementView, Renderer, Section, Settings, SurfaceDirection, SurfacePoint,
+    request_device,
 };
 pub use save::{empty_package, list_losses, save_package};
 pub use scene_data::{SceneBounds, SceneBox, SceneData};

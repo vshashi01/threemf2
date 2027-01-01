@@ -22,7 +22,8 @@ use crate::edit::{find_model, places, resolve};
 use crate::layers::millimeters;
 use crate::{Error, NodeKey, Undo};
 
-const TEXTURE_TYPE: &str = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dtexture";
+pub(crate) const TEXTURE_TYPE: &str =
+    "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dtexture";
 
 /// Copies objects of another package into the root model, with everything that they use, such as components, colors,
 /// images and slices. Returns how to undo it, and how many items the build has got. Nothing changes if it is not possible.
@@ -367,7 +368,18 @@ impl Importer<'_, '_> {
         let Some(bytes) = bytes.or_else(|| image.map(|image| &image.data)) else {
             return problem(format!("the image {path} is missing in the other file"));
         };
-        let new = self.editor.add_image(self.source, path, bytes)?;
+        let types = self.source.relationships.values();
+        let mut types = types
+            .flat_map(|r| &r.relationships)
+            .filter(|relationship| relationship.target == *path)
+            .map(|relationship| &relationship.relationship_type);
+        let known = types.find(|t| matches!(t, RelationshipType::Unknown(_)));
+        let relationship_type = known.cloned();
+        let relationship_type =
+            relationship_type.unwrap_or_else(|| RelationshipType::Unknown(TEXTURE_TYPE.into()));
+        let new = self
+            .editor
+            .add_image(&None, path, bytes, relationship_type)?;
         self.images.insert(path.clone(), new.clone());
         Ok(new)
     }
@@ -426,14 +438,15 @@ impl Importer<'_, '_> {
 }
 
 impl Editor<'_> {
-    /// Adds an image that the root model uses, and returns its path.
-    fn add_image(
+    /// Adds an image that a model part uses, and returns its path. That is another one if `path` is taken.
+    pub(crate) fn add_image(
         &mut self,
-        source: &ThreemfPackage,
+        part: &Option<PathResource>,
         path: &PathResource,
         bytes: &[u8],
+        relationship_type: RelationshipType,
     ) -> Result<PathResource, Error> {
-        let file = self.root_relationships()?;
+        let file = self.relationships_file(part)?;
         let own = self.package.relationships.get(&file);
         // Another model part may use the same path, but a part can only be written for one of them
         let is_own = own.is_some_and(|own| own.relationships.iter().any(|r| r.target == *path));
@@ -453,15 +466,6 @@ impl Editor<'_> {
         let Some(Ok(new)) = free.map(PathResource::try_from) else {
             return problem(format!("there is no free path for the image {path}"));
         };
-
-        let types = source.relationships.values().flat_map(|r| &r.relationships);
-        let mut types = types
-            .filter(|relationship| relationship.target == *path)
-            .map(|relationship| &relationship.relationship_type);
-        let known = types.find(|t| matches!(t, RelationshipType::Unknown(_)));
-        let relationship_type = known.cloned();
-        let relationship_type =
-            relationship_type.unwrap_or_else(|| RelationshipType::Unknown(TEXTURE_TYPE.into()));
 
         let old = own.cloned();
         let mut relationships = old.clone().unwrap_or(Relationships {
@@ -492,17 +496,68 @@ impl Editor<'_> {
         Ok(new)
     }
 
-    /// Returns the path of the file with the relationships of the root model.
-    fn root_relationships(&self) -> Result<PathResource, Error> {
+    /// Removes an image that a model part does not use anymore. It stays if something else may need it.
+    pub(crate) fn remove_unused_image(
+        &mut self,
+        part: &Option<PathResource>,
+        path: &PathResource,
+    ) -> Result<(), Error> {
+        let uses = |model: &Model| {
+            let resources = &model.resources;
+            resources.texture2d.iter().any(|t| t.path == *path)
+                || resources.displacement2d.iter().any(|i| i.path == *path)
+        };
+        let is_used = find_model(self.package, part.as_ref()).is_none_or(uses);
+        // Files can leave the relationships of other model parts out
+        let is_used_elsewhere =
+            uses(&self.package.root) || self.package.sub_models.values().any(uses);
+        let file = self.relationships_file(part)?;
+        let Some(own) = self
+            .package
+            .relationships
+            .get_mut(&file)
+            .filter(|_| !is_used)
+        else {
+            return Ok(());
+        };
+        let old = own.clone();
+        let is_texture = |relationship: &Relationship| {
+            relationship.target == *path
+                && matches!(&relationship.relationship_type,
+                    RelationshipType::Unknown(text) if **text == *TEXTURE_TYPE)
+        };
+        own.relationships.retain(|r| !is_texture(r));
+        let mut others = self.package.relationships.values();
+        let is_needed =
+            is_used_elsewhere || others.any(|r| r.relationships.iter().any(|r| r.target == *path));
+        let bytes = match is_needed {
+            true => None,
+            false => self.package.unknown_parts.remove_entry(path),
+        };
+        self.undo.push(Box::new(move |package| {
+            package.unknown_parts.extend(bytes);
+            package.relationships.insert(file, old);
+        }));
+        Ok(())
+    }
+
+    /// Returns the path of the file with the relationships of a model part.
+    fn relationships_file(&self, part: &Option<PathResource>) -> Result<PathResource, Error> {
+        let file = |part: &PathResource| {
+            let (folder, name) = part.as_str().rsplit_once('/')?;
+            PathResource::try_from(format!("{folder}/_rels/{name}.rels")).ok()
+        };
+        if let Some(part) = part {
+            return file(part).map_or_else(|| problem("its model file has no valid path"), Ok);
+        }
         let files = self.package.relationships.iter();
         let mut root = files
             .filter(|(file, _)| file.as_str() == "/_rels/.rels")
             .flat_map(|(_, relationships)| &relationships.relationships)
             .filter(|relationship| relationship.relationship_type == RelationshipType::Model);
-        let path = root.next().and_then(|relationship| {
-            let (folder, name) = relationship.target.as_str().rsplit_once('/')?;
-            PathResource::try_from(format!("{folder}/_rels/{name}.rels")).ok()
-        });
+        let path = root
+            .next()
+            .and_then(|relationship| file(&relationship.target));
         path.map_or_else(|| problem("the file does not name its main model"), Ok)
     }
 

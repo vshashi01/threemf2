@@ -17,6 +17,7 @@ pub mod parts {
     pub use crate::beam_lattice::{Beam, Cap, Shape};
     pub use crate::boolean::{Base, BooleanSolid, Operand};
     pub use crate::bvh::{Aabb, Bvh, Node};
+    pub use crate::height_map::{DisplacedCorner, DisplacedTriangle, Displacement, HeightMap};
     pub use crate::materials::{ColorKind, Group, MeshPaint, Paint, Palette};
     pub use crate::scene::{
         BooleanEntry, ImplicitEntry, Lattice, LatticeClip, MeshEntry, NodeRole, SceneMesh,
@@ -35,6 +36,8 @@ mod camera;
 mod clipped;
 mod displacement;
 mod euc;
+#[cfg(feature = "scene-parts")]
+mod height_map;
 mod implicit;
 mod lighting;
 mod march;

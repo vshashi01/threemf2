@@ -497,8 +497,31 @@ const nodeFields = createNodeFields(element("graph-fields"), {
     const note = { text: "Remove a place", place: group };
     edit((source) => source.edit({ method: "removePlace", values: [part, id, key], note }));
   },
+  replaceImage: () => element("image-file").click(),
   turn: showFields,
 });
+element("image-file").addEventListener("change", ({ target }) => {
+  if (target.files[0]) replaceImage(target.files[0]);
+  // The same file can be chosen again
+  target.value = "";
+});
+
+const isDisplacementImage = (node) => node?.description === "displacement image";
+
+/// Lets the chosen displacement use the image in a file.
+async function replaceImage(file) {
+  const index = graphView.chosen();
+  const node = index === undefined ? undefined : graphView.node(index);
+  if (!isDisplacementImage(node)) return;
+  const values = partAndId(index);
+  const note = { text: `Image: ${file.name}`, place: node.name };
+  await edit(async (source) => {
+    // The history needs it again after a restart, when the file may have changed
+    const copy = new Blob([await file.arrayBuffer()]);
+    return source.edit({ method: "replaceImage", values: [...values, file.name, copy], note });
+  });
+}
+
 // The node and page of the fields, and whether the view is about to be updated
 let shownFields = { index: undefined, first: 0 };
 let isRefreshing = false;
@@ -516,13 +539,19 @@ async function showFields(first = 0) {
     return;
   }
   const node = index === undefined ? undefined : graphView.node(index);
-  const isResource = node && ["build", "object", "colors"].includes(node.kind);
+  const isResource = node && ["build", "object", "colors", "image"].includes(node.kind);
   if (!isResource || !source) {
     nodeFields.show();
     return;
   }
   try {
     const page = await source.call("fields", node.part, node.id, first, PAGE_SIZE);
+    if (isDisplacementImage(node) && shownFields === request) {
+      const link = graphView.inputs(index).find(({ role }) => role === "image");
+      const path = link ? graphView.node(link.source).name : "";
+      const image = { group: "", label: "Image", kind: "image", value: path.split("/").at(-1), part: node.part, id: node.id, key: "image" };
+      page.fields.unshift(image);
+    }
     // Something else was chosen in the meantime
     if (shownFields === request) nodeFields.show(page, unit, first);
   } catch {
@@ -1179,6 +1208,7 @@ function showTree(keepsView) {
   const before = nodes;
   element("supports-label").hidden = !viewer.hasSupports();
   element("open-edges-label").hidden = !viewer.hasOpenEdges();
+  showDisplacementNotes();
   nodes = viewer.tree();
   // Where the nodes inside of each one end
   const open = [];
@@ -1812,6 +1842,36 @@ for (const [id, set] of [
 
 element("see-through").addEventListener("click", toggleSeeThrough);
 
+// ---- Displacements
+
+const displacementViews = [...document.querySelectorAll("[name=displacement]")];
+const displacementView = () => displacementViews.find((input) => input.checked).value;
+
+/// Shows what is only for files with displaced surfaces.
+function showDisplacementNotes() {
+  const isDisplaced = viewer.hasDisplacement();
+  element("displacement-options").hidden = !isDisplaced;
+  element("section-displaced").hidden =
+    !isDisplaced || !element("section-filled").checked || displacementView() !== "shape";
+}
+
+try {
+  const view = localStorage.getItem("displacement");
+  for (const input of displacementViews) if (input.value === view) input.checked = true;
+} catch {
+  // Nothing was stored
+}
+change((viewer) => viewer.setDisplacement(displacementView()));
+element("displacement-options").addEventListener("change", ({ target }) => {
+  change((viewer) => viewer.setDisplacement(target.value));
+  showDisplacementNotes();
+  try {
+    localStorage.setItem("displacement", target.value);
+  } catch {
+    // It is only used until the page is closed then
+  }
+});
+
 // ---- The scale
 
 const scaleRuler = createScaleRuler(element("scale-ruler"));
@@ -2171,6 +2231,7 @@ element("section-position").addEventListener("input", ({ target }) => {
 element("section-flip").addEventListener("change", updateSection);
 element("section-filled").addEventListener("change", ({ target }) => {
   change((viewer) => viewer.setSectionFilled(target.checked));
+  showDisplacementNotes();
 });
 
 // ---- The unit
