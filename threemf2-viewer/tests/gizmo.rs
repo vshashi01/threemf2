@@ -8,6 +8,7 @@ use threemf2::model::builder::{ModelBuilder, ObjectId};
 use threemf2::model::domain::boolean::BooleanOperation;
 use threemf2::model::domain::model::Unit;
 use threemf2::model::domain::transform::Transform;
+use threemf2::model::domain::types::OptionalResourceId;
 use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2_viewer::{
@@ -115,6 +116,36 @@ fn test_places_of_nodes() {
     let inside = inside.map(|(id, name, _)| (id, name, 1));
     assert_eq!(place_names(&content)[0], (None, "", 0));
     assert_eq!(place_names(&content)[1..], inside);
+}
+
+#[test]
+fn test_places_that_cannot_change() {
+    let mut package = package();
+    let locks = |package: &ThreemfPackage| {
+        let content = Content::from_build(package).unwrap();
+        let places = content.details.into_iter().map(|node| {
+            let place = node.place.unwrap();
+            let upright = place.upright_for.is_some();
+            (place.locked_by.is_some(), upright, place.is_built)
+        });
+        places.collect::<Vec<_>>()
+    };
+    assert_eq!(locks(&package), [(false, false, false); 11]);
+
+    // The slices do not matter for what is shown here
+    let assembly = package.root.resources.object.last_mut().unwrap();
+    assembly.slicestackid = OptionalResourceId::new(99);
+    let item = (false, true, false);
+    let inside = (true, false, false);
+    let mut expected = vec![(false, false, false)];
+    for _ in 0..2 {
+        expected.push(item);
+        expected.extend([inside; 4]);
+    }
+    assert_eq!(locks(&package), expected);
+
+    package.root.build.toolpathid = OptionalResourceId::new(98);
+    assert!(locks(&package).iter().all(|(_, _, is_built)| *is_built));
 }
 
 /// Returns the box of a node in the coordinates of the file, and a camera.

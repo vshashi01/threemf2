@@ -448,3 +448,24 @@ fn test_textures_can_be_added_and_linked() {
     assert_eq!(images(&package).len(), before + 1);
     check_saved(&package);
 }
+
+#[test]
+fn test_displaced_objects_keep_their_type() {
+    let mut package = package();
+    let mut set = |value: &str| {
+        let key = FieldKey {
+            part: None,
+            id: Some(MESH),
+            name: "type".into(),
+        };
+        let value = value.to_string();
+        let change = Change::Set { key, value };
+        let result = apply_change(&mut package, &change, "");
+        result.map(|_| ()).map_err(|error| error.to_string())
+    };
+    for value in ["support", "solidsupport", "surface"] {
+        let text = set(value).unwrap_err();
+        assert!(text.contains("displacement"), "{value}: {text}");
+    }
+    set("model").unwrap();
+}

@@ -14,8 +14,8 @@ use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2::threemf_namespaces::ThreemfNamespace;
 use threemf2_viewer::{
-    Change, Content, FieldKey, FieldPage, Graph, LinkKey, NewNode, NodeKey, Undo, apply_change,
-    save_package,
+    Change, Content, FieldKey, FieldPage, Graph, ImportItems, LinkKey, NewNode, NodeKey, Undo,
+    apply_change, import_objects, save_package,
 };
 
 const PART: &str = "/3D/part.model";
@@ -469,6 +469,177 @@ fn test_slices_can_be_changed() {
     assert_eq!(inputs(&package, MESH), [""; 0]);
 }
 
+fn set_place(id: impl Into<Option<u32>>, name: &str, value: &str) -> Change {
+    Change::Set {
+        key: FieldKey {
+            part: None,
+            id: id.into(),
+            name: name.into(),
+        },
+        value: value.into(),
+    }
+}
+
+#[test]
+fn test_every_object_can_have_slices() {
+    let mut package = package();
+    for id in [MESH, SHAPE, ASSEMBLY, LATTICE] {
+        apply(&mut package, &connect(SLICES, id));
+        let slices = format!("slices: Slices {SLICES} × 1");
+        assert!(inputs(&package, id).contains(&slices));
+        apply(
+            &mut package,
+            &Change::Disconnect(link(SLICES, id, "slices")),
+        );
+    }
+}
+
+#[test]
+fn test_slices_keep_objects_upright() {
+    let mut package = package();
+    // The build has the outer assembly, the mesh, and the outer assembly again
+    apply(&mut package, &connect(SLICES, ASSEMBLY));
+    for tilt in [
+        set_place(None, "item.0.rotation", "30 0 0"),
+        set_place(None, "item.2.rotation", "0 180 0"),
+        set_place(OUTER, "component.0.rotation", "0 30 0"),
+    ] {
+        let text = error(&mut package, &tilt);
+        assert!(text.contains("only be turned around Z"), "{text}");
+    }
+    apply(&mut package, &set_place(None, "item.0.rotation", "0 0 30"));
+    apply(&mut package, &set_place(None, "item.0.position", "5 6 7"));
+    // Others can be tilted, but get no slices then
+    apply(&mut package, &set_place(None, "item.1.rotation", "30 0 0"));
+    let text = error(&mut package, &connect(SLICES, MESH));
+    assert!(text.contains("Mesh is tilted"), "{text}");
+    let higher = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0];
+    package.root.build.item[1].transform = Some(Transform(higher));
+    let text = error(&mut package, &connect(SLICES, MESH));
+    assert!(text.contains("scaled in height"), "{text}");
+
+    apply(
+        &mut package,
+        &Change::Disconnect(link(SLICES, ASSEMBLY, "slices")),
+    );
+    apply(&mut package, &set_place(None, "item.0.rotation", "30 0 0"));
+}
+
+#[test]
+fn test_sliced_objects_are_saved_with_exact_zeros() {
+    let mut package = package();
+    apply(&mut package, &connect(SLICES, MESH));
+    // Those are what turning around Z can lead to
+    let turned = "0 1 -0 -1 0 -1e-17 -0 -0 0.9999999999999999";
+    let turn = set_place(None, "item.1.rotation", turned);
+    apply_change(&mut package, &turn, UUID).unwrap();
+    let file = save_package(&package).unwrap();
+    let saved = ThreemfPackage::from_reader(Cursor::new(file), true).unwrap();
+    let Transform(values) = saved.root.build.item[1].transform.as_ref().unwrap();
+    let exact = [0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0f64];
+    assert_eq!(values[..9], exact);
+    for i in [2, 5, 6, 7] {
+        assert!(values[i].is_sign_positive(), "{values:?}");
+    }
+
+    // It can be moved in all directions
+    let change = set_place(None, "item.1.position", "1 2 3");
+    apply(&mut package, &change);
+}
+
+#[test]
+fn test_slices_keep_what_an_object_is_made_of() {
+    let mut package = package();
+    apply(&mut package, &connect(SLICES, ASSEMBLY));
+    let changes = [
+        connect(MESH, ASSEMBLY),
+        reconnect(link(MESH, ASSEMBLY, "component"), PAINTED),
+        Change::Disconnect(link(SHAPE, ASSEMBLY, "component")),
+        place(ASSEMBLY, "component.0.position"),
+        set_place(ASSEMBLY, "component.0.position", "1 2 3"),
+        // Also of what is inside
+        connect(PAINTED, SHAPE),
+        set_place(SHAPE, "operand.0.position", "1 2 3"),
+        set_place(SHAPE, "operation", "union"),
+        Change::Delete(node(SHAPE)),
+    ];
+    for change in &changes {
+        let text = error(&mut package, change);
+        assert!(text.contains("has slices"), "{change:?}: {text}");
+    }
+    // These do not change the shape
+    apply(&mut package, &set_place(ASSEMBLY, "name", "Other"));
+    apply(&mut package, &connect(RED, MESH));
+    apply(&mut package, &connect(ASSEMBLY, None));
+    apply(&mut package, &connect(MESH, OUTER));
+
+    apply(
+        &mut package,
+        &Change::Disconnect(link(SLICES, ASSEMBLY, "slices")),
+    );
+    for change in &changes[..2] {
+        apply(&mut package, change);
+    }
+}
+
+#[test]
+fn test_toolpaths_keep_the_build() {
+    const TOOLPATH: u32 = 30;
+    let mut model = ModelBuilder::new(Unit::Millimeter, true);
+    model.make_production_extension_required().unwrap();
+    let toolpath = model.add_toolpath_resource(|toolpath| {
+        toolpath
+            .uuid(UUID)
+            .unit_factor(0.01)
+            .add_profile(UUID, "contour", |_| {});
+        Ok(())
+    });
+    toolpath.unwrap();
+    model.add_build(Some(UUID.into())).unwrap();
+    let mut toolpath = model.build().unwrap().resources.toolpathresource.remove(0);
+    toolpath.id = TOOLPATH;
+    let mut package = package();
+    package.root.resources.toolpathresource.push(toolpath);
+    apply(&mut package, &connect(TOOLPATH, None));
+
+    let changes = [
+        set_place(None, "item.0.position", "1 2 3"),
+        set_place(None, "item.0.rotation", "0 0 30"),
+        set_place(SHAPE, "operand.0.position", "1 2 3"),
+        set_place(ASSEMBLY, "type", "support"),
+        connect(PAINTED, None),
+        connect(SLICES, MESH),
+        Change::RemoveItems(vec![1]),
+        Change::CopyItems(vec![1]),
+        Change::Delete(node(OUTER)),
+    ];
+    for change in &changes {
+        let text = error(&mut package, change);
+        assert!(text.contains("toolpaths"), "{change:?}: {text}");
+    }
+    let source = self::package();
+    for (items, is_possible) in [(ImportItems::One, false), (ImportItems::None, true)] {
+        let before = package.root.clone();
+        let result = import_objects(&mut package, &source, &[node(MESH)], &[], items, UUID);
+        assert_eq!(result.is_ok(), is_possible);
+        assert_eq!(package.root == before, !is_possible);
+        if let Ok(imported) = result {
+            imported.undo.apply(&mut package);
+        }
+    }
+
+    // Names, colors and what is not in the build do not matter
+    apply(&mut package, &set_place(MESH, "name", "Other"));
+    apply(&mut package, &connect(RED, MESH));
+    apply(&mut package, &connect(SLICES, PAINTED));
+
+    apply(
+        &mut package,
+        &Change::Disconnect(link(TOOLPATH, None, "toolpath")),
+    );
+    apply(&mut package, &changes[0]);
+}
+
 #[test]
 fn test_nodes_can_be_created() {
     let mut package = package();
@@ -563,7 +734,7 @@ fn test_wrong_links_change_nothing() {
         ),
         (connect(SHAPE, MESH), "a mesh cannot contain"),
         (connect(RED, ASSEMBLY), "only meshes have colors"),
-        (connect(SLICES, ASSEMBLY), "only meshes can have slices"),
+        (connect(SLICES, RED), "cannot be linked"),
         (connect(RED, None), "cannot be linked"),
         (connect(99, None), "missing"),
         (from_part, "a mesh cannot contain"),

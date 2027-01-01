@@ -6,6 +6,7 @@ use image::{DynamicImage, GrayImage, ImageFormat};
 use pretty_assertions::assert_eq;
 use threemf2::model::domain::model::Unit;
 use threemf2::model::domain::object::{Object, ObjectKind};
+use threemf2::model::domain::types::OptionalResourceId;
 use threemf2::package::ThreemfPackage;
 use threemf2_viewer::{
     Change, CompanionFile, Content, FieldKey, ImportItems, LinkKey, NewNode, NodeKey, ObjectInfo,
@@ -313,6 +314,44 @@ fn first(project: &Project) -> (f64, String) {
     let largest = mesh(object).vertices.vertex.iter().map(|v| v.x.value());
     let name = object.name.clone().unwrap_or_default().to_string();
     (largest.fold(0.0, f64::max), name)
+}
+
+#[test]
+fn test_slices_and_toolpaths_keep_the_old_version() {
+    let mut project = project();
+    let id = project.add_resource("part v1.stl", stl(10.0)).unwrap();
+    let part = take(&mut project, id, 0);
+    let create = Change::Create {
+        node: NewNode::Assembly,
+        from: node(part),
+    };
+    let assembly = change(&mut project, create).unwrap();
+    let object = |project: &mut Project, id: u32| {
+        let mut objects = project.content.root.resources.object.iter_mut();
+        objects.position(|object| object.id == id).unwrap()
+    };
+    let index = object(&mut project, assembly);
+    let objects = &mut project.content.root.resources.object;
+    objects[index].slicestackid = OptionalResourceId::new(99);
+    let replaced = replace(&mut project, "part v2.stl", stl(12.0).into()).unwrap();
+    assert!(
+        replaced.warnings[0].contains("has slices"),
+        "{:?}",
+        replaced.warnings
+    );
+    assert!(replaced.updated.is_empty());
+
+    let mut project = self::project();
+    let id = project.add_resource("part v1.stl", stl(10.0)).unwrap();
+    take(&mut project, id, 0);
+    project.content.root.build.toolpathid = OptionalResourceId::new(98);
+    let replaced = replace(&mut project, "part v2.stl", stl(12.0).into()).unwrap();
+    assert!(
+        replaced.warnings[0].contains("toolpaths"),
+        "{:?}",
+        replaced.warnings
+    );
+    assert_eq!(first(&project).0, 10.0);
 }
 
 #[test]

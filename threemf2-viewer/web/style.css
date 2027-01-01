@@ -551,6 +551,7 @@ canvas.measures { cursor: crosshair; }
 .gizmo-handle { pointer-events: stroke; cursor: grab; touch-action: none; fill: none; stroke-linejoin: round; }
 .gizmo-across { pointer-events: all; }
 .gizmo-handle.grabbed { cursor: grabbing; }
+.gizmo-handle.refused { opacity: 0.35; cursor: not-allowed; }
 .waits .gizmo-handle { pointer-events: none; opacity: 0.5; }
 .gizmo-x { --axis: #e8453c; }
 .gizmo-y { --axis: #35a53a; }

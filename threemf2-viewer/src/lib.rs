@@ -17,6 +17,7 @@ mod foreign;
 mod gizmo;
 mod graph;
 mod import;
+mod layer_rules;
 mod layers;
 mod mesh_file;
 mod objects;

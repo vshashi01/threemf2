@@ -12,6 +12,7 @@ use crate::change::{Editor, new_texture, problem, undo_failed};
 use crate::copies::object_size;
 use crate::edit::find_model;
 use crate::import::import;
+use crate::layer_rules::{LayerGuard, LayeredObjects};
 use crate::mesh_file::file_stem;
 use crate::{
     Error, Graph, ImportItems, NodeKey, ObjectCopy, ObjectInfo, Undo, empty_package,
@@ -43,6 +44,8 @@ struct Pair {
     name: String,
     /// Nothing of it has to be replaced.
     is_same: bool,
+    /// The old and the new object, until they are compared with the one in the package.
+    closures: Option<(Result<Closure, Error>, Result<Closure, Error>)>,
     edit: Edit,
 }
 
@@ -116,9 +119,44 @@ fn replace(
             new: other,
             name: name(copy),
             is_same: false,
+            closures: None,
             edit: Edit::default(),
         });
     }
+
+    let unit = editor.package.root.unit.clone();
+    let unit = unit.unwrap_or(Unit::Millimeter);
+    for pair in &mut pairs {
+        let old = Closure::new(source, &pair.old.part, pair.old.id, &unit);
+        let new = Closure::new(new_source, &pair.new.part, pair.new.id, &unit);
+        pair.is_same = matches!((&old, &new), (Ok(old), Ok(new)) if old.equals(new));
+        pair.closures = (!pair.is_same).then_some((old, new));
+    }
+
+    // Slices of something around an object would not match a new version of it
+    let slices = LayeredObjects::new(editor.package);
+    let changed = pairs.iter().filter(|pair| !pair.is_same);
+    let replaced = changed.map(|pair| (None, pair.old.copy)).collect();
+    pairs.retain(|pair| {
+        if !pair.is_same && slices.is_in_build(&(None, pair.old.copy)) {
+            warnings.push(format!(
+                "{} stays as it is, because the build has toolpaths, which would not match anymore. Remove their link to \
+                 the build first to replace it",
+                pair.name
+            ));
+            return false;
+        }
+        let container = slices.container_of(&(None, pair.old.copy), &replaced);
+        let Some(container) = container.filter(|_| !pair.is_same) else {
+            return true;
+        };
+        warnings.push(format!(
+            "{} stays as it is, because {container} contains it and has slices, which would not match anymore. Remove \
+             their link first to replace it",
+            pair.name
+        ));
+        false
+    });
 
     // Those that do not fit stay as they are, which can be a reason for others that they use
     let users = |id: ResourceId, pairs: &[Pair]| -> Vec<(&'static str, String)> {
@@ -162,16 +200,11 @@ fn replace(
         }
     }
 
-    let unit = editor.package.root.unit.clone();
-    let unit = unit.unwrap_or(Unit::Millimeter);
     let mut kept_sizes = Vec::new();
     for pair in &mut pairs {
-        let old = Closure::new(source, &pair.old.part, pair.old.id, &unit);
-        let new = Closure::new(new_source, &pair.new.part, pair.new.id, &unit);
-        pair.is_same = matches!((&old, &new), (Ok(old), Ok(new)) if old.equals(new));
-        if pair.is_same {
+        let Some((old, new)) = pair.closures.take() else {
             continue;
-        }
+        };
         let current = Closure::new(editor.package, &None, pair.old.copy, &unit);
         pair.edit = match (old, new, current) {
             (Ok(old), Ok(new), Ok(current)) => Edit::find(old, &new, current),
@@ -554,6 +587,7 @@ pub(crate) fn replace_images(
         Some(node.name.clone())
     });
     let updated = updated.collect();
+    let slices = LayerGuard::new(package);
     let mut editor = Editor {
         package,
         undo: Vec::new(),
@@ -563,6 +597,9 @@ pub(crate) fn replace_images(
         if let Err(error) = editor.replace_image(user, name, new) {
             return undo_failed(editor, error);
         }
+    }
+    if let Err(error) = slices.check(editor.package) {
+        return undo_failed(editor, error);
     }
     Ok(Replacement {
         undo: Undo(editor.undo),

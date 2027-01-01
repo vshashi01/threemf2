@@ -280,6 +280,24 @@ pub fn set_field(
             return problem("objects of the type \"other\" cannot be in the build");
         }
     }
+    if key.name == "type" && !matches!(value, "" | "model") {
+        let used = (key.part.clone(), key.id);
+        let is_in_shape = places(package).any(|place| {
+            let is_shape = place.name == "base" || place.name.starts_with("operand.");
+            is_shape && (place.used.0, Some(place.used.1)) == used
+        });
+        if is_in_shape {
+            return problem(
+                "a boolean shape uses this object, and can only use those of the type \"model\"",
+            );
+        }
+        let model = find_model(package, key.part.as_ref());
+        let mut objects = model.into_iter().flat_map(|model| &model.resources.object);
+        let object = objects.find(|object| Some(object.id) == key.id);
+        if object.is_some_and(|object| object.get_displacement_mesh().is_some()) {
+            return problem("objects with a displacement have to be of the type \"model\"");
+        }
+    }
     if key.name == "pindex" {
         let model = find_model(package, key.part.as_ref());
         let count = model.and_then(|model| {

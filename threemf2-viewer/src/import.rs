@@ -19,6 +19,7 @@ use threemf2::threemf_namespaces::ThreemfNamespace;
 use crate::change::{BUILD, Editor, items, next_uuid, problem, undo_failed, visit_colors};
 use crate::copies::{moved, place_copies};
 use crate::edit::{find_model, places, resolve};
+use crate::layer_rules::LayerGuard;
 use crate::layers::millimeters;
 use crate::{Error, NodeKey, Undo, list_objects};
 
@@ -67,12 +68,14 @@ pub fn import_objects(
     items: ImportItems,
     uuid: &str,
 ) -> Result<Imported, Error> {
+    let layers = LayerGuard::new(package);
     let mut editor = Editor {
         package,
         undo: Vec::new(),
         uuid,
     };
-    match import(&mut editor, source, objects, known, &[], items) {
+    let imported = import(&mut editor, source, objects, known, &[], items);
+    match imported.and_then(|imported| layers.check(editor.package).map(|()| imported)) {
         Ok((item_count, copies)) => Ok(Imported {
             undo: Undo(editor.undo),
             item_count,

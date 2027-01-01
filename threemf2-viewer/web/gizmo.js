@@ -28,7 +28,8 @@ export function describeDrag({ amount, axes, degrees }, unit) {
 ///
 /// `drag` is called with `{ handle, points, isRound, turnsEach }` while one moves, as `Viewer.dragGizmo` takes them. Then follows
 /// either `drop` or `cancel`. Call `update` after the selection, the camera or what was dragged changed.
-export function createGizmo(element, { drag, drop, cancel }) {
+/// `refuse` is called instead if someone tries to tilt something that has to stay upright.
+export function createGizmo(element, { drag, drop, cancel, refuse }) {
   const drawing = svg("svg", "ruler-drawing");
   const box = svg("path", "gizmo-box");
   drawing.append(box);
@@ -49,6 +50,8 @@ export function createGizmo(element, { drag, drop, cancel }) {
   // `{ handle, from }` while one is dragged
   let grabbed;
   let isWaiting = false;
+  // Nothing can turn around X or Y because of slices
+  let isUpright = false;
 
   const place = (event) => {
     const { left, top, width, height } = element.getBoundingClientRect();
@@ -64,7 +67,7 @@ export function createGizmo(element, { drag, drop, cancel }) {
     const [kind, axis] = handle.split("-");
     const shape = svg("g", `gizmo-handle gizmo-${kind} axis-${axis}`.replace("axis-", "gizmo-"));
     const title = svg("title", "");
-    title.textContent = `${TITLES[kind](axis.toUpperCase())}\n${STEPS}`;
+    const tilts = kind === "turn" && axis !== "z";
     // The widest line is invisible, and only easier to hit
     const lines = ["gizmo-hit", "gizmo-casing", "gizmo-line"].map((name) => svg("path", name));
     const head = svg("path", "gizmo-head");
@@ -73,6 +76,10 @@ export function createGizmo(element, { drag, drop, cancel }) {
       // Nothing loses the focus
       event.preventDefault();
       if (event.button !== 0 || grabbed || isWaiting) return;
+      if (isUpright && tilts) {
+        refuse();
+        return;
+      }
       shape.setPointerCapture(event.pointerId);
       shape.classList.add("grabbed");
       grabbed = { shape, handle, from: place(event) };
@@ -85,7 +92,13 @@ export function createGizmo(element, { drag, drop, cancel }) {
     shape.addEventListener("pointerup", () => grabbed?.shape === shape && release(drop));
     shape.addEventListener("pointercancel", () => grabbed?.shape === shape && release(cancel));
     drawing.append(shape);
-    return { handle, shape, lines, head };
+    const describe = () => {
+      const isRefused = isUpright && tilts;
+      shape.classList.toggle("refused", isRefused);
+      const text = `${TITLES[kind](axis.toUpperCase())}\n${isRefused ? "Not possible with slices" : STEPS}`;
+      if (title.textContent !== text) title.textContent = text;
+    };
+    return { handle, shape, lines, head, describe };
   });
   drawing.addEventListener("contextmenu", (event) => event.preventDefault());
   // Before all others, as nothing else can change until it is done
@@ -105,6 +118,8 @@ export function createGizmo(element, { drag, drop, cancel }) {
     update: (shown, { hintText, result, remarks, waits, unit }) => {
       if (element.hidden) return;
       isWaiting = waits;
+      isUpright = Boolean(shown?.uprightFor);
+      for (const { describe } of shapes) describe();
       drawing.classList.toggle("waits", waits);
       hint.textContent = shown ? "" : hintText;
       drawing.style.display = shown ? "" : "none";

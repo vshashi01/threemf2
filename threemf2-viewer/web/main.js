@@ -66,6 +66,13 @@ const messageText = () => element("message-text").textContent;
 
 const RELOAD = { name: "Reload the page", run: () => location.reload() };
 const CLOSE = { name: "Close", run: () => showMessage("") };
+const SHOW_NODES = {
+  name: "Show the nodes",
+  run: () => {
+    showMessage("");
+    if (element("graph").hidden) element("graph-toggle").click();
+  },
+};
 
 /// Changes something in the view, and draws it again.
 function change(apply) {
@@ -605,7 +612,12 @@ async function edit(apply, isVisible = true) {
     changeCount += 1;
   } catch (error) {
     if (source !== from) return;
-    if (isVisible) element("edit-error").textContent = `Not changed: ${error.message ?? error}`;
+    if (isVisible) {
+      const text = `Not changed: ${error.message ?? error}`;
+      element("edit-error").textContent = text;
+      // Otherwise it is only in the Nodes view
+      if (element("graph").hidden) showMessage(text, true, CLOSE);
+    }
   }
   updateHistory();
   // Also shows the value from before if the new one was refused
@@ -1638,6 +1650,9 @@ function showDetails(viewer) {
   }
 }
 
+// It would cover most of a small view
+if (matchMedia("(max-width: 700px)").matches) element("details").open = false;
+
 /// Makes the selection see-through, or solid if it is see-through already. Without a selection, this
 /// applies to everything.
 function toggleSeeThrough() {
@@ -2652,7 +2667,19 @@ const gizmo = createGizmo(element("gizmo"), {
     keepDrag(viewer);
   }),
   cancel: () => change(endDrag),
+  refuse: () => {
+    const name = viewer.gizmo(canvas.clientWidth, canvas.clientHeight)?.uprightFor;
+    if (!name) return;
+    const text = `${name} has slices, so it can only be turned around Z. To tilt it, remove the link from its slices first.`;
+    showMessage(text, false, SHOW_NODES);
+  },
 });
+
+/// Returns why nothing can change what `viewer.gizmo` returns, or nothing if it can.
+function whyLocked({ isBuilt, lockedBy }) {
+  if (isBuilt) return "The build has toolpaths, which only fit it as it is. To change it, remove their link to the build in the Nodes view";
+  if (lockedBy) return `${lockedBy} has slices that show it as a whole. To change its parts, remove the link from the slices in the Nodes view`;
+}
 
 function applyDrag(viewer) {
   if (!dragged) return;
@@ -2699,9 +2726,12 @@ function updateGizmo() {
   if (!isVisible) return;
   const waits = changeCount !== shownCount;
   if (!waits && !gizmo.isGrabbed() && !dragged) dragResult = undefined;
-  const shown = viewer.gizmo(canvas.clientWidth, canvas.clientHeight);
+  const found = viewer.gizmo(canvas.clientWidth, canvas.clientHeight);
+  const locked = found && whyLocked(found);
+  const shown = locked ? undefined : found;
   let hintText = "";
-  if (selected.size > 1) hintText = "To move things together, select items of the build, or parts of the same assembly";
+  if (locked) hintText = locked;
+  else if (selected.size > 1) hintText = "To move things together, select items of the build, or parts of the same assembly";
   else if (selected.size === 1) hintText = "This has no position of its own. Select a part of it, or show the build";
   else if (nodes.length > 0) hintText = "Select something to move it";
   const remarks = [];

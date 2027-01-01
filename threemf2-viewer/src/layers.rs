@@ -638,7 +638,7 @@ fn add_bottoms(stack: &SliceStack) -> Vec<(f64, &Slice)> {
 }
 
 /// Returns true if slices stay flat with a transform, and in the same order.
-fn is_upright(transform: &DMat4) -> bool {
+pub(crate) fn is_upright(transform: &DMat4) -> bool {
     let [x, y, z] = [transform.x_axis, transform.y_axis, transform.z_axis];
     let tilt = [x.z, y.z, z.x, z.y];
     let size = z.truncate().length();

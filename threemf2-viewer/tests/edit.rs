@@ -174,6 +174,8 @@ fn test_every_field_can_be_changed_and_restored() {
         for (i, field) in read(&package).into_iter().enumerate() {
             let value = match field.kind {
                 FieldKind::Text => "New",
+                // The boolean shape needs it as it is
+                FieldKind::ObjectType if id == Some(MESH) => "model",
                 FieldKind::ObjectType => "support",
                 FieldKind::Operation => "intersection",
                 FieldKind::ColorNumber => "1",
@@ -254,6 +256,8 @@ fn test_wrong_values_change_nothing() {
         (Some(MESH), "type", "unknown"),
         // It is in the build
         (Some(MESH), "type", "other"),
+        // The boolean shape uses it
+        (Some(MESH), "type", "support"),
         (Some(MESH), "component.0.position", "1 2 3"),
         (Some(MATERIALS), "base.0.color", "red"),
         (Some(MATERIALS), "base.0.name", " "),
