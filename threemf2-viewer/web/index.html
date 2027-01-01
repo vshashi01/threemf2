@@ -55,6 +55,7 @@
   <select id="mode" aria-label="What to show" disabled title="What to show&#10;The finished build, a single object as it is stored, slices or toolpaths">
     <option value="build">Build: final result</option>
     <option value="objects">Objects: as stored</option>
+    <option value="resource" hidden>Preview of a resource</option>
     <option value="slices">Slices</option>
     <option value="toolpaths">Toolpaths</option>
   </select>
@@ -80,6 +81,11 @@
 <form id="file-menu" class="menu steps" popover aria-label="Save">
   <button id="save-project-as" type="button" title="Saves a project file under a new name, and continues with it"><span>Save project as…</span><span>Keeps the imported files and settings</span></button>
   <button id="export-file" type="button" title="Saves a 3MF file for slicers and other programs"><span>Export 3MF…</span><span>The finished file for slicers and other programs</span></button>
+</form>
+<form id="resource-menu" class="menu" popover aria-label="Resource">
+  <button type="button" value="rename" title="Only changes the name in the list">Rename…</button>
+  <button type="button" value="download" title="Saves the file unchanged">Download</button>
+  <button type="button" value="remove" title="What you took from it stays">Remove</button>
 </form>
 <form id="view-menu" class="menu" popover aria-label="Look from">
   <button type="button" value="120,30" title="Looks from the front right, a bit from above">Default</button>
@@ -122,6 +128,7 @@
 </form>
 <form id="graph-new-menu" class="menu steps" popover aria-label="Add a node">
   <button type="button" value="material" title="Adds a material with one color"><span>Material</span><span>Drag it to a mesh to use its color</span></button>
+  <button type="button" value="colors" title="Adds a color without a name"><span>Color</span><span>Drag it to a mesh to use it</span></button>
   <button type="button" value="assembly" title="Adds an assembly that contains the chosen object"><span>Assembly</span><span></span></button>
   <button type="button" value="boolean" title="Adds a boolean shape with the chosen mesh as its base and operand"><span>Boolean shape</span><span></span></button>
 </form>
@@ -135,8 +142,16 @@
 </form>
 <main>
   <aside id="tree-panel">
-    <button id="tree-toggle" aria-controls="tree" aria-expanded="true" title="Hide the objects"><span aria-hidden="true"></span><b>Objects</b></button>
+    <button id="tree-toggle" aria-controls="tree" aria-expanded="true" title="Hide the objects and resources"><span aria-hidden="true"></span><b>Objects</b></button>
     <nav id="tree" aria-label="Objects"></nav>
+    <section id="resource-panel" aria-label="Resources">
+      <div>
+        <button id="resources-toggle" aria-controls="resources" aria-expanded="true"><span aria-hidden="true"></span><b>Resources</b></button>
+        <button id="resource-add" title="Add&#10;Adds 3MF files to take objects from, or PNG and JPEG images for textures. Nothing uses them yet">+ Add</button>
+        <input id="resource-files" type="file" accept=".3mf,.png,.jpg,.jpeg" multiple hidden>
+      </div>
+      <ul id="resources"></ul>
+    </section>
   </aside>
   <div id="content">
   <div id="view-row">
@@ -148,6 +163,11 @@
   <div id="indicator" hidden></div>
   <div id="gizmo" class="scene-only" hidden></div>
   <div id="floating">
+  <div id="preview-bar" hidden>
+    <span id="preview-name"></span>
+    <button id="preview-add" title="Adds it to the build, next to everything else">Add to the build</button>
+    <button id="preview-close" title="Shows again what was there before">Back</button>
+  </div>
   <details id="problems" hidden>
     <summary></summary>
     <ul></ul>
@@ -267,13 +287,14 @@
           <dt>Copy</dt><dd>Click a link to the build or an assembly, and change its count</dd>
           <dt>Remove</dt><dd>Click a link and press <kbd>Del</kbd></dd>
         </dl>
-        <p>Objects can go to the build, assemblies and boolean shapes, colors and slices to meshes, and displacement images to displacement groups.</p>
+        <p>Objects can go to the build, assemblies and boolean shapes, colors and slices to meshes, textures to texture groups, and displacement images to displacement groups.</p>
         <h3>Change nodes</h3>
         <dl>
           <dt>Edit</dt><dd>Click a node, and use its fields for names, positions, rotations and colors</dd>
           <dt>Displace</dt><dd>Click a displacement group for its height, or a displacement for its image and how it is used</dd>
-          <dt>Add</dt><dd>“New” adds a material, or an assembly or boolean shape with the chosen object</dd>
+          <dt>Add</dt><dd>“New” adds a material or color, or an assembly or boolean shape with the chosen object</dd>
           <dt>Import</dt><dd>“Import” adds objects of another 3MF file, with everything that they use</dd>
+          <dt>Resource</dt><dd>Drag an object from the list of resources here to link it yourself. An image becomes a texture, or replaces that of the texture or displacement that you drop it on</dd>
           <dt>Delete</dt><dd>Click a node and press <kbd>Del</kbd></dd>
           <dt>Undo</dt><dd><kbd>Ctrl+Z</kbd>, and <kbd>Ctrl+Y</kbd> to redo</dd>
         </dl>
@@ -356,6 +377,20 @@
     <label>File name <input id="save-as-name" type="text" required autocomplete="off" spellcheck="false"></label>
     <p id="save-as-place">The browser saves it where it saves downloads.</p>
     <div class="actions"><button type="button" id="save-as-cancel">Cancel</button><button value="save">Save</button></div>
+  </form>
+</dialog>
+<dialog id="rename-resource" class="question" aria-labelledby="rename-title">
+  <form method="dialog">
+    <h2 id="rename-title">Rename resource</h2>
+    <label>Name <input id="rename-name" type="text" required autocomplete="off" spellcheck="false"></label>
+    <div class="actions"><button type="button" id="rename-cancel">Cancel</button><button value="save">Rename</button></div>
+  </form>
+</dialog>
+<dialog id="keep-resources" class="question" aria-labelledby="keep-title">
+  <form method="dialog">
+    <h2 id="keep-title">Keep the resources?</h2>
+    <p>A 3MF file has everything that you took from the resources, but not the list of them. A project keeps both.</p>
+    <div class="actions"><button value="">Cancel</button><button value="file">Save as 3MF</button><button value="save">Save as project</button></div>
   </form>
 </dialog>
 <dialog id="import-objects" class="question" aria-labelledby="import-title">

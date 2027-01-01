@@ -20,31 +20,64 @@ use crate::change::{BUILD, Editor, items, next_uuid, problem, undo_failed, visit
 use crate::copies::{moved, place_copies};
 use crate::edit::{find_model, places, resolve};
 use crate::layers::millimeters;
-use crate::{Error, NodeKey, Undo};
+use crate::{Error, NodeKey, Undo, list_objects};
 
 pub(crate) const TEXTURE_TYPE: &str =
     "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dtexture";
 
+/// An object of another package that was copied into the root model of a package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectCopy {
+    /// The path of the model part in the other package, or `None` for the root model.
+    pub part: Option<PathResource>,
+    pub id: ResourceId,
+    /// The id of the copy.
+    pub copy: ResourceId,
+}
+
+/// What [`import_objects`] adds to the build. New items are next to everything else, and the last ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportItems {
+    None,
+    /// One for each object, turned like the first one in the build of the other package.
+    One,
+    /// Those that the objects have in the build of the other package, or one for objects that have none there.
+    AsInBuild,
+}
+
+/// The result of [`import_objects`].
+pub struct Imported {
+    pub undo: Undo,
+    /// How many items the build has got.
+    pub item_count: usize,
+    /// All objects that were copied now or before, with those inside of the wanted ones.
+    pub copies: Vec<ObjectCopy>,
+}
+
 /// Copies objects of another package into the root model, with everything that they use, such as components, colors,
-/// images and slices. Returns how to undo it, and how many items the build has got. Nothing changes if it is not possible.
+/// images and slices. Nothing changes if it is not possible.
 ///
-/// Sizes are converted if the unit is another one. With `adds_items`, the build gets the items that the objects have
-/// in the build of the other package, or one for objects that have none there. They are next to everything else, and the
-/// last items. Everything that has a UUID gets a new one, starting at `uuid`.
+/// Objects in `known` were copied before, and are used again if the copy is still there. Sizes are converted if the unit
+/// is another one. Everything that has a UUID gets a new one, starting at `uuid`.
 pub fn import_objects(
     package: &mut ThreemfPackage,
     source: &ThreemfPackage,
     objects: &[NodeKey],
-    adds_items: bool,
+    known: &[ObjectCopy],
+    items: ImportItems,
     uuid: &str,
-) -> Result<(Undo, usize), Error> {
+) -> Result<Imported, Error> {
     let mut editor = Editor {
         package,
         undo: Vec::new(),
         uuid,
     };
-    match import(&mut editor, source, objects, adds_items) {
-        Ok(count) => Ok((Undo(editor.undo), count)),
+    match import(&mut editor, source, objects, known, items) {
+        Ok((item_count, copies)) => Ok(Imported {
+            undo: Undo(editor.undo),
+            item_count,
+            copies,
+        }),
         Err(error) => undo_failed(editor, error),
     }
 }
@@ -53,19 +86,24 @@ fn import(
     editor: &mut Editor,
     source: &ThreemfPackage,
     objects: &[NodeKey],
-    adds_items: bool,
-) -> Result<usize, Error> {
+    known: &[ObjectCopy],
+    new_items: ImportItems,
+) -> Result<(usize, Vec<ObjectCopy>), Error> {
     if objects.is_empty() {
         return problem("nothing was chosen");
     }
     let unit = |package: &ThreemfPackage| millimeters(package.root.unit.as_ref());
     let has_uuids = editor.new_uuid(&BUILD).is_some();
+    let there = editor.package.root.resources.object.iter();
+    let there: HashSet<ResourceId> = there.map(|object| object.id).collect();
+    let known = known.iter().filter(|known| there.contains(&known.copy));
+    let known = known.map(|known| ((known.part.clone(), known.id), known.copy));
     let mut importer = Importer {
         next_id: editor.new_id(&None)?,
         target_unit: unit(editor.package),
         editor,
         source,
-        ids: HashMap::new(),
+        ids: known.collect(),
         open: VecDeque::new(),
         images: HashMap::new(),
         has_uuids,
@@ -73,6 +111,9 @@ fn import(
     };
     for NodeKey { part, id } in objects {
         importer.new_id(part.as_ref(), None, id.unwrap_or_default());
+    }
+    if importer.open.is_empty() && new_items == ImportItems::None {
+        return problem("it was added before");
     }
     let mut parts = HashSet::new();
     while let Some((part, id, new_id)) = importer.open.pop_front() {
@@ -85,11 +126,20 @@ fn import(
     if importer.next_id > i32::MAX as u32 {
         return problem("the file has no ids left");
     }
-    let count = if adds_items {
-        importer.add_items(objects)?
-    } else {
-        0
+    let count = match new_items {
+        ImportItems::None => 0,
+        _ => importer.add_items(objects, new_items == ImportItems::One)?,
     };
+    if new_items == ImportItems::One && count == 0 {
+        return problem("objects of the type \"other\" can only be used inside of others");
+    }
+    let copies = list_objects(source).into_iter().filter_map(|object| {
+        let key = (object.part, object.id);
+        let copy = *importer.ids.get(&key)?;
+        let (part, id) = key;
+        Some(ObjectCopy { part, id, copy })
+    });
+    let copies = copies.collect();
 
     let used = editor.package.root.used_namespaces();
     let models = parts
@@ -106,7 +156,7 @@ fn import(
             editor.require(&None, extension.clone())?;
         }
     }
-    Ok(count)
+    Ok((count, copies))
 }
 
 /// The model part and id of a resource.
@@ -385,7 +435,7 @@ impl Importer<'_, '_> {
     }
 
     /// Adds items of the build for objects, and returns how many.
-    fn add_items(&mut self, objects: &[NodeKey]) -> Result<usize, Error> {
+    fn add_items(&mut self, objects: &[NodeKey], is_single: bool) -> Result<usize, Error> {
         let source = self.source;
         let scale = self.scale(&source.root);
         let key = |item: &Item| resolve(source, None, item.path.as_ref(), item.objectid);
@@ -407,7 +457,8 @@ impl Importer<'_, '_> {
             .map(|item| (key(item), item.clone()))
             .filter(|(node, _)| lookup.contains(node))
             .collect();
-        let there: HashSet<Key> = new.iter().map(|(node, _)| node.clone()).collect();
+        let mut there = HashSet::new();
+        new.retain(|(node, _)| there.insert(node.clone()) || !is_single);
         let rest = wanted.iter().filter(|node| !there.contains(node));
         new.extend(rest.map(|node| (node.clone(), Item::default())));
 

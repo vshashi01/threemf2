@@ -7,7 +7,8 @@ use pretty_assertions::assert_eq;
 use threemf2::model::domain::model::Unit;
 use threemf2::package::{ReadLimits, ThreemfPackage};
 use threemf2_viewer::{
-    Error, Project, ProjectOrigin, ProjectPlatform, ProjectSettings, empty_package, save_package,
+    Error, ImportItems, NodeKey, Project, ProjectOrigin, ProjectPlatform, ProjectSettings,
+    empty_package, list_objects, save_package,
 };
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
@@ -167,6 +168,75 @@ fn test_same_file_is_kept_once() {
     assert_eq!(names, ["a.stl", "b.stl"]);
 }
 
+/// Returns what was written to `project.json`.
+fn manifest(project: &Project) -> String {
+    let mut archive = ZipArchive::new(Cursor::new(project.write().unwrap())).unwrap();
+    let mut text = String::new();
+    let mut entry = archive.by_name("project.json").unwrap();
+    entry.read_to_string(&mut text).unwrap();
+    text
+}
+
+#[test]
+fn test_taken_objects_are_remembered() {
+    const UUID: &str = "11111111-2222-4333-8444-555555555550";
+    let bytes = sample("mesh-composedpart-beamlattice-separate-model-files.3mf");
+    let source = read_package(&bytes);
+    let object = list_objects(&source).remove(0);
+    let key = NodeKey {
+        part: object.part.clone(),
+        id: Some(object.id),
+    };
+    let mut project = Project::new(empty_package(Unit::Millimeter).unwrap());
+    let id = project.add_resource("part.3mf", bytes).unwrap();
+    // Older versions can still read it
+    assert!(manifest(&project).contains(r#""version": 1"#));
+
+    let take = |project: &mut Project| {
+        let keys = std::slice::from_ref(&key);
+        project.use_objects(id, &source, keys, ImportItems::One, UUID)
+    };
+    let before = project.shared_resources();
+    let used = take(&mut project).unwrap();
+    assert!(manifest(&project).contains(r#""version": 2"#));
+    let count = list_objects(&project.content).len();
+
+    // Also after it was saved
+    let mut saved = Project::read(&project.write().unwrap()).unwrap();
+    assert_eq!(saved.resources(), project.resources());
+    assert_eq!(take(&mut saved).unwrap().ids, used.ids);
+    assert_eq!(list_objects(&saved.content).len(), count);
+    assert_eq!(saved.content.root.build.item.len(), 2);
+
+    // Ids of objects that are gone are not used for others
+    saved.content.root.resources.object.clear();
+    saved.forget_missing_copies();
+    assert!(saved.resources()[0].copies.is_empty());
+
+    used.undo.apply(&mut project.content);
+    project.restore_resources(before);
+    assert!(project.resource(id).unwrap().copies.is_empty());
+    assert!(list_objects(&project.content).is_empty());
+}
+
+#[test]
+fn test_resources_can_be_renamed_and_removed() {
+    let mut project = Project::new(empty_package(Unit::Millimeter).unwrap());
+    let first = project.add_resource("a.3mf", vec![1]).unwrap();
+    let second = project.add_resource("b.3mf", vec![2]).unwrap();
+    let before = project.shared_resources();
+    project.rename_resource(first, " Bracket ").unwrap();
+    assert!(project.rename_resource(first, " ").is_err());
+    assert_eq!(project.resource(first).unwrap().name, "Bracket");
+    project.remove_resource(first).unwrap();
+    assert!(project.resource(first).is_err());
+    assert!(project.remove_resource(first).is_err());
+    assert!(project.rename_resource(first, "c").is_err());
+    assert_eq!(project.resources()[0].id, second);
+    project.restore_resources(before);
+    assert_eq!(project.resource(first).unwrap().name, "a.3mf");
+}
+
 #[test]
 fn test_other_files_are_no_projects() {
     let content = content();
@@ -190,7 +260,7 @@ fn test_other_files_are_no_projects() {
 #[test]
 fn test_newer_version_is_refused() {
     // Also if nothing else in it makes sense to this version
-    let file = archive(&[("project.json", br#"{ "version": 2, "content": [] }"#)]);
+    let file = archive(&[("project.json", br#"{ "version": 3, "content": [] }"#)]);
     assert!(error(&file).contains("newer version"));
     assert!(
         error(&with_manifest(

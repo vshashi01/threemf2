@@ -502,6 +502,10 @@ fn test_nodes_can_be_created() {
     let material = apply(&mut package, &material).unwrap().id.unwrap();
     apply(&mut package, &connect(material, MESH));
     assert_eq!(inputs(&package, MESH), ["colors: New material × 1"]);
+    let colors = create(NewNode::Colors, node(None));
+    let colors = apply(&mut package, &colors).unwrap().id.unwrap();
+    apply(&mut package, &connect(colors, MESH));
+    assert_eq!(package.root.resources.colorgroup.len(), 1);
 
     let in_part = create(NewNode::Assembly, other());
     let (_, in_part) = apply_change(&mut package, &in_part, UUID).unwrap();

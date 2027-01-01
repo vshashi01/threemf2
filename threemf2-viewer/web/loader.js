@@ -43,7 +43,7 @@ export class FileLoader {
     this.#isFast = isFast;
   }
 
-  /// Returns `{ settings, unit, objects, hasSlices, hasToolpaths, problems, graph }`. Only projects have `settings`.
+  /// Returns `{ settings, unit, objects, hasSlices, hasToolpaths, problems, graph, resources }`. Only projects have `settings`.
   open() {
     this.stop();
     this.#worker = new Worker(new URL("loader-worker.js", import.meta.url), { type: "module" });

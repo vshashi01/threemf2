@@ -7,7 +7,10 @@ use threemf2_thumbnail::Scene;
 use crate::gizmo::node_places;
 use crate::objects::metadata_entries;
 use crate::transfer::{Transfer, transfer_struct};
-use crate::{Error, LayerData, NodePlace, NodeRole, ObjectInfo, ObjectTree, SceneData};
+use crate::{
+    Error, ImportItems, LayerData, NodeKey, NodePlace, NodeRole, ObjectInfo, ObjectTree, SceneData,
+    empty_package, import_objects, list_objects,
+};
 
 /// Something to show of a file. It does not need the file anymore.
 ///
@@ -64,6 +67,31 @@ impl Content {
         let data = SceneData::new(&object.scene(package)?, &[])?;
         let details = node_details(package, data.tree(), false);
         Ok(Self::new(package, Shown::Scene(data), true, details))
+    }
+
+    /// Prepares an object of another package as it would be after [`import_objects`] into one with this unit. Its nodes have
+    /// no places, as it is not in the package.
+    pub fn from_import(
+        source: &ThreemfPackage,
+        object: &ObjectInfo,
+        unit: Unit,
+    ) -> Result<Self, Error> {
+        let key = NodeKey {
+            part: object.part.clone(),
+            id: Some(object.id),
+        };
+        let mut package = empty_package(unit)?;
+        let imported = import_objects(&mut package, source, &[key], &[], ImportItems::None, "")?;
+        let mut copies = imported.copies.iter();
+        let copy = copies.find(|copy| (&copy.part, copy.id) == (&object.part, object.id));
+        let id = copy.map(|copy| copy.copy);
+        let mut objects = list_objects(&package).into_iter();
+        let object = objects.find(|object| Some(object.id) == id);
+        let mut content = Self::from_object(&package, &object.ok_or(Error::Empty)?)?;
+        for details in &mut content.details {
+            details.place = None;
+        }
+        Ok(content)
     }
 
     /// Prepares the slices of everything in the build.

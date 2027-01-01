@@ -19,8 +19,8 @@ use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2::threemf_namespaces::ThreemfNamespace;
 use threemf2_viewer::{
-    Content, Error, Graph, GraphNodeKind, NodeKey, ObjectKind, empty_package, import_objects,
-    list_objects, save_package,
+    Content, Error, Graph, GraphNodeKind, ImportItems, NodeKey, ObjectCopy, ObjectKind, Shown,
+    empty_package, import_objects, list_objects, save_package,
 };
 
 const PART: &str = "/3D/part.model";
@@ -158,10 +158,14 @@ fn import(
     adds_items: bool,
 ) -> usize {
     let before = package.clone();
-    let (undo, _) = import_objects(package, source, objects, adds_items, UUID).unwrap();
-    undo.apply(package);
+    let items = match adds_items {
+        true => ImportItems::AsInBuild,
+        false => ImportItems::None,
+    };
+    let run = |package: &mut _| import_objects(package, source, objects, &[], items, UUID).unwrap();
+    run(package).undo.apply(package);
     assert!(*package == before, "it is not undone");
-    let (_, count) = import_objects(package, source, objects, adds_items, UUID).unwrap();
+    let count = run(package).item_count;
 
     let graph = Graph::new(package);
     let mut ids = HashSet::new();
@@ -282,7 +286,9 @@ fn test_what_is_missing_is_refused() {
     let assembly = find(&source, "Assembly");
     source.sub_models.clear();
     for objects in [vec![], vec![assembly], vec![node(None, 99)]] {
-        assert!(import_objects(&mut package, &source, &objects, true, UUID).is_err());
+        assert!(
+            import_objects(&mut package, &source, &objects, &[], ImportItems::One, UUID).is_err()
+        );
         assert!(package == before);
     }
 }
@@ -321,4 +327,77 @@ fn test_samples_can_be_imported() {
     }
     println!("{file_count} files, {image_count} images");
     assert!(file_count >= 5 && image_count > 0);
+}
+
+#[test]
+fn test_objects_from_before_are_used_again() {
+    let (mut package, source) = (target(), source());
+    let (mesh, assembly) = (find(&source, "Red mesh"), find(&source, "Assembly"));
+    let mut take = |object: &NodeKey, known: &[ObjectCopy], items| {
+        let objects = std::slice::from_ref(object);
+        import_objects(&mut package, &source, objects, known, items, UUID)
+    };
+    let first = take(&mesh, &[], ImportItems::One).unwrap();
+    assert_eq!((first.item_count, first.copies.len()), (1, 1));
+    assert!(take(&mesh, &first.copies, ImportItems::None).is_err());
+    let again = take(&mesh, &first.copies, ImportItems::One).unwrap();
+    assert_eq!(again.item_count, 1);
+    assert_eq!(again.copies, first.copies);
+    // It is also used inside of others
+    let rest = take(&assembly, &first.copies, ImportItems::One).unwrap();
+    assert!(rest.copies.contains(&first.copies[0]));
+
+    let objects = list_objects(&package);
+    let names = objects.iter().filter_map(|o| o.name.as_deref());
+    assert_eq!(names.filter(|name| *name == "Red mesh").count(), 1);
+    assert_eq!(package.root.build.item.len(), 4);
+
+    // A copy that is gone is made again
+    let known = [ObjectCopy {
+        copy: 999,
+        ..first.copies[0].clone()
+    }];
+    let objects = std::slice::from_ref(&mesh);
+    let new = import_objects(
+        &mut package,
+        &source,
+        objects,
+        &known,
+        ImportItems::None,
+        UUID,
+    );
+    assert!(new.unwrap().copies[0].copy != 999);
+}
+
+#[test]
+fn test_only_objects_for_the_build_become_items() {
+    let (mut package, mut source) = (target(), source());
+    let mesh = find(&source, "Red mesh");
+    let objects = &mut source.sub_models.get_mut(&part()).unwrap().resources.object;
+    objects[0].objecttype = Some(ObjectType::Other);
+    let before = package.clone();
+    let result = import_objects(&mut package, &source, &[mesh], &[], ImportItems::One, UUID);
+    assert!(result.is_err());
+    assert!(package == before);
+}
+
+#[test]
+fn test_every_object_can_be_looked_at_before() {
+    let source = source();
+    for object in list_objects(&source) {
+        let content = Content::from_import(&source, &object, Unit::Millimeter).unwrap();
+        assert!(
+            content
+                .details
+                .iter()
+                .all(|details| details.place.is_none())
+        );
+        let Shown::Scene(scene) = &content.shown else {
+            panic!("it is no scene");
+        };
+        if object.name.as_deref() == Some("Red mesh") {
+            // In the unit of the package that it is for
+            assert_eq!(scene.bounds().half_size().x, 127.0);
+        }
+    }
 }

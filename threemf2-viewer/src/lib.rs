@@ -44,14 +44,16 @@ pub use gizmo::{
     places_to_move,
 };
 pub use graph::{Graph, GraphLink, GraphNode, GraphNodeKind, LinkPlace};
-pub use import::import_objects;
+pub use import::{ImportItems, Imported, ObjectCopy, import_objects};
 pub use layers::{
     LayerData, LayerKind, LayerView, LegendEntry, LineColors, has_slices, has_toolpaths,
 };
 pub use objects::{Counts, ObjectInfo, ObjectKind, list_objects};
 pub use platform::{Platform, PlatformOrigin, PlatformShape};
 pub use problems::list_problems;
-pub use project::{Project, ProjectOrigin, ProjectPlatform, ProjectResource, ProjectSettings};
+pub use project::{
+    Project, ProjectOrigin, ProjectPlatform, ProjectResource, ProjectSettings, UsedObjects,
+};
 pub use renderer::{
     DirectionKind, DisplacementView, Renderer, Section, Settings, SurfaceDirection, SurfacePoint,
     request_device,

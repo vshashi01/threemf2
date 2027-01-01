@@ -7,6 +7,7 @@ use threemf2::model::domain::beamlattice::BeamLattice;
 use threemf2::model::domain::boolean::{Boolean, BooleanOperation, BooleanShape};
 use threemf2::model::domain::build::Item;
 use threemf2::model::domain::component::{Component, Components};
+use threemf2::model::domain::material::{ColorElement, ColorGroup, Texture2D, TextureContentType};
 use threemf2::model::domain::model::{Model, ThreemfExtensions};
 use threemf2::model::domain::object::{Object, ObjectKind, ObjectType};
 use threemf2::model::domain::resources::Resources;
@@ -50,6 +51,8 @@ pub struct LinkKey {
 pub enum NewNode {
     /// Base materials with a single one, in the model part of the given node.
     Material,
+    /// A color group with a single one, in the model part of the given node.
+    Colors,
     /// An assembly of the given object.
     Assembly,
     /// A boolean shape that has the given mesh as its base and as an operand.
@@ -81,8 +84,10 @@ pub enum Change {
     CopyItems(Vec<usize>),
     /// Adds a node that nothing uses yet.
     Create { node: NewNode, from: NodeKey },
-    /// Lets a displacement use another image, a PNG or JPEG file. The `name` is that of the file. The image from before
-    /// is removed if nothing else uses it.
+    /// Adds a texture to the root model, for a PNG or JPEG file. The `name` is that of the file.
+    AddTexture { name: String, bytes: Vec<u8> },
+    /// Lets a displacement or texture use another image, a PNG or JPEG file. The `name` is that of the file. The image
+    /// from before is removed if nothing else uses it.
     ReplaceImage {
         node: NodeKey,
         name: String,
@@ -95,6 +100,7 @@ pub enum Change {
 pub(crate) type Step = Box<dyn FnOnce(&mut ThreemfPackage) + Send>;
 
 /// Takes a [`Change`] back. The package has to be as it was right after it.
+#[derive(Default)]
 pub struct Undo(pub(crate) Vec<Step>);
 
 impl Undo {
@@ -145,6 +151,7 @@ enum Kind {
     Colors,
     Slices,
     Toolpath,
+    Texture,
     DisplacementImage,
     DisplacementGroup,
     Other,
@@ -191,6 +198,7 @@ impl Editor<'_> {
             }
             Change::CopyItems(items) => self.copy(&BUILD, "item", &sorted(items), 1)?,
             Change::Create { node, from } => return self.create(*node, from).map(Some),
+            Change::AddTexture { name, bytes } => return self.add_texture(name, bytes).map(Some),
             Change::ReplaceImage { node, name, bytes } => self.replace_image(node, name, bytes)?,
             Change::Delete(node) => self.delete(node)?,
         }
@@ -259,6 +267,10 @@ impl Editor<'_> {
             (Kind::DisplacementImage, Kind::DisplacementGroup) => {
                 self.set_displacement_image(user, source)
             }
+            (Kind::Texture, Kind::Colors) => self.set_texture(user, source),
+            (Kind::Texture, kind) if kind.is_object() => problem(
+                "a mesh needs a texture group with the position of each corner in the image. Textures can only be linked to those",
+            ),
             _ => problem("these two cannot be linked"),
         }
     }
@@ -316,6 +328,7 @@ impl Editor<'_> {
             "displacement image" if kind == Kind::DisplacementImage => {
                 self.set_displacement_image(user, source)
             }
+            "texture" if kind == Kind::Texture => self.set_texture(user, source),
             "item"
             | "component"
             | "base"
@@ -325,7 +338,8 @@ impl Editor<'_> {
             | "toolpath"
             | "clipping mesh"
             | "representation mesh"
-            | "displacement image" => problem(format!("this cannot be used as {role}")),
+            | "displacement image"
+            | "texture" => problem(format!("this cannot be used as {role}")),
             _ => problem("this link cannot be changed yet"),
         }
     }
@@ -344,6 +358,9 @@ impl Editor<'_> {
             "displacement image" => problem(
                 "a displacement group needs an image. Drag another displacement to it instead",
             ),
+            "texture" => {
+                problem("a texture group needs an image. Drag another texture to it instead")
+            }
             _ => problem("this link cannot be removed yet"),
         }
     }
@@ -476,6 +493,17 @@ impl Editor<'_> {
             self.push_resource(&key.part, |resources| &mut resources.basematerials, group)?;
             return Ok(key);
         }
+        if node == NewNode::Colors {
+            let group = ColorGroup {
+                id,
+                color: vec![ColorElement {
+                    color: "#E08030".to_string().into(),
+                }],
+                any_extensions: Default::default(),
+            };
+            self.push_resource(&key.part, |resources| &mut resources.colorgroup, group)?;
+            return Ok(key);
+        }
 
         let (name, kind) = if node == NewNode::Assembly {
             if !self.kind(from)?.is_object() {
@@ -575,6 +603,11 @@ impl Editor<'_> {
             return self.take_resource(part, |r| &mut r.slicestack, |stack| stack.id == id);
         }
         let resources = &self.model(part)?.resources;
+        if let Some(texture) = resources.texture2d.iter().find(|t| t.id == id) {
+            let path = texture.path.clone();
+            self.take_resource(part, |r| &mut r.texture2d, |texture| texture.id == id)?;
+            return self.remove_unused_image(part, &path);
+        }
         if resources.basematerials.iter().any(|group| group.id == id) {
             self.take_resource(part, |r| &mut r.basematerials, |group| group.id == id)
         } else if resources.colorgroup.iter().any(|group| group.id == id) {
@@ -632,9 +665,10 @@ impl Editor<'_> {
         if resources.disp2dgroup.iter().any(|group| group.id == id) {
             return Ok(Kind::DisplacementGroup);
         }
-        let is_other = resources.texture2d.iter().any(|texture| texture.id == id)
-            || resources.normvectorgroup.iter().any(|group| group.id == id);
-        if is_other {
+        if resources.texture2d.iter().any(|texture| texture.id == id) {
+            return Ok(Kind::Texture);
+        }
+        if resources.normvectorgroup.iter().any(|group| group.id == id) {
             return Ok(Kind::Other);
         }
         problem("what should be used is missing")
@@ -990,25 +1024,60 @@ impl Editor<'_> {
         Ok(())
     }
 
-    fn replace_image(&mut self, node: &NodeKey, name: &str, bytes: &[u8]) -> Result<(), Error> {
-        let extension = match bytes {
-            [0x89, b'P', b'N', b'G', ..] => "png",
-            [0xFF, 0xD8, 0xFF, ..] => "jpg",
-            _ => return problem("the image has to be a PNG or JPEG file"),
-        };
-        let images = &self.model(&node.part)?.resources.displacement2d;
-        let index = images.iter().position(|image| Some(image.id) == node.id);
-        let Some(index) = index else {
-            return problem("only the image of a displacement can be replaced");
-        };
-        let old = images[index].path.clone();
-        if Texture::of_displacement(&images[index], bytes.to_vec())
-            .levels()
-            .is_empty()
-        {
-            return problem("the image cannot be read. It may be damaged or too large");
+    /// Changes the image of a displacement or texture, and returns the one from before.
+    fn set_image(&mut self, node: &NodeKey, new: PathResource) -> Option<PathResource> {
+        fn image(
+            package: &mut ThreemfPackage,
+            node: &NodeKey,
+            new: PathResource,
+        ) -> Option<PathResource> {
+            let resources = &mut model_mut(package, &node.part)?.resources;
+            let mut images = resources.displacement2d.iter_mut();
+            if let Some(image) = images.find(|image| Some(image.id) == node.id) {
+                return Some(std::mem::replace(&mut image.path, new));
+            }
+            let mut textures = resources.texture2d.iter_mut();
+            let texture = textures.find(|texture| Some(texture.id) == node.id)?;
+            texture.contenttype = content_type(&new);
+            Some(std::mem::replace(&mut texture.path, new))
         }
+        let old = image(self.package, node, new)?;
+        let (node, before) = (node.clone(), old.clone());
+        self.undo.push(Box::new(move |package| {
+            image(package, &node, before);
+        }));
+        Some(old)
+    }
 
+    fn replace_image(&mut self, node: &NodeKey, name: &str, bytes: &[u8]) -> Result<(), Error> {
+        let resources = &self.model(&node.part)?.resources;
+        let mut images = resources.displacement2d.iter();
+        let mut textures = resources.texture2d.iter();
+        let image = images.find(|image| Some(image.id) == node.id);
+        let texture = textures.find(|texture| Some(texture.id) == node.id);
+        let old = match (image, texture) {
+            (Some(image), _) => image.path.clone(),
+            (_, Some(texture)) => texture.path.clone(),
+            _ => return problem("only the image of a displacement or texture can be replaced"),
+        };
+        let new = self.add_image_file(&node.part, name, bytes)?;
+        if new == old {
+            return Ok(());
+        }
+        self.set_image(node, new);
+        self.remove_unused_image(&node.part, &old)
+    }
+
+    /// Adds a PNG or JPEG file with the name of a file of the user, and returns its path.
+    fn add_image_file(
+        &mut self,
+        part: &Option<PathResource>,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<PathResource, Error> {
+        let Some(extension) = image_extension(bytes) else {
+            return problem("the image has to be a PNG or JPEG file");
+        };
         let name = name.rsplit_once('.').map_or(name, |(name, _)| name);
         let is_simple = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
         let name: String = name
@@ -1019,22 +1088,48 @@ impl Editor<'_> {
         let name = if name.is_empty() { "image" } else { &name };
         let path = PathResource::try_from(format!("/3D/Textures/{name}.{extension}"))
             .map_err(|error| Error::InvalidEdit(error.to_string()))?;
+        let texture = new_texture(0, path.clone());
+        if Texture::new(&texture, bytes.to_vec()).levels().is_empty() {
+            return problem("the image cannot be read. It may be damaged or too large");
+        }
         let texture_type = RelationshipType::Unknown(TEXTURE_TYPE.into());
-        let new = self.add_image(&node.part, &path, bytes, texture_type)?;
-        if new == old {
-            return Ok(());
+        self.add_image(part, &path, bytes, texture_type)
+    }
+
+    // ---- Textures
+
+    fn add_texture(&mut self, name: &str, bytes: &[u8]) -> Result<NodeKey, Error> {
+        let id = self.new_id(&None)?;
+        let path = self.add_image_file(&None, name, bytes)?;
+        let texture = new_texture(id, path);
+        self.push_resource(&None, |resources| &mut resources.texture2d, texture)?;
+        Ok(NodeKey {
+            part: None,
+            id: Some(id),
+        })
+    }
+
+    /// Lets a texture group use another texture.
+    fn set_texture(&mut self, user: &NodeKey, source: &NodeKey) -> Result<(), Error> {
+        self.check_same_part(source, user)?;
+        fn replace(
+            package: &mut ThreemfPackage,
+            user: &NodeKey,
+            id: ResourceId,
+        ) -> Option<ResourceId> {
+            let resources = &mut model_mut(package, &user.part)?.resources;
+            let mut groups = resources.texture2dgroup.iter_mut();
+            let group = groups.find(|group| Some(group.id) == user.id)?;
+            Some(std::mem::replace(&mut group.texid, id))
         }
-        let part = node.part.clone();
-        if let Some(model) = model_mut(self.package, &part) {
-            model.resources.displacement2d[index].path = new;
-        }
-        let before = old.clone();
+        let Some(old) = replace(self.package, user, source.id.unwrap_or_default()) else {
+            return problem("only texture groups can use textures");
+        };
+        let user = user.clone();
         self.undo.push(Box::new(move |package| {
-            if let Some(model) = model_mut(package, &part) {
-                model.resources.displacement2d[index].path = before;
-            }
+            replace(package, &user, old);
         }));
-        self.remove_unused_image(&node.part, &old)
+        Ok(())
     }
 
     // ---- Colors
@@ -1392,5 +1487,33 @@ pub(crate) fn next_uuid(uuid: &UuidResource, number: u64) -> UuidResource {
             format!("{start}{end:012x}").into()
         }
         _ => uuid.clone(),
+    }
+}
+
+/// Returns the extension for the bytes of a PNG or JPEG file, or `None` for something else.
+pub(crate) fn image_extension(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some("png"),
+        [0xFF, 0xD8, 0xFF, ..] => Some("jpg"),
+        _ => None,
+    }
+}
+
+fn content_type(path: &PathResource) -> TextureContentType {
+    match path.as_str().to_ascii_lowercase().ends_with(".png") {
+        true => TextureContentType::Png,
+        false => TextureContentType::Jpeg,
+    }
+}
+
+fn new_texture(id: ResourceId, path: PathResource) -> Texture2D {
+    Texture2D {
+        id,
+        contenttype: content_type(&path),
+        path,
+        tilestyleu: None,
+        tilestylev: None,
+        filter: None,
+        any_extensions: Default::default(),
     }
 }

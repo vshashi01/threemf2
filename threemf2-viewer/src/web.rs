@@ -14,17 +14,18 @@ use threemf2_thumbnail::Scene;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
+use crate::change::image_extension;
 use crate::edit::places;
 use crate::layers::millimeters;
 use crate::units::{unit_name, unit_with_name};
 use crate::{
     Camera, Change, Content, DirectionKind, DisplacementView, Drag, DragAmount, DragSteps, Error,
-    FieldKey, FieldKind, FieldPage, Gizmo, GizmoHandle, Graph, GraphNodeKind, LayerKind,
-    LineColors, LinkKey, NewNode, NodeDetails, NodeKey, NodePlace, NodeRole, ObjectInfo,
-    ObjectKind, ObjectTree, Platform, PlatformOrigin, PlatformShape, Project, Renderer,
-    SceneBounds, SceneBox, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface,
-    Shown, Undo, apply_change, center_to_move, empty_package, has_slices, has_toolpaths,
-    import_objects, list_losses, list_objects, list_problems, places_to_move, request_device,
+    FieldKey, FieldKind, FieldPage, Gizmo, GizmoHandle, Graph, GraphNodeKind, ImportItems,
+    LayerKind, LineColors, LinkKey, NewNode, NodeDetails, NodeKey, NodePlace, NodeRole, ObjectInfo,
+    ObjectKind, ObjectTree, Platform, PlatformOrigin, PlatformShape, Project, ProjectResource,
+    Renderer, SceneBounds, SceneBox, SceneData, Section, Selection, SelectionMode, Settings,
+    ShaderSurface, Shown, Undo, apply_change, center_to_move, empty_package, has_slices,
+    has_toolpaths, list_losses, list_objects, list_problems, places_to_move, request_device,
     rotation, save_package,
 };
 
@@ -1091,16 +1092,61 @@ pub struct Loader {
     project: Project,
     is_project: bool,
     objects: Vec<ObjectInfo>,
-    /// How to undo the changes, with the last one at the end, and how many resources there were before.
-    undo: Vec<(Undo, usize)>,
+    /// How to undo the changes, with the last one at the end, and the resources from before.
+    undo: Vec<(Undo, Resources)>,
+    /// The bytes and package of the resource that was read last, as it is often needed again.
+    opened: Option<(Arc<Vec<u8>>, Arc<ThreemfPackage>)>,
 }
+
+type Resources = Arc<Vec<ProjectResource>>;
 
 impl Loader {
     fn apply(&mut self, change: Change, uuid: &str) -> Result<Option<NodeKey>, Error> {
         let (undo, created) = apply_change(&mut self.project.content, &change, uuid)?;
-        self.undo.push((undo, self.project.resources().len()));
-        self.objects = list_objects(&self.project.content);
+        self.finish(undo, self.project.shared_resources());
         Ok(created)
+    }
+
+    /// Updates everything after a change. `before` are the resources from before it.
+    fn finish(&mut self, undo: Undo, before: Resources) {
+        self.undo.push((undo, before));
+        self.project.forget_missing_copies();
+        self.objects = list_objects(&self.project.content);
+    }
+
+    /// Reads a resource.
+    fn open_resource(&mut self, id: u32) -> Result<Arc<ThreemfPackage>, JsValue> {
+        let bytes = self.project.resource(id)?.bytes.clone();
+        if let Some((known, package)) = &self.opened
+            && Arc::ptr_eq(known, &bytes)
+        {
+            return Ok(package.clone());
+        }
+        // Frees the memory first
+        self.opened = None;
+        let package = Arc::new(read_package(bytes.to_vec())?);
+        self.opened = Some((bytes, package.clone()));
+        Ok(package)
+    }
+
+    /// Takes objects from a resource, by their positions in `list_objects`.
+    fn take(
+        &mut self,
+        id: u32,
+        objects: &[usize],
+        items: ImportItems,
+        uuid: &str,
+    ) -> Result<(Undo, usize, Vec<u32>), JsValue> {
+        let source = self.open_resource(id)?;
+        let known = list_objects(&source);
+        let nodes = objects.iter().filter_map(|index| known.get(*index));
+        let nodes = nodes.map(|object| NodeKey {
+            part: object.part.clone(),
+            id: Some(object.id),
+        });
+        let nodes = Vec::from_iter(nodes);
+        let used = self.project.use_objects(id, &source, &nodes, items, uuid)?;
+        Ok((used.undo, used.item_count, used.ids))
     }
 }
 
@@ -1119,6 +1165,7 @@ impl Loader {
             project,
             is_project,
             undo: Vec::new(),
+            opened: None,
         })
     }
 
@@ -1402,8 +1449,8 @@ impl Loader {
     }
 
     /// Copies objects of another 3MF file with everything that they use, by their positions in `listImport`. With
-    /// `addsItems`, they are also added to the build, as its last items. Returns the number of those. A project keeps the
-    /// file under its `name`.
+    /// `addsItems`, they are also added to the build, as its last items. Returns the number of those. The file becomes a
+    /// resource with this `name`, see `addResource`. Objects that were taken from it before are used again.
     #[wasm_bindgen(js_name = importObjects)]
     pub fn import_objects(
         &mut self,
@@ -1413,20 +1460,134 @@ impl Loader {
         adds_items: bool,
         uuid: &str,
     ) -> Result<usize, JsValue> {
-        let source = read_package(file.clone())?;
-        let known = list_objects(&source);
-        let nodes = objects.iter().filter_map(|index| known.get(*index));
-        let nodes = nodes.map(|object| NodeKey {
-            part: object.part.clone(),
-            id: Some(object.id),
+        let before = self.project.shared_resources();
+        let id = self.project.add_resource(name, file)?;
+        let items = match adds_items {
+            true => ImportItems::AsInBuild,
+            false => ImportItems::None,
+        };
+        match self.take(id, &objects, items, uuid) {
+            Ok((undo, count, _)) => {
+                self.finish(undo, before);
+                Ok(count)
+            }
+            Err(error) => {
+                self.project.restore_resources(before);
+                Err(error)
+            }
+        }
+    }
+
+    /// Returns the files to take objects from as `{ id, name, size, isImage, copies }`. The copies are those of its objects that are
+    /// in the file, as `{ part, id, copy }`, where `copy` is the id in the root model.
+    pub fn resources(&self) -> js_sys::Array {
+        let resources = self.project.resources().iter().map(|resource| {
+            let copies = resource.copies.iter().map(|copy| {
+                js_object([
+                    ("part", copy.part.as_ref().map(ToString::to_string).into()),
+                    ("id", copy.id.into()),
+                    ("copy", copy.copy.into()),
+                ])
+            });
+            js_object([
+                ("id", resource.id.into()),
+                ("name", resource.name.as_str().into()),
+                ("size", (resource.bytes.len() as f64).into()),
+                ("isImage", is_image(&resource.bytes).into()),
+                ("copies", js_sys::Array::from_iter(copies).into()),
+            ])
         });
-        let nodes = Vec::from_iter(nodes);
-        let (undo, count) =
-            import_objects(&mut self.project.content, &source, &nodes, adds_items, uuid)?;
-        self.undo.push((undo, self.project.resources().len()));
-        self.project.add_resource(name, file)?;
-        self.objects = list_objects(&self.project.content);
-        Ok(count)
+        resources.collect()
+    }
+
+    /// Adds a 3MF file to take objects from or a PNG or JPEG file, without using it yet. Fails if the same file is there
+    /// already.
+    #[wasm_bindgen(js_name = addResource)]
+    pub fn add_resource(&mut self, file: Vec<u8>, name: &str) -> Result<(), JsValue> {
+        let package = match is_image(&file) {
+            true => None,
+            false => Some(Arc::new(read_package(file.clone())?)),
+        };
+        if package.as_ref().is_some_and(|p| list_objects(p).is_empty()) {
+            return Err(JsError::new("it has no objects").into());
+        }
+        let before = self.project.shared_resources();
+        let id = self.project.add_resource(name, file)?;
+        let resource = self.project.resource(id)?;
+        if self.project.resources().len() == before.len() {
+            let text = format!("it is there already, as {}", resource.name);
+            return Err(JsError::new(&text).into());
+        }
+        if let Some(package) = package {
+            self.opened = Some((resource.bytes.clone(), package));
+        }
+        self.finish(Undo::default(), before);
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = renameResource)]
+    pub fn rename_resource(&mut self, id: u32, name: &str) -> Result<(), JsValue> {
+        let before = self.project.shared_resources();
+        self.project.rename_resource(id, name)?;
+        self.finish(Undo::default(), before);
+        Ok(())
+    }
+
+    /// Removes a resource. Objects that were taken from it stay.
+    #[wasm_bindgen(js_name = removeResource)]
+    pub fn remove_resource(&mut self, id: u32) -> Result<(), JsValue> {
+        let before = self.project.shared_resources();
+        self.project.remove_resource(id)?;
+        self.finish(Undo::default(), before);
+        Ok(())
+    }
+
+    /// Returns the unchanged bytes of a resource.
+    #[wasm_bindgen(js_name = resourceFile)]
+    pub fn resource_file(&self, id: u32) -> Result<Vec<u8>, JsValue> {
+        Ok(self.project.resource(id)?.bytes.to_vec())
+    }
+
+    /// Returns the objects of a resource as `{ name, kind, part, id }`, for `useResource`.
+    #[wasm_bindgen(js_name = resourceObjects)]
+    pub fn resource_objects(&mut self, id: u32) -> Result<js_sys::Array, JsValue> {
+        let objects = list_objects(&*self.open_resource(id)?);
+        let objects = objects.into_iter().map(|object| {
+            js_object([
+                (
+                    "name",
+                    object
+                        .name
+                        .unwrap_or_else(|| format!("Object {}", object.id))
+                        .into(),
+                ),
+                ("kind", object.kind.to_string().into()),
+                ("part", object.part.as_ref().map(ToString::to_string).into()),
+                ("id", object.id.into()),
+            ])
+        });
+        Ok(objects.collect())
+    }
+
+    /// Copies an object of a resource with everything that it uses, by its position in `resourceObjects`. If it was taken
+    /// before, this is used again as it is now. With `addsItem`, the build gets an item of it, as its last one. Returns
+    /// the id of the object in the root model.
+    #[wasm_bindgen(js_name = useResource)]
+    pub fn use_resource(
+        &mut self,
+        id: u32,
+        object: usize,
+        adds_item: bool,
+        uuid: &str,
+    ) -> Result<Option<u32>, JsValue> {
+        let before = self.project.shared_resources();
+        let items = match adds_item {
+            true => ImportItems::One,
+            false => ImportItems::None,
+        };
+        let (undo, _, ids) = self.take(id, &[object], items, uuid)?;
+        self.finish(undo, before);
+        Ok(ids.first().copied())
     }
 
     /// Removes the single place that a field with this `key` belongs to.
@@ -1452,6 +1613,7 @@ impl Loader {
     ) -> Result<Option<u32>, JsValue> {
         let node = match kind {
             "material" => NewNode::Material,
+            "colors" => NewNode::Colors,
             "assembly" => NewNode::Assembly,
             _ => NewNode::BooleanShape,
         };
@@ -1460,7 +1622,30 @@ impl Loader {
         Ok(created.and_then(|node| node.id))
     }
 
-    /// Lets a displacement use another image, a PNG or JPEG file with this `name`.
+    /// Uses an image of the resources in the displacement or texture with this `part` and `id`. Without an `id`, it
+    /// becomes a new texture, whose id is returned.
+    #[wasm_bindgen(js_name = useImage)]
+    pub fn use_image(
+        &mut self,
+        resource: u32,
+        part: Option<String>,
+        id: Option<u32>,
+    ) -> Result<Option<u32>, JsValue> {
+        let image = self.project.resource(resource)?;
+        let (name, bytes) = (image.name.clone(), image.bytes.to_vec());
+        let change = match id {
+            Some(_) => Change::ReplaceImage {
+                node: node_key(part, id)?,
+                name,
+                bytes,
+            },
+            None => Change::AddTexture { name, bytes },
+        };
+        let created = self.apply(change, "")?;
+        Ok(created.and_then(|node| node.id))
+    }
+
+    /// Lets a displacement or texture use another image, a PNG or JPEG file with this `name`.
     #[wasm_bindgen(js_name = replaceImage)]
     pub fn replace_image(
         &mut self,
@@ -1483,9 +1668,9 @@ impl Loader {
 
     /// Takes the last change back that was not undone yet.
     pub fn undo(&mut self) {
-        if let Some((undo, resource_count)) = self.undo.pop() {
+        if let Some((undo, resources)) = self.undo.pop() {
             undo.apply(&mut self.project.content);
-            self.project.truncate_resources(resource_count);
+            self.project.restore_resources(resources);
             self.objects = list_objects(&self.project.content);
         }
     }
@@ -1521,6 +1706,17 @@ impl Loader {
             &self.project.content,
             object,
         )?))
+    }
+
+    /// Prepares an object of a resource like `object` does, without adding it to the file. `index` is its position in
+    /// `resourceObjects`.
+    pub fn resource(&mut self, id: u32, index: usize) -> Result<js_sys::Object, JsValue> {
+        let source = self.open_resource(id)?;
+        let objects = list_objects(&source);
+        let object = objects.get(index).ok_or(Error::Empty)?;
+        let unit = self.project.content.root.unit.clone();
+        let unit = unit.unwrap_or(Unit::Millimeter);
+        Ok(content_object(Content::from_import(&source, object, unit)?))
     }
 
     /// Prepares the slices of everything in the build. There is no tree for them, and nothing to select.
@@ -1578,6 +1774,11 @@ fn field_key(part: Option<String>, id: Option<u32>, name: String) -> Result<Fiel
     let part = part.map(PathResource::try_from).transpose();
     let part = part.map_err(|error| Error::InvalidEdit(error.to_string()))?;
     Ok(FieldKey { part, id, name })
+}
+
+/// Returns whether these are the bytes of a PNG or JPEG file.
+fn is_image(file: &[u8]) -> bool {
+    image_extension(file).is_some()
 }
 
 fn read_package(file: Vec<u8>) -> Result<ThreemfPackage, JsValue> {

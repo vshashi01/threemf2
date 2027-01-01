@@ -31,6 +31,7 @@ function summary() {
     hasToolpaths: loader.hasToolpaths(),
     problems: loader.problems(),
     graph: loader.graph(),
+    resources: loader.resources(),
   };
 }
 
