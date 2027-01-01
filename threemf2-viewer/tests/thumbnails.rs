@@ -220,6 +220,164 @@ fn translation(x: f64, y: f64, z: f64) -> [f64; 16] {
     Transform([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, x, y, z]).to_column_major_matrix()
 }
 
+/// The base of a boolean shape has its real shape too, before the operation.
+#[test]
+fn test_displacement_in_boolean_shapes() {
+    type Add = fn(&mut ModelBuilder, ObjectId) -> ObjectId;
+    let cut: Add = |model, base| {
+        let operand = add_mesh(model, cuboid([3.0, -2.0, 1.0], [7.0, 6.0, 9.0]));
+        add_boolean(
+            model,
+            base,
+            BooleanOperation::Difference,
+            &[(operand, translation(0.0, 0.0, 0.0))],
+        )
+    };
+    let join: Add = |model, base| {
+        let operand = add_mesh(model, cuboid([2.0, 2.0, -2.0], [5.0, 5.0, 5.0]));
+        add_boolean(
+            model,
+            base,
+            BooleanOperation::Union,
+            &[(operand, translation(0.0, 0.0, 0.0))],
+        )
+    };
+    let intersect: Add = |model, base| {
+        let operand = add_mesh(model, cuboid([1.0, -1.0, 1.0], [8.0, 8.0, 5.0]));
+        let operands = [(operand, translation(0.0, 0.0, 0.0))];
+        add_boolean(model, base, BooleanOperation::Intersection, &operands)
+    };
+    let nested: Add = |model, base| {
+        let first = add_mesh(model, cuboid([3.0, -2.0, 1.0], [7.0, 6.0, 9.0]));
+        let first = add_boolean(
+            model,
+            base,
+            BooleanOperation::Difference,
+            &[(first, translation(0.0, 0.0, 0.0))],
+        );
+        let second = add_mesh(model, cuboid([4.0, 1.0, -1.0], [6.0, 9.0, 4.0]));
+        let operands = [(second, translation(0.5, 0.0, 0.0))];
+        add_boolean(model, first, BooleanOperation::Union, &operands)
+    };
+
+    let plate = Displaced::plate(WHOLE_IMAGE, UP);
+    let mut seam = plate.clone();
+    seam.coordinates.push(([0.3, 0.2], 0, 0.4));
+    seam.coordinates.push(([0.9, 0.5], 0, 1.3));
+    seam.corners[3] = Some([4, 5, 2]);
+    let both_sides = Displaced {
+        height: 4.0,
+        offset: -2.0,
+        ..plate.clone()
+    };
+    let inward = Displaced {
+        height: -2.0,
+        offset: -0.5,
+        ..plate.clone()
+    };
+    let slanted = Displaced::plate(WHOLE_IMAGE, [0.6, -0.3, 1.0]);
+    let cases = [
+        ("cut", &plate, cut),
+        ("cut inward", &inward, cut),
+        ("cut both sides", &both_sides, cut),
+        ("cut seam", &seam, cut),
+        ("cut slanted", &slanted, cut),
+        ("cut octahedron", &Displaced::octahedron(), cut),
+        ("join", &plate, join),
+        ("join inward", &inward, join),
+        ("join octahedron", &Displaced::octahedron(), join),
+        ("intersect", &plate, intersect),
+        ("intersect both sides", &both_sides, intersect),
+        ("nested", &slanted, nested),
+    ];
+    let settings = Settings {
+        displacement: DisplacementView::Shape,
+        back_face_color: [255, 0, 0],
+        ..Default::default()
+    };
+    with_renderer(|renderer| {
+        let mut failures = Vec::new();
+        for (name, shape, add) in cases {
+            for (i, transform) in [None, Some(&DISTORTION)].into_iter().enumerate() {
+                let [real, divided] = [false, true].map(|is| shape.data_in(transform, is, add));
+                assert!(real.has_displacement());
+                let open = Section {
+                    is_filled: false,
+                    ..Section::new(real.bounds(), [0.0, 1.0, 0.0], 0.5)
+                };
+                for (j, (angles, section)) in [
+                    ([30.0, 40.0], None),
+                    ([200.0, 15.0], None),
+                    ([100.0, -35.0], None),
+                    ([30.0, 40.0], Some(open)),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let settings = Settings {
+                        section,
+                        ..settings
+                    };
+                    let [real, divided] =
+                        [&real, &divided].map(|data| draw(renderer, data, angles, &settings));
+                    let name = format!("displaced {name} {i} {j}");
+                    save(&name, &real);
+                    save(&format!("{name} divided"), &divided);
+                    let different = count_different(&real, &divided);
+                    println!("{name}: {different}");
+                    if different >= 200 {
+                        failures.push((name, different));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    });
+}
+
+/// Rays that only touch a crest find it, and there is nothing to see where displaced triangles meet.
+#[test]
+fn test_displacement_from_close_up() {
+    const SIZE: u32 = 768;
+    let shape = Displaced::plate(WHOLE_IMAGE, [0.6, -0.3, 1.0]);
+    let cut = |model: &mut ModelBuilder, base: ObjectId| {
+        let operand = add_mesh(model, cuboid([3.0, -2.0, 1.0], [7.0, 6.0, 9.0]));
+        let operands = [(operand, translation(0.0, 0.0, 0.0))];
+        add_boolean(model, base, BooleanOperation::Difference, &operands)
+    };
+    let settings = Settings {
+        displacement: DisplacementView::Shape,
+        ..Default::default()
+    };
+    with_renderer(|renderer| {
+        let whole = [false, true].map(|is| shape.data(None, is));
+        let cut = [false, true].map(|is| shape.data_in(None, is, cut));
+        for (name, pair) in [("whole", &whole), ("cut", &cut)] {
+            for (i, [yaw, pitch]) in [[30.0, 40.0], [120.0, 25.0]].into_iter().enumerate() {
+                let [real, divided] = pair.each_ref().map(|data| {
+                    let center = data.bounds().center();
+                    let [min, max] = [[2.0, 1.0, 1.5], [8.0, 7.0, 5.0]].map(Vec3::from_array);
+                    let mut camera = Camera::new(data);
+                    camera.set_angles(yaw, pitch);
+                    camera.fit_box(min - center, max - center, 1.0);
+                    pollster::block_on(renderer.set_scene(data)).unwrap();
+                    renderer
+                        .render_to_pixels([SIZE; 2], &camera, &settings)
+                        .unwrap()
+                });
+                // The flat triangles of the divided mesh have slightly other colors
+                let pairs = real.chunks(4).zip(divided.chunks(4));
+                let is_far = |(a, b): &(&u8, &u8)| a.abs_diff(**b) > 90;
+                let different = pairs
+                    .filter(|(a, b)| a.iter().zip(*b).any(|pair| is_far(&pair)))
+                    .count();
+                println!("close-up {name} {i}: {different}");
+                assert!(different < 600, "{name} {i}: {different} pixels");
+            }
+        }
+    });
+}
+
 fn add_boolean(
     model: &mut ModelBuilder,
     base: ObjectId,
@@ -2067,12 +2225,23 @@ impl Displaced {
 
     /// Prepares the object, or its divided mesh. Small cubes far away give both the same bounds.
     fn data(&self, transform: Option<&[f64; 12]>, is_divided: bool) -> SceneData {
+        self.data_in(transform, is_divided, |_, object| object)
+    }
+
+    /// Like [`Self::data`], but shows the object that `add` makes from it.
+    fn data_in(
+        &self,
+        transform: Option<&[f64; 12]>,
+        is_divided: bool,
+        add: impl Fn(&mut ModelBuilder, ObjectId) -> ObjectId,
+    ) -> SceneData {
         let mut model = ModelBuilder::new(Unit::Millimeter, true);
         let object = if is_divided {
             add_mesh(&mut model, self.divided())
         } else {
             self.add_to(&mut model)
         };
+        let object = add(&mut model, object);
         let marks = if transform.is_some() {
             [-32.0, 34.0]
         } else {

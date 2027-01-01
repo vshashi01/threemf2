@@ -8,7 +8,7 @@ use std::sync::Arc;
 use glam::Vec3;
 use threemf2::model::domain::material::TileStyle;
 use threemf2::model::domain::mesh::Mesh;
-use threemf2_thumbnail::parts::{DisplacedTriangle, Displacement, HeightMap};
+use threemf2_thumbnail::parts::{Aabb, DisplacedTriangle, Displacement, HeightMap};
 
 /// Directions have to point out of the triangle at least this much, as a part of their length.
 const MIN_OUTWARD: f32 = 0.01;
@@ -47,6 +47,17 @@ impl Shell<'_> {
         })
     }
 
+    /// Returns a box around the space that the surface can be in, with some room around it.
+    pub fn bounds(&self) -> Aabb {
+        let mut bounds = Aabb::EMPTY;
+        self.reach().for_each(|point| bounds.include(point));
+        let margin = self.bulge() + 1e-2 * bounds.min.distance(bounds.max);
+        Aabb {
+            min: bounds.min - margin,
+            max: bounds.max + margin,
+        }
+    }
+
     /// Directions between the corners get their full length again, which bends the surface outward.
     pub fn bulge(&self) -> f32 {
         let directions = self.source.corners.map(|corner| corner.direction);
@@ -61,23 +72,39 @@ impl Shell<'_> {
 
 /// Returns the shells of the triangles that are displaced. The others stay flat, also those whose directions do
 /// not point out of the mesh.
-pub(crate) fn shells<'d>(mesh: &Mesh, displacement: &'d Displacement) -> Vec<Shell<'d>> {
+pub(crate) fn mesh_shells<'d>(mesh: &Mesh, displacement: &'d Displacement) -> Vec<Shell<'d>> {
     let vertices = &mesh.vertices.vertex;
+    let triangles = mesh.triangles.triangle.iter().enumerate();
+    let corners = triangles.filter_map(|(i, triangle)| {
+        let corner = |index: u32| {
+            let v = vertices.get(index as usize)?;
+            Some(Vec3::from(
+                [&v.x, &v.y, &v.z].map(|value| value.value() as f32),
+            ))
+        };
+        Some((
+            i,
+            [
+                corner(triangle.v1)?,
+                corner(triangle.v2)?,
+                corner(triangle.v3)?,
+            ],
+        ))
+    });
+    shells(corners, displacement)
+}
+
+/// Returns the shells like [`mesh_shells`], from the numbers of the triangles in the mesh and their corners.
+pub(crate) fn shells(
+    triangles: impl Iterator<Item = (usize, [Vec3; 3])>,
+    displacement: &Displacement,
+) -> Vec<Shell<'_>> {
     let mut limits: HashMap<*const HeightMap, [f32; 2]> = HashMap::new();
     let mut shells: Vec<Shell> = Vec::new();
-    for (i, (triangle, source)) in (mesh.triangles.triangle.iter())
-        .zip(&displacement.triangles)
-        .enumerate()
-    {
-        let Some(source) = source else {
+    for (i, corners) in triangles {
+        let Some(Some(source)) = displacement.triangles.get(i) else {
             continue;
         };
-        let indices = [triangle.v1, triangle.v2, triangle.v3].map(|i| vertices.get(i as usize));
-        let [Some(a), Some(b), Some(c)] = indices else {
-            continue;
-        };
-        let corners =
-            [a, b, c].map(|v| Vec3::from([&v.x, &v.y, &v.z].map(|value| value.value() as f32)));
         let Some(normal) = (corners[1] - corners[0])
             .cross(corners[2] - corners[0])
             .try_normalize()

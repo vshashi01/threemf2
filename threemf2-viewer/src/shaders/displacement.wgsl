@@ -321,6 +321,63 @@ fn cross_shell(s: u32, start: vec3f, end: vec3f) -> ShellHit {
     return NO_SHELL_HIT;
 }
 
+// Returns how far it is along a ray to the next line between two values of the image, where the slope changes. It is
+// smooth between these lines. `place` and `across` are in texels.
+fn next_texel_line(map: u32, place: vec2f, across: vec2f) -> f32 {
+    var distance = FAR_AWAY;
+    for (var axis = 0u; axis < 2u; axis++) {
+        if abs(across[axis]) < 1e-12 {
+            continue;
+        }
+        let forward = sign(across[axis]);
+        // Lines through the centers of the texels, and those at their edges if the values change there
+        for (var i = 0u; i < 2u; i++) {
+            let is_used = select(words[map + 2u + axis] == 3u || words[map + 4u] == 1u, words[map + 4u] != 1u, i == 0u);
+            if !is_used {
+                continue;
+            }
+            let shift = select(0.0, 0.5, i == 0u);
+            // A line that is reached already does not count
+            let reached = (place[axis] - shift) * forward + 1e-3;
+            distance = min(distance, (floor(reached) + 1.0 - (place[axis] - shift) * forward) / abs(across[axis]));
+        }
+    }
+    return distance;
+}
+
+// Returns how far a point on a stretch is above the displaced surface.
+fn height_above(s: u32, start: vec3f, across: vec3f, at: f32) -> f32 {
+    let p = start + across * at;
+    return p.z - displacement(s, corner_weights(p));
+}
+
+// Returns where the curve through four evenly spaced values from 0 to 1 is highest and lowest in between, in this
+// order. Without such a place, the number is 1.
+fn turning_points(v: vec4f) -> vec2f {
+    let a = 13.5 * (v.w - v.x + 3.0 * (v.y - v.z));
+    let b = 4.5 * (2.0 * v.x - 5.0 * v.y + 4.0 * v.z - v.w);
+    let c = 0.5 * (-11.0 * v.x + 18.0 * v.y - 9.0 * v.z + 2.0 * v.w);
+    let d = b * b - a * c;
+    if d <= 0.0 {
+        return vec2f(1.0);
+    }
+    let q = -(b + select(-1.0, 1.0, b >= 0.0) * sqrt(d));
+    var places = vec2f(1.0);
+    if abs(a) > 1e-20 {
+        places.x = q / a;
+    }
+    if abs(q) > 1e-20 {
+        places.y = c / q;
+    }
+    places = select(vec2f(1.0), places, (places > vec2f(0.0)) & (places < vec2f(1.0)));
+    return vec2f(min(places.x, places.y), max(places.x, places.y));
+}
+
+fn shell_top(q: vec3f, t: f32, from_above: bool) -> ShellHit {
+    let weights = max(corner_weights(q), vec3f(0.0));
+    return ShellHit(t, TOP, weights / (weights.x + weights.y + weights.z), !from_above, false);
+}
+
 // Finds the displaced surface on a stretch between two points.
 fn cross_top(s: u32, start: vec3f, end: vec3f, inside: Span) -> ShellHit {
     let across = end - start;
@@ -332,6 +389,7 @@ fn cross_top(s: u32, start: vec3f, end: vec3f, inside: Span) -> ShellHit {
     let a = (limits.x - margin - start.z) / speed;
     let b = (limits.y + margin - start.z) / speed;
     var place = max(inside.start, min(a, b));
+    let first = place;
     let last = min(inside.end, max(a, b));
     if place >= last {
         return NO_SHELL_HIT;
@@ -341,15 +399,24 @@ fn cross_top(s: u32, start: vec3f, end: vec3f, inside: Span) -> ShellHit {
     let first_uv = shell_uv(s, corner_weights(start));
     let uv_across = shell_uv(s, corner_weights(end)) - first_uv;
     let factors = read_vec3(s + 24u);
-    let texels = abs(uv_across) * image_size(map);
+    let size_in_texels = image_size(map);
+    let first_texel = vec2f(first_uv.x, 1.0 - first_uv.y) * size_in_texels;
+    let texels_across = vec2f(uv_across.x, -uv_across.y) * size_in_texels;
+    let texels = abs(texels_across);
     // How many texels the whole stretch has
     let length = max(max(texels.x, texels.y), 1e-6);
     let last_level = words[map + 5u] - 1u;
     var level = min(u32(ceil(log2(max(length * (last - place), 1.0)))), last_level);
+    // The side of the surface where the last step ended: 1 above, -1 below, 0 not known
+    var side = 0;
     for (var i = 0u; i < MAX_SHELL_STEPS; i++) {
         let finest = i / STEPS_PER_LEVEL;
         level = max(level, finest);
-        let next = min(place + exp2(f32(level)) / length, last);
+        var step = exp2(f32(level)) / length;
+        if level == 0u {
+            step = min(step, next_texel_line(map, first_texel + texels_across * place, texels_across));
+        }
+        let next = min(place + step, last);
         let p = start + across * place;
         let q = start + across * next;
         let range = displacement_range(
@@ -364,35 +431,47 @@ fn cross_top(s: u32, start: vec3f, end: vec3f, inside: Span) -> ShellHit {
             level -= 1u;
             continue;
         }
-        if !is_free {
-            var is_above = p.z > displacement(s, corner_weights(p));
-            // First looks at some places, and then between the two where the ray changes sides
-            var low = place;
-            var high = next;
-            var is_found = false;
-            var count = 4u;
-            for (var j = 1u; j <= count; j++) {
-                var at = mix(place, next, f32(j) / 4.0);
-                if is_found {
+        if is_free {
+            side = select(-1, 1, max(p.z, q.z) >= range.x);
+        } else {
+            // Values can jump at the lines, so this stays away from them. At the ends, the neighbors continue
+            let inset = min(1e-3 / length, 0.1 * (next - place));
+            let begin = place + select(inset, 0.0, place == first);
+            let size = next - select(inset, 0.0, next >= last) - begin;
+            // The image is read in as few places of the code as possible, which browsers prepare much faster
+            var values: vec4f;
+            for (var j = 0u; j < 4u; j++) {
+                values[j] = height_above(s, start, across, begin + size * f32(j) / 3.0);
+            }
+            let is_above = values.x > 0.0;
+            var found = -1.0;
+            if side != 0 && (side > 0) != is_above {
+                return shell_top(start + across * place, place, side > 0);
+            }
+            let turns = turning_points(values);
+            let ends = vec3f(turns, 1.0);
+            var low = 0.0;
+            for (var j = 0u; j < 3u && found < 0.0; j++) {
+                // First the end itself, then ever closer to the surface if it is on the other side
+                var high = ends[j];
+                var at = high;
+                for (var k = 0u; k <= REFINEMENTS; k++) {
+                    if (height_above(s, start, across, begin + size * at) > 0.0) != is_above {
+                        high = at;
+                        found = begin + size * high;
+                    } else {
+                        low = at;
+                        if k == 0u {
+                            break;
+                        }
+                    }
                     at = 0.5 * (low + high);
                 }
-                let r = start + across * at;
-                let is_same = (r.z > displacement(s, corner_weights(r))) == is_above;
-                if is_same {
-                    low = at;
-                } else {
-                    high = at;
-                    if !is_found {
-                        is_found = true;
-                        count = j + REFINEMENTS;
-                    }
-                }
             }
-            if is_found {
-                let weights = max(corner_weights(start + across * high), vec3f(0.0));
-                let sum = weights.x + weights.y + weights.z;
-                return ShellHit(high, TOP, weights / sum, !is_above, false);
+            if found >= 0.0 {
+                return shell_top(start + across * found, found, is_above);
             }
+            side = select(-1, 1, is_above);
         }
         if next >= last {
             break;

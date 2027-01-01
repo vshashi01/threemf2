@@ -6,6 +6,8 @@ use glam::{DVec3, Mat4};
 use threemf2::model::domain::boolean::BooleanOperation;
 
 use crate::bbox::BoundingBox;
+#[cfg(feature = "scene-parts")]
+use crate::height_map::Displacement;
 use crate::implicit::ImplicitSurface;
 use crate::march::Marcher;
 use crate::materials::MeshPaint;
@@ -35,6 +37,9 @@ pub enum Base {
         triangles: Arc<TriangleTree>,
         paint: Option<Arc<MeshPaint>>,
         lattice: Option<Lattice>,
+        /// How the surface is displaced, which the triangles leave out.
+        #[cfg(feature = "scene-parts")]
+        displacement: Option<Arc<Displacement>>,
     },
     Boolean(Arc<BooleanSolid>),
 }
@@ -170,6 +175,7 @@ impl<'s> BooleanTracer<'s> {
                 triangles,
                 paint,
                 lattice,
+                ..
             } => BaseTracer::Mesh {
                 triangles: MeshTracer::new(triangles, paint.as_deref(), &base_transform, view),
                 lattice: lattice.as_ref().and_then(|lattice| {

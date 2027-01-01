@@ -21,7 +21,7 @@ use threemf2_thumbnail::{BeamLatticeSurface, ImplicitSurface, Rgba, Scene};
 
 use crate::Error;
 use crate::camera::{Camera, axes};
-use crate::displacement::{Shell, Wall, height_map_words, shells};
+use crate::displacement::{Shell, Wall, height_map_words, mesh_shells, shells};
 use crate::open_edges::open_edges;
 use crate::surface::ShaderSurface;
 use crate::transfer::transfer_struct;
@@ -87,6 +87,8 @@ pub struct SceneData {
     /// Beams and balls that a clipping mesh cuts.
     pub(crate) cut_lattices: Vec<Draw>,
     pub(crate) booleans: Vec<Draw>,
+    /// Boolean shapes with a displaced base.
+    pub(crate) displaced_booleans: Vec<Draw>,
     pub(crate) surfaces: Vec<(Draw, ShaderSurface)>,
     /// Whether some colors of the model can be seen through.
     pub(crate) has_transparency: bool,
@@ -104,6 +106,7 @@ transfer_struct!(SceneData {
     lattices,
     cut_lattices,
     booleans,
+    displaced_booleans,
     has_transparency,
     bounds,
     tree,
@@ -203,16 +206,18 @@ impl SceneData {
             .iter()
             .map(|(mesh, entries)| {
                 let displacement = entries.first().and_then(|e| e.displacement.as_deref());
-                displacement.map_or(Vec::new(), |displacement| shells(mesh, displacement))
+                displacement.map_or(Vec::new(), |displacement| mesh_shells(mesh, displacement))
             })
             .collect();
-        let (center, bounds) = measure(scene, surfaces, &shells)?;
+        let solid_shells = solid_shells(scene);
+        let (center, bounds) = measure(scene, surfaces, &shells, &solid_shells)?;
         let mut packer = Packer {
             words: Vec::new(),
             world: DMat4::from_translation(-center.as_dvec3()),
             palettes: HashMap::new(),
             images: HashMap::new(),
             height_maps: HashMap::new(),
+            displaced_bases: HashMap::new(),
             trees: HashMap::new(),
             mesh_paints: HashMap::new(),
             boxes: Vec::new(),
@@ -246,6 +251,7 @@ impl SceneData {
             lattices: Vec::new(),
             cut_lattices: Vec::new(),
             booleans: Vec::new(),
+            displaced_booleans: Vec::new(),
             surfaces: Vec::new(),
             has_transparency: false,
             bounds,
@@ -330,22 +336,23 @@ impl SceneData {
 
         for entry in scene.booleans() {
             let draw = draw(1, 1);
-            let bounds = entry.solid.bounding_box(&Mat4::IDENTITY);
-            if bounds.is_empty() {
+            let bounds = solid_bounds(&entry.solid, &Mat4::IDENTITY, &solid_shells);
+            if !bounds.min.cmple(bounds.max).all() {
                 continue;
             }
-            let local = Local::new(Aabb {
-                min: bounds.min,
-                max: bounds.max,
-            });
+            let local = Local::new(bounds);
             let mut record = packer.record(&entry.transform, &local, None);
             if record.is_flat() {
                 continue;
             }
             record.node = entry.node as u32;
-            packer.boolean(&entry.solid, &local, &mut record)?;
+            packer.boolean(&entry.solid, &local, &solid_shells, &mut record)?;
             packer.write(draw.first_object, &record);
-            data.booleans.push(draw);
+            if base_shells(&entry.solid, &solid_shells).is_some() {
+                data.displaced_booleans.push(draw);
+            } else {
+                data.booleans.push(draw);
+            }
         }
 
         for surface in surfaces {
@@ -394,10 +401,10 @@ impl SceneData {
         &self.problems
     }
 
-    /// Returns true if there are displaced triangles outside of boolean shapes, see
+    /// Returns true if there are displaced triangles, see
     /// [`Settings::displacement`](crate::Settings::displacement).
     pub fn has_displacement(&self) -> bool {
-        !self.displaced.is_empty()
+        !(self.displaced.is_empty() && self.displaced_booleans.is_empty())
     }
 
     /// Returns the objects in the scene.
@@ -417,11 +424,94 @@ impl SceneData {
     }
 }
 
+/// The displaced triangles of the bases of boolean shapes, by their displacement.
+type SolidShells<'s> = HashMap<*const Displacement, Vec<Shell<'s>>>;
+
+/// Returns the shells of all bases that have any.
+fn solid_shells<'s>(scene: &'s Scene) -> SolidShells<'s> {
+    let mut result = HashMap::new();
+    for entry in scene.booleans() {
+        if let Some((triangles, displacement)) = displaced_base(&entry.solid)
+            && let Entry::Vacant(place) = result.entry(std::ptr::from_ref(displacement))
+        {
+            let order = triangles.order().iter().map(|i| *i as usize);
+            let corners = triangles.triangles().iter().copied();
+            place.insert(shells(order.zip(corners), displacement));
+        }
+    }
+    result.retain(|_, shells: &mut Vec<_>| !shells.is_empty());
+    result
+}
+
+/// Returns the mesh at the start of a boolean shape if it has a displacement.
+fn displaced_base(solid: &BooleanSolid) -> Option<(&TriangleTree, &Displacement)> {
+    match &solid.base {
+        Base::Boolean(solid) => displaced_base(solid),
+        Base::Mesh {
+            triangles,
+            displacement,
+            ..
+        } => Some((triangles, displacement.as_deref()?)),
+    }
+}
+
+fn base_shells<'s, 'a>(
+    solid: &BooleanSolid,
+    shells: &'a SolidShells<'s>,
+) -> Option<&'a [Shell<'s>]> {
+    let (_, displacement) = displaced_base(solid)?;
+    shells
+        .get(&std::ptr::from_ref(displacement))
+        .map(Vec::as_slice)
+}
+
+/// Returns a box that contains a boolean shape, with the space that its surface can be displaced to.
+fn solid_bounds(solid: &BooleanSolid, transform: &Mat4, shells: &SolidShells) -> Aabb {
+    let Some(displaced) = base_shells(solid, shells) else {
+        return to_aabb(&solid.bounding_box(transform));
+    };
+    let base_transform = *transform * solid.base_transform;
+    let unite = |a: Aabb, b: Aabb| a.union(&b);
+    let mut bounds = match &solid.base {
+        Base::Boolean(solid) => solid_bounds(solid, &base_transform, shells),
+        Base::Mesh {
+            triangles, lattice, ..
+        } => {
+            let transform = base_transform.as_dmat4();
+            let mut bounds = mesh_bounds(triangles, &transform);
+            if let Some(lattice) = lattice {
+                bounds = unite(bounds, lattice_bounds(lattice, &transform));
+            }
+            let reach = displaced.iter().map(Shell::bounds);
+            let reach = reach.fold(Aabb::EMPTY, unite);
+            unite(bounds, outer_bounds(&Record::new(transform, &reach)))
+        }
+    };
+    for operand in &solid.operands {
+        let transform = (*transform * operand.transform).as_dmat4();
+        let operand = mesh_bounds(&operand.triangles, &transform);
+        bounds = match solid.operation {
+            BooleanOperation::Union => unite(bounds, operand),
+            BooleanOperation::Difference => bounds,
+            BooleanOperation::Intersection => Aabb {
+                min: bounds.min.max(operand.min),
+                max: bounds.max.min(operand.max),
+            },
+        };
+    }
+    if bounds.min.cmple(bounds.max).all() {
+        bounds
+    } else {
+        Aabb::EMPTY
+    }
+}
+
 /// Returns the center and the size of a scene.
 fn measure(
     scene: &Scene,
     surfaces: &[ShaderSurface],
     shells: &[Vec<Shell>],
+    solid_shells: &SolidShells,
 ) -> Result<(Vec3, SceneBounds), Error> {
     let displaced: Vec<(_, Vec<Vec3>)> = scene
         .meshes()
@@ -442,6 +532,14 @@ fn measure(
                 for point in points {
                     bounds.include(transform.transform_point3(*point));
                 }
+            }
+        }
+        for entry in scene.booleans() {
+            if base_shells(&entry.solid, solid_shells).is_some() {
+                let solid =
+                    solid_bounds(&entry.solid, &(*transform * entry.transform), solid_shells);
+                bounds.min = bounds.min.min(solid.min);
+                bounds.max = bounds.max.max(solid.max);
             }
         }
         for surface in surfaces {
@@ -686,6 +784,8 @@ struct Packer {
     images: HashMap<u64, u32>,
     /// Position of the images of displacements that are packed already.
     height_maps: HashMap<*const HeightMap, u32>,
+    /// Position of what [`Self::displaced`] packed for the bases of boolean shapes.
+    displaced_bases: HashMap<*const Displacement, u32>,
     /// Position of the triangles and nodes of the parts of boolean shapes that are packed already.
     trees: HashMap<*const TriangleTree, [u32; 2]>,
     /// Position of the properties of triangles that are packed already. The order of the triangles depends
@@ -771,7 +871,7 @@ impl Packer {
 
     /// Packs the shells of a mesh, see `shaders/displacement.wgsl`. Returns the position of three words: the paint
     /// without the images of displacements, a bit for each triangle that tells whether it is displaced, and the
-    /// shells.
+    /// shells. [`Self::displaced_base`] adds two more.
     fn displaced(
         &mut self,
         displacement: &Displacement,
@@ -837,6 +937,30 @@ impl Packer {
 
         let position = self.position();
         self.words.extend([paint, flags_position, first]);
+        position
+    }
+
+    /// Packs the shells of the base of a boolean shape, with a tree to find them. Its nodes and the numbers of the
+    /// shells in its order follow the words of [`Self::displaced`].
+    fn displaced_base(
+        &mut self,
+        displacement: &Displacement,
+        shells: &[Shell],
+        tree: &TriangleTree,
+        local: &Local,
+    ) -> u32 {
+        let key = std::ptr::from_ref(displacement);
+        if let Some(position) = self.displaced_bases.get(&key) {
+            return *position;
+        }
+        let boxes: Vec<Aabb> = shells.iter().map(Shell::bounds).collect();
+        let (boxes, order) = Bvh::build(&boxes);
+        let nodes = self.nodes(&boxes, local);
+        let list = self.position();
+        self.words.extend(order);
+        let position = self.displaced(displacement, shells, tree, local);
+        self.words.extend([nodes, list]);
+        self.displaced_bases.insert(key, position);
         position
     }
 
@@ -965,13 +1089,14 @@ impl Packer {
         &mut self,
         solid: &BooleanSolid,
         local: &Local,
+        shells: &SolidShells,
         record: &mut Record,
     ) -> Result<(), Error> {
         // From the coordinates of a part to those of the whole shape
         let mut transform = DMat4::from_translation(-local.center);
         let mut chain = Vec::new();
         let mut current = solid;
-        let (triangles, paint, lattice) = loop {
+        let (triangles, paint, lattice, displacement) = loop {
             let base_transform = transform * current.base_transform.as_dmat4();
             chain.push((current, transform));
             transform = base_transform;
@@ -981,7 +1106,8 @@ impl Packer {
                     triangles,
                     paint,
                     lattice,
-                } => break (triangles, paint, lattice),
+                    displacement,
+                } => break (triangles, paint, lattice, displacement),
             }
         };
         if chain.len() > MAX_LEVELS {
@@ -1001,7 +1127,18 @@ impl Packer {
         let placed = record.world_from_local * transform;
 
         let mut parts = Vec::new();
-        if let Some(part) = self.mesh_part(triangles, paint.as_deref(), transform) {
+        if let Some(mut part) = self.mesh_part(triangles, paint.as_deref(), transform) {
+            if let Some(shells) = base_shells(solid, shells)
+                && let Some(displacement) = displacement
+            {
+                let local = Local::new(triangles.tree().bounds());
+                part.displaced = self.displaced_base(displacement, shells, triangles, &local);
+                for bounds in shells.iter().map(Shell::bounds) {
+                    let bounds = local.bounds(&bounds);
+                    part.min = part.min.min(bounds.min);
+                    part.max = part.max.max(bounds.max);
+                }
+            }
             parts.push(part);
             self.add_box(node, mesh_bounds(triangles, &placed));
         }

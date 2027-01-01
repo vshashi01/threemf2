@@ -189,7 +189,8 @@ pixel with a ray through the image, so the file keeps its few triangles. The gap
 as the specification asks for. The menu with the eye can put the image on the flat surface instead, as in thumbnails, or
 leave it out. This choice is only there for files with displaced surfaces.
 
-- Boolean shapes and filled sections use the flat surface with the image on it. Open sections cut the real shape.
+- Boolean shapes cut or join the real shape of their base. 3MF does not allow displaced operands.
+- Filled sections use the flat surface with the image on it, for the whole scene. Open sections cut the real shape.
 - The wireframe, the open edges and the corners for the ruler are those of the flat mesh, and so is the size in the details.
 - Triangles stay flat if their displacement is incomplete, the image cannot be read, or a direction does not point outward.
 

@@ -676,6 +676,12 @@ impl Editor<'_> {
         if self.kind(source)? != Kind::Mesh {
             return problem("the operands of a boolean shape have to be meshes");
         }
+        let object = self.object(source);
+        if object.is_some_and(|object| object.get_displacement_mesh().is_some()) {
+            return problem(
+                "the operands of a boolean shape cannot be displaced. Only its base can",
+            );
+        }
         self.check_solid(source)
     }
 

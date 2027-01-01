@@ -5,6 +5,7 @@ use std::io::Cursor;
 use image::{DynamicImage, GrayImage, ImageFormat};
 use pretty_assertions::assert_eq;
 use threemf2::model::builder::ModelBuilder;
+use threemf2::model::domain::boolean::BooleanOperation;
 use threemf2::model::domain::model::Unit;
 use threemf2::model::domain::types::{OptionalResourceIndex, PathResource};
 use threemf2::package::ThreemfPackage;
@@ -279,6 +280,52 @@ fn test_groups_can_use_another_image() {
 
     apply(&mut package, &to(node(TWO)));
     assert_eq!(package.root.resources.disp2dgroup[0].dispid, TWO);
+}
+
+/// 3MF only allows plain meshes as operands.
+#[test]
+fn test_boolean_shapes_can_only_have_a_displaced_base() {
+    const PLAIN: u32 = MESH + 1;
+    const SHAPE: u32 = MESH + 2;
+    let mut model = ModelBuilder::new(Unit::Millimeter, true);
+    add_to(&mut model);
+    let plain = model
+        .add_mesh_object(|mesh| {
+            mesh.add_vertices(&[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+            mesh.add_triangle(&[0, 1, 2]);
+            Ok(())
+        })
+        .unwrap();
+    let shape = model
+        .add_booleanshape_object(|shape| {
+            shape.base_object(plain, BooleanOperation::Union);
+            shape.add_boolean(plain);
+            Ok(())
+        })
+        .unwrap();
+    model.add_build(None).unwrap();
+    model.add_build_item(shape).unwrap();
+    let mut package = ThreemfPackageBuilder::new();
+    package.set_root_model(model.build().unwrap());
+    let mut package = package.build().unwrap();
+
+    let connect = |role: &str| Change::Reconnect {
+        link: LinkKey {
+            source: node(PLAIN),
+            user: node(SHAPE),
+            role: role.into(),
+        },
+        source: node(MESH),
+    };
+    let add = Change::Connect {
+        source: node(MESH),
+        user: node(SHAPE),
+    };
+    for change in [connect("operand"), add] {
+        let error = error(&mut package, &change);
+        assert!(error.contains("cannot be displaced"), "{error}");
+    }
+    apply(&mut package, &connect("base"));
 }
 
 #[test]

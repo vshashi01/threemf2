@@ -94,9 +94,11 @@ fn add_mesh_events(part: u32, ray: LocalRay) {
     var from_crossing = from_depth(first_event.t - 1e-5 * far_plane());
     var winding = 0;
     for (var round = 0u; round < MAX_CROSSING_ROUNDS; round++) {
-        let around = cross_mesh(ray, object_data(part), object_nodes(part), from_crossing, events_to());
+        let to_t = events_to();
+        let around = cross_mesh(ray, object_data(part), object_nodes(part), from_crossing, to_t);
+        let around_shells = cross_shells(part, ray, from_crossing, to_t);
         if round == 0u {
-            winding = around;
+            winding = around + around_shells;
         }
         for (var i = 0u; i < crossing_count; i++) {
             let crossing = crossings[i];
@@ -351,6 +353,7 @@ fn fragment_boolean(in: BoxOut) -> RayOut {
     let p = part_ray.origin + part_ray.direction * (hit.t - part_ray.shift);
     let view = normalize(world.direction);
 
+    let is_shell = !part_is_lattice(part) && (hit.item & SHELL) != 0u;
     var normal: vec3f;
     var point: PaintPoint;
     if part_is_lattice(part) {
@@ -358,7 +361,12 @@ fn fragment_boolean(in: BoxOut) -> RayOut {
         normal = lattice_normal(part, lattice_hit, p);
         point = lattice_paint(part, lattice_hit, p);
     } else if is_at_section(kept, hit.t) {
-        point = solid_paint(object_paint(part));
+        point = solid_paint(mesh_paint(part));
+    } else if is_shell {
+        let pixel = sample_size(world.origin + world.direction * hit.t);
+        let surface = shell_surface(o, part, hit.item, p, pixel);
+        normal = surface.normal;
+        point = surface.point;
     } else {
         normal = triangle_normal(object_data(part), hit.item);
         // Half of the normal is the area of the triangle. In world space it is scaled by the
@@ -367,7 +375,7 @@ fn fragment_boolean(in: BoxOut) -> RayOut {
         let pixel_area = 0.5 * abs(dot(normal, part_ray.direction))
             / max(abs(dot(across, part_ray.direction)), 1e-30)
             / area_scale(world.origin + world.direction * hit.t);
-        point = triangle_paint(object_data(part), object_paint(part), hit.item, p, pixel_area);
+        point = triangle_paint(object_data(part), mesh_paint(part), hit.item, p, pixel_area);
         if globals.settings.output >= OUTPUT_EDGE {
             var corners: array<vec3f, 3>;
             for (var i = 0u; i < 3u; i++) {
@@ -383,6 +391,12 @@ fn fragment_boolean(in: BoxOut) -> RayOut {
         normal = -normal;
     }
     normal = usable_normal(normal, view);
+    if is_shell {
+        // The slope is taken from around the point, which can be on the other side of a sharp edge
+        normal = normalize(normal);
+        normal -= view * max(dot(normal, view), 0.0);
+        normal = usable_normal(normal, view);
+    }
     if is_at_section(kept, hit.t) {
         normal = globals.settings.section.xyz;
     }

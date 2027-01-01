@@ -26,6 +26,8 @@ const SCENE: &[&str] = &[
     include_str!("shaders/lattice.wgsl"),
     include_str!("shaders/boolean.wgsl"),
 ];
+const FLAT_SOLID: &str = include_str!("shaders/flat_solid.wgsl");
+const DISPLACED_SOLID: &str = include_str!("shaders/displaced_solid.wgsl");
 const DISPLACEMENT: &str = include_str!("shaders/displacement.wgsl");
 const IMPLICIT: &str = include_str!("shaders/implicit.wgsl");
 const IMPLICIT_ENTRIES: [&str; 2] = ["vertex_object_box", "fragment_implicit"];
@@ -144,8 +146,6 @@ impl Default for Settings {
 }
 
 /// How to draw the displaced triangles of displacement meshes.
-///
-/// Boolean shapes always draw them as [`Image`](Self::Image).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplacementView {
     /// Where the displacement puts them, in the colors of the mesh. While a [filled](Section::is_filled) section
@@ -411,9 +411,11 @@ struct Pipelines {
     open_edges: OnceCell<wgpu::RenderPipeline>,
     guides: OnceCell<GuidePipelines>,
     /// For every [`SurfaceKind`], for solid and see-through surfaces.
-    surfaces: [[OnceCell<wgpu::RenderPipeline>; 2]; 6],
+    surfaces: [[OnceCell<wgpu::RenderPipeline>; 2]; 7],
     /// Only for displaced triangles.
     displacement: OnceCell<wgpu::ShaderModule>,
+    /// Only for boolean shapes with displaced triangles.
+    displaced_solid: OnceCell<wgpu::ShaderModule>,
 }
 
 /// The pipelines for the axes, the grid and the build platform.
@@ -444,6 +446,8 @@ enum SurfaceKind {
     CutLattice,
     Boolean,
     Displaced,
+    /// A boolean shape with displaced triangles.
+    DisplacedBoolean,
 }
 
 /// The pipelines for a surface with its own code.
@@ -480,6 +484,7 @@ struct GpuScene {
     lattices: Vec<Draw>,
     cut_lattices: Vec<Draw>,
     booleans: Vec<Draw>,
+    displaced_booleans: Vec<Draw>,
     surfaces: Vec<(Draw, ImplicitPipelines)>,
 }
 
@@ -676,6 +681,7 @@ impl Renderer {
             lattices: data.lattices.clone(),
             cut_lattices: data.cut_lattices.clone(),
             booleans: data.booleans.clone(),
+            displaced_booleans: data.displaced_booleans.clone(),
             surfaces,
         });
         Ok(())
@@ -1470,6 +1476,15 @@ impl GpuScene {
                 &self.booleans,
                 BOX_VERTICES,
             );
+            let kind = match settings.displacement_view() {
+                DisplacementView::Shape => SurfaceKind::DisplacedBoolean,
+                _ => SurfaceKind::Boolean,
+            };
+            draw_with(
+                &|| pipelines.surface(kind, is_second),
+                &self.displaced_booleans,
+                BOX_VERTICES,
+            );
         }
         draw_with(
             &|| pipelines.surface(SurfaceKind::Lattice, is_second),
@@ -1571,13 +1586,14 @@ impl Pipelines {
             bind_group_layouts: &[Some(bind_group_layout)],
             immediate_size: 0,
         });
-        let module = shader(device, "scene", &[COMMON, SCENE].concat());
+        let module = shader(device, "scene", &[COMMON, SCENE, &[FLAT_SOLID]].concat());
         Self {
             wireframe: OnceCell::new(),
             open_edges: Default::default(),
             guides: OnceCell::new(),
             surfaces: Default::default(),
             displacement: OnceCell::new(),
+            displaced_solid: OnceCell::new(),
             device: device.clone(),
             layout,
             module,
@@ -1663,13 +1679,19 @@ impl Pipelines {
             SurfaceKind::MeshSection => ["vertex_mesh_section", "fragment_mesh_section"],
             SurfaceKind::Lattice => ["vertex_lattice", "fragment_uncut_lattice"],
             SurfaceKind::CutLattice => ["vertex_lattice", "fragment_cut_lattice"],
-            SurfaceKind::Boolean => ["vertex_object_box", "fragment_boolean"],
+            SurfaceKind::Boolean | SurfaceKind::DisplacedBoolean => {
+                ["vertex_object_box", "fragment_boolean"]
+            }
             SurfaceKind::Displaced => ["vertex_shell", "fragment_shell"],
         };
         let module = || match kind {
             SurfaceKind::Displaced => self.displacement.get_or_init(|| {
                 let sources = [COMMON, &[DISPLACEMENT]].concat();
                 shader(&self.device, "displacement", &sources)
+            }),
+            SurfaceKind::DisplacedBoolean => self.displaced_solid.get_or_init(|| {
+                let sources = [COMMON, SCENE, &[DISPLACEMENT, DISPLACED_SOLID]].concat();
+                shader(&self.device, "displaced solid", &sources)
             }),
             _ => &self.module,
         };
