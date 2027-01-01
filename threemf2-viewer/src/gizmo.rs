@@ -10,6 +10,8 @@ use threemf2::model::domain::types::PathResource;
 use threemf2::package::ThreemfPackage;
 
 use crate::edit::{IDENTITY, places};
+use crate::layer_rules::LayeredObjects;
+use crate::layers::is_upright;
 use crate::transfer::transfer_struct;
 use crate::{Camera, NodeDetails, NodeRole, ObjectTree, rotation};
 
@@ -41,6 +43,12 @@ pub struct NodePlace {
     pub around: [f64; 12],
     /// How many nodes change with it, including this one.
     pub copies: usize,
+    /// The object around it whose slices keep it from changing.
+    pub locked_by: Option<String>,
+    /// The object in it, or itself, whose slices keep it from being tilted.
+    pub upright_for: Option<String>,
+    /// Whether the toolpaths of the build keep it from changing.
+    pub is_built: bool,
 }
 
 transfer_struct!(NodePlace {
@@ -50,6 +58,9 @@ transfer_struct!(NodePlace {
     transform,
     around,
     copies,
+    locked_by,
+    upright_for,
+    is_built,
 });
 
 /// Returns the places of all nodes. An object that is shown on its own has none.
@@ -58,6 +69,7 @@ pub(crate) fn node_places(
     tree: &ObjectTree,
     is_build: bool,
 ) -> Vec<Option<NodePlace>> {
+    let slices = LayeredObjects::new(package);
     let mut used = HashMap::<_, Vec<_>>::new();
     for place in places(package) {
         let key = (place.part.clone(), place.owner);
@@ -96,6 +108,13 @@ pub(crate) fn node_places(
                 transform: *transform,
                 around: numbers(&user.transform),
                 copies: 1,
+                locked_by: slices.locked_by(place).map(str::to_string),
+                // One that is tilted already can be turned back
+                upright_for: slices
+                    .upright_for(place)
+                    .filter(|_| is_upright(&matrix(transform)))
+                    .map(str::to_string),
+                is_built: slices.is_built(place),
             })
         });
         found.push(place);

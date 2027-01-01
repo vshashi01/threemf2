@@ -24,6 +24,7 @@ use threemf2_thumbnail::parts::Texture;
 use crate::copies::{moved, place_copies};
 use crate::edit::{FieldKey, places, resolve, restore_field, set_field};
 use crate::import::TEXTURE_TYPE;
+use crate::layer_rules::LayerGuard;
 use crate::{Error, Graph};
 
 /// Names a node of a [`Graph`](crate::Graph), except for files.
@@ -67,7 +68,7 @@ pub enum Change {
     /// Sets several values together.
     SetAll(Vec<(FieldKey, String)>),
     /// Lets a node use another one. What for depends on both: an object becomes an item of the build, a component or
-    /// an operand, colors become the default ones of a mesh, and slices replace those of a mesh.
+    /// an operand, colors become the default ones of a mesh, and slices replace those of an object.
     Connect { source: NodeKey, user: NodeKey },
     /// Lets all places of a link use another node.
     Reconnect { link: LinkKey, source: NodeKey },
@@ -113,18 +114,24 @@ impl Undo {
 
 /// Applies a change, and returns how to undo it and the node that it has added. Nothing changes if it is not possible.
 ///
+/// Slices show an object as a whole. While it has some, what it is made of cannot be changed, and it can only be turned
+/// around Z where it is used. While the build has toolpaths, nothing that it consists of can be changed, except for names
+/// and colors.
+///
 /// New places and objects get `uuid` if others in the model part have one.
 pub fn apply_change(
     package: &mut ThreemfPackage,
     change: &Change,
     uuid: &str,
 ) -> Result<(Undo, Option<NodeKey>), Error> {
+    let slices = LayerGuard::new(package);
     let mut editor = Editor {
         package,
         undo: Vec::new(),
         uuid,
     };
-    match editor.apply(change) {
+    let created = editor.apply(change);
+    match created.and_then(|created| slices.check(editor.package).map(|()| created)) {
         Ok(created) => Ok((Undo(editor.undo), created)),
         Err(error) => undo_failed(editor, error),
     }
@@ -259,11 +266,7 @@ impl Editor<'_> {
             (Kind::Colors, kind) if kind.is_object() => {
                 problem("only meshes have colors of their own")
             }
-            (Kind::Slices, Kind::Mesh) => {
-                self.check_same_part(source, user)?;
-                self.set_slices(user, source.id)
-            }
-            (Kind::Slices, kind) if kind.is_object() => problem("only meshes can have slices"),
+            (Kind::Slices, kind) if kind.is_object() => self.set_slices(user, Some(source)),
             (Kind::DisplacementImage, Kind::DisplacementGroup) => {
                 self.set_displacement_image(user, source)
             }
@@ -310,8 +313,7 @@ impl Editor<'_> {
                 self.replace_colors(link, source)
             }
             "slices" if kind == Kind::Slices && self.kind(user)?.is_object() => {
-                self.check_same_part(source, user)?;
-                self.set_slices(user, source.id)
+                self.set_slices(user, Some(source))
             }
             "toolpath" if kind == Kind::Toolpath => {
                 self.check_same_part(source, user)?;
@@ -975,18 +977,28 @@ impl Editor<'_> {
         Ok(())
     }
 
-    fn set_slices(&mut self, user: &NodeKey, id: Option<ResourceId>) -> Result<(), Error> {
+    fn set_slices(&mut self, user: &NodeKey, source: Option<&NodeKey>) -> Result<(), Error> {
+        let path = match source {
+            Some(source) if source.part != user.part => {
+                if user.part.is_some() {
+                    return problem("only the main model file can use slices of other ones");
+                }
+                source.part.clone()
+            }
+            _ => None,
+        };
+        let id = source.and_then(|source| source.id);
         let Some(object) = object_mut(self.package, user) else {
             return problem("the object is missing");
         };
         let old = (
             object.slicestackid,
-            object.slicepath.take(),
+            std::mem::replace(&mut object.slicepath, path),
             object.meshresolution,
         );
         object.slicestackid = id.map_or(OptionalResourceId::none(), OptionalResourceId::new);
         if id.is_none() {
-            // It says how the mesh relates to the slices
+            // It tells how the mesh relates to the slices
             object.meshresolution = None;
         }
         let user = user.clone();

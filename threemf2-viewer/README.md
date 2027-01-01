@@ -125,7 +125,7 @@ undo. Hold `Ctrl` for round steps, which depend on the zoom and the unit to work
 The handles are at the origin of the object, which the position stands for, and can be away from its surface. Their axes are
 those of the build, or of the assembly or boolean shape around it. To move a part of these, choose it in the tree, or let
 clicks select parts. If they are used several times, this changes all copies. Parts of boolean shapes have a box as preview.
-Toolpaths do not move with the items of the build.
+A build with toolpaths has to stay as it is, and slices keep objects upright, see [below](#slices-and-toolpaths).
 
 **Several objects** move together if they are items of the build, or parts of the same assembly or boolean shape. The handles
 are in the middle of them then. They turn together around it, or each on its own, which leaves them where they are. This is
@@ -219,9 +219,17 @@ shown, which stands out from the others, or only that one.
 
 - **Slices** are drawn as solids with straight sides, at the place of their object in the build. They are filled
   where contours go around, except for holes in the other direction. Contours that are not closed only get sides.
-  Objects without slices are left out, as are tilted ones, whose slices do not fit anymore.
+  Objects without slices are left out, as are tilted ones, whose slices do not fit anymore. The slices of an assembly or
+  boolean shape stand for everything in it, so those of its parts are not used.
 - **Toolpaths** are drawn as lines, as wide as the bead or laser spot of their profile, but at least one pixel.
   Their colors stand for the profile, the laser or the kind of line. Jumps between lines are not shown.
+
+Both only fit what they were made for, so some changes are refused until their link is removed in the Nodes view:
+
+- **An object with slices** can be moved and turned around Z, but not tilted, also not by an assembly around it. The
+  parts of an assembly or boolean shape with slices cannot be moved, added, removed or replaced.
+- **A build with toolpaths** cannot be changed at all, except for names, part numbers and colors. New objects can still be added to
+  the file, as long as they are not in the build.
 
 There is no selection, section or see-through in these modes. In JavaScript, use `hasSlices()`, `slices()`,
 `hasToolpaths()` and `toolpaths()` of the `Loader`, and `layerHeights()`, `layerNotes()`, `setLayers(first, last)`,
@@ -287,7 +295,7 @@ other. They turn an object around its own origin, so its position stays. Scale a
 Links can be changed as well:
 
 - **Add**: drag the round handle on the right of a node to what should use it, or click both. An object can go to the
-  build, an assembly or a boolean shape, colors and slices to a mesh, a texture to a texture group, and a displacement to a displacement group.
+  build, an assembly or a boolean shape, colors to a mesh, slices to any object, a texture to a texture group, and a displacement to a displacement group.
 - **Replace**: drag a link to another node to use that instead. This changes all places that the link stands for, which
   keep their position.
 - **Remove**: click a link and press `Del`. The "✕" next to a place in the fields removes only that one.

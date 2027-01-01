@@ -627,7 +627,9 @@ impl Viewer {
     /// with names such as `move-x`, `across-x` for a square across the X axis, and `turn-x`. All points are like those of
     /// `project`. `box` has the ends of the edges of boxes where nodes were dragged to that are not drawn there, such as
     /// parts of a boolean shape. `count` is how many nodes move, without those inside of others. `copies` is how many
-    /// change with each of them, including itself.
+    /// change with each of them, including itself. `lockedBy` is the name of an object around them whose slices keep them
+    /// from changing, and `uprightFor` of one in them whose slices keep them from being tilted. `isBuilt` tells if the
+    /// toolpaths of the build keep them from changing.
     pub fn gizmo(&self, width: f32, height: f32) -> Option<js_sys::Object> {
         let places = self.places_to_move()?;
         let (_, place) = places.first()?;
@@ -657,6 +659,9 @@ impl Viewer {
             .drag
             .as_ref()
             .map(|drag| self.dragged_boxes(&places, drag));
+        let upright_for = places
+            .iter()
+            .find_map(|(_, place)| place.upright_for.as_ref());
         Some(js_object([
             ("handles", js_sys::Array::from_iter(handles).into()),
             ("origin", numbers(&[gizmo.origin()?])),
@@ -669,6 +674,9 @@ impl Viewer {
             ("count", (places.len() as u32).into()),
             ("copies", (place.copies as u32).into()),
             ("isItem", place.id.is_none().into()),
+            ("lockedBy", place.locked_by.clone().into()),
+            ("uprightFor", upright_for.cloned().into()),
+            ("isBuilt", place.is_built.into()),
         ]))
     }
 
