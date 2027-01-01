@@ -759,6 +759,8 @@ impl<'a> Collector<'a> {
             Base::Boolean(solid)
         } else if let Some(mesh) = self.mesh(base_key, base_object) {
             Base::Mesh {
+                #[cfg(feature = "scene-parts")]
+                displacement: self.displacement(base_key, base_object),
                 triangles: self.tree(base_key, &mesh)?,
                 paint: self.paint(base_key, base_object, &mesh),
                 lattice: match &mesh.beamlattice {

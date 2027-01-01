@@ -101,6 +101,30 @@ The Z axis always points up in the image, so a vector does not turn the image ar
 In JavaScript, use `pickNormal(x, y)`, `pickEdge(x, y)`, `anglesToward(x, y, z)` and `turnAround(x, y, z)`. In Rust, use
 `Renderer::pick_direction`, `Camera::angles_toward` and `Camera::turn_around`.
 
+## Move and turn
+
+**Move and turn** (`T`) shows handles at the selected object, as long as it is on. They change the same position and rotation
+as the fields in the Nodes view:
+
+- **Arrows** move along an axis, and **squares** along two.
+- **Rings** turn around an axis. Objects that are flattened have none.
+
+A see-through preview follows the pointer. The file and the view only change when the handle is let go, as a single step to
+undo. Hold `Ctrl` for round steps, which depend on the zoom and the unit to work in, or 15° for rings. `Esc` cancels.
+
+The handles are at the origin of the object, which the position stands for, and can be away from its surface. Their axes are
+those of the build, or of the assembly or boolean shape around it. To move a part of these, choose it in the tree, or let
+clicks select parts. If they are used several times, this changes all copies. Parts of boolean shapes have a box as preview.
+Toolpaths do not move with the items of the build.
+
+**Several objects** move together if they are items of the build, or parts of the same assembly or boolean shape. The handles
+are in the middle of them then. They turn together around it, or each on its own, which leaves them where they are. This is
+a single step to undo as well. If more than 12 turn on their own, they have boxes as preview. Parts that are selected
+together with what they are in just move along.
+
+In JavaScript, use `gizmo(width, height)`, `dragGizmo(…)` and `endDrag()` of the `Viewer`. In Rust, use `NodeDetails::place`,
+`places_to_move`, `Gizmo` and `Renderer::set_previews`.
+
 ## Scale
 
 The ruler along the bottom of the 3D view shows how long things on the screen are. It starts with 0 at the left, stays in
@@ -170,7 +194,8 @@ pixel with a ray through the image, so the file keeps its few triangles. The gap
 as the specification asks for. The menu with the eye can put the image on the flat surface instead, as in thumbnails, or
 leave it out. This choice is only there for files with displaced surfaces.
 
-- Boolean shapes and filled sections use the flat surface with the image on it. Open sections cut the real shape.
+- Boolean shapes cut or join the real shape of their base. 3MF does not allow displaced operands.
+- Filled sections use the flat surface with the image on it, for the whole scene. Open sections cut the real shape.
 - The wireframe, the open edges and the corners for the ruler are those of the flat mesh, and so is the size in the details.
 - Triangles stay flat if their displacement is incomplete, the image cannot be read, or a direction does not point outward.
 

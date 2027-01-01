@@ -1,5 +1,5 @@
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use glam::{DMat4, DVec3, Mat4, Vec2, Vec3, Vec4};
 
 use crate::scene_data::{SceneBounds, SceneData};
 
@@ -27,6 +27,8 @@ pub struct Camera {
     bounds: SceneBounds,
     /// How far from the center of the scene there is something to look at.
     reach: f32,
+    /// How far outside of the scene something is drawn, see [`Self::with_room`].
+    room: f32,
 }
 
 /// The camera as the shaders see it.
@@ -57,6 +59,29 @@ impl CameraUniform {
             ..self
         }
     }
+
+    /// Returns the camera that shows everything as if it was moved, which must not stretch it.
+    pub(crate) fn with_moved_scene(self, moved: &DMat4) -> Self {
+        let back = moved.inverse();
+        let point = |p: Vec4| {
+            back.transform_point3(p.truncate().as_dvec3())
+                .as_vec3()
+                .extend(p.w)
+        };
+        let vector = |v: Vec4| {
+            back.transform_vector3(v.truncate().as_dvec3())
+                .as_vec3()
+                .extend(v.w)
+        };
+        Self {
+            clip_from_world: (self.clip_from_world.as_dmat4() * *moved).as_mat4(),
+            eye: point(self.eye),
+            forward: vector(self.forward),
+            right: vector(self.right),
+            up: vector(self.up),
+            light: vector(self.light),
+        }
+    }
 }
 
 impl Camera {
@@ -80,7 +105,13 @@ impl Camera {
             perspective: false,
             bounds: *bounds,
             reach: bounds.radius(),
+            room: 0.0,
         }
+    }
+
+    /// Returns a camera that also shows what is up to a distance outside of the scene.
+    pub(crate) fn with_room(self, room: f32) -> Self {
+        Self { room, ..self }
     }
 
     /// Sets the angles in degrees: the yaw around the Z axis, where 90 is the front view, and the
@@ -219,6 +250,52 @@ impl Camera {
         Some(Vec2::new(0.5 + place.x / aspect_ratio, 0.5 - place.y))
     }
 
+    /// Returns where the ray through a point of an image starts and where it goes, in the coordinates of the file. The
+    /// point is one of [`Self::project`].
+    pub(crate) fn ray(&self, place: Vec2, aspect_ratio: f32) -> (DVec3, DVec3) {
+        let [right, up, back] = axes(self.yaw, self.pitch).map(Vec3::as_dvec3);
+        let height = f64::from(self.height);
+        let x = (f64::from(place.x) - 0.5) * f64::from(aspect_ratio) * height;
+        let y = (0.5 - f64::from(place.y)) * height;
+        let offset = right * x + up * y;
+        let target = self.looks_at();
+        if self.perspective {
+            let eye = target + back * self.distance();
+            return (eye, target + offset - eye);
+        }
+        (target + offset, -back)
+    }
+
+    /// Returns the point in the middle of the image, in the coordinates of the file.
+    fn looks_at(&self) -> DVec3 {
+        self.bounds.center().as_dvec3() + self.target.as_dvec3()
+    }
+
+    /// Returns how far the camera is from its target with perspective.
+    fn distance(&self) -> f64 {
+        0.5 * f64::from(self.height) / f64::from(TAN_HALF_FOV)
+    }
+
+    /// Returns the direction from the camera to a point in the coordinates of the file, with a length of 1.
+    pub(crate) fn view_toward(&self, point: DVec3) -> DVec3 {
+        let back = self.toward().as_dvec3();
+        if self.perspective {
+            return (point - self.looks_at() - back * self.distance()).normalize();
+        }
+        -back
+    }
+
+    /// Returns how much fits in the height of the image at the depth of a point in the coordinates of the file. This is
+    /// not positive behind the camera.
+    pub(crate) fn height_at(&self, point: DVec3) -> f64 {
+        let height = f64::from(self.height);
+        if !self.perspective {
+            return height;
+        }
+        let nearer = (point - self.looks_at()).dot(self.toward().as_dvec3());
+        height * (1.0 - nearer / self.distance())
+    }
+
     /// Returns the point at a depth behind the middle of a pixel, in the coordinates of the file.
     pub(crate) fn point_at(&self, size: [u32; 2], pixel: [u32; 2], depth: f32) -> Vec3 {
         let camera = self.uniform(size);
@@ -247,7 +324,7 @@ impl Camera {
         let [right, up, back] = axes(self.yaw, self.pitch);
         let forward = -back;
         let half = Vec2::new(width as f32 / height as f32, 1.0) * 0.5 * self.height;
-        let reach = (self.bounds.radius() + self.target.length()) * 1.01;
+        let reach = (self.bounds.radius() + self.room + self.target.length()) * 1.01;
 
         let distance = if self.perspective {
             0.5 * self.height / TAN_HALF_FOV

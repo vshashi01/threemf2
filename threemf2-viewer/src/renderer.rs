@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Vec3, Vec4};
+use glam::{DMat4, Vec3, Vec4};
 
 use crate::Error;
 use crate::camera::{Camera, CameraUniform};
@@ -26,6 +26,8 @@ const SCENE: &[&str] = &[
     include_str!("shaders/lattice.wgsl"),
     include_str!("shaders/boolean.wgsl"),
 ];
+const FLAT_SOLID: &str = include_str!("shaders/flat_solid.wgsl");
+const DISPLACED_SOLID: &str = include_str!("shaders/displaced_solid.wgsl");
 const DISPLACEMENT: &str = include_str!("shaders/displacement.wgsl");
 const IMPLICIT: &str = include_str!("shaders/implicit.wgsl");
 const IMPLICIT_ENTRIES: [&str; 2] = ["vertex_object_box", "fragment_implicit"];
@@ -144,8 +146,6 @@ impl Default for Settings {
 }
 
 /// How to draw the displaced triangles of displacement meshes.
-///
-/// Boolean shapes always draw them as [`Image`](Self::Image).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplacementView {
     /// Where the displacement puts them, in the colors of the mesh. While a [filled](Section::is_filled) section
@@ -257,6 +257,18 @@ const LAYER_SEE_THROUGH: u32 = 2;
 const MAIN: usize = 0;
 const SELECTION: usize = 1;
 const SECOND_LAYER: usize = 2;
+const PREVIEW: usize = 3;
+
+/// Nodes that are also drawn at another place, see [`Renderer::set_previews`].
+struct Preview {
+    nodes: Vec<usize>,
+    flags: Vec<u32>,
+    /// In the coordinates of the file.
+    moved: DMat4,
+}
+
+/// How visible the previews are, see [`Renderer::set_previews`].
+const PREVIEW_OPACITY: f32 = 0.6;
 
 /// Everything the shaders need besides the scene.
 #[repr(C)]
@@ -376,8 +388,8 @@ pub struct SurfaceDirection {
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    /// For [`MAIN`], [`SELECTION`] and [`SECOND_LAYER`].
-    globals: [wgpu::Buffer; 3],
+    /// For [`MAIN`], [`SELECTION`], [`SECOND_LAYER`] and [`PREVIEW`].
+    globals: [wgpu::Buffer; 4],
     layout: wgpu::BindGroupLayout,
     pipelines: Pipelines,
     see_through: wgpu::RenderPipeline,
@@ -407,9 +419,11 @@ struct Pipelines {
     open_edges: OnceCell<wgpu::RenderPipeline>,
     guides: OnceCell<GuidePipelines>,
     /// For every [`SurfaceKind`], for solid and see-through surfaces.
-    surfaces: [[OnceCell<wgpu::RenderPipeline>; 2]; 6],
+    surfaces: [[OnceCell<wgpu::RenderPipeline>; 2]; 7],
     /// Only for displaced triangles.
     displacement: OnceCell<wgpu::ShaderModule>,
+    /// Only for boolean shapes with displaced triangles.
+    displaced_solid: OnceCell<wgpu::ShaderModule>,
 }
 
 /// The pipelines for the axes, the grid and the build platform.
@@ -440,6 +454,8 @@ enum SurfaceKind {
     CutLattice,
     Boolean,
     Displaced,
+    /// A boolean shape with displaced triangles.
+    DisplacedBoolean,
 }
 
 /// The pipelines for a surface with its own code.
@@ -458,7 +474,7 @@ struct Resolve {
 
 struct GpuScene {
     /// One for each of the globals.
-    bind_groups: [wgpu::BindGroup; 3],
+    bind_groups: [wgpu::BindGroup; 4],
     has_selection: bool,
     has_see_through: bool,
     /// Whether some colors of the model can be seen through.
@@ -466,12 +482,16 @@ struct GpuScene {
     _words: OwnedBuffer,
     /// The flags of every node of the tree.
     nodes: OwnedBuffer,
+    /// The flags for the preview.
+    preview_nodes: OwnedBuffer,
+    previews: Vec<Preview>,
     meshes: Vec<Draw>,
     displaced: Vec<Draw>,
     open_edges: Vec<Draw>,
     lattices: Vec<Draw>,
     cut_lattices: Vec<Draw>,
     booleans: Vec<Draw>,
+    displaced_booleans: Vec<Draw>,
     surfaces: Vec<(Draw, ImplicitPipelines)>,
 }
 
@@ -576,7 +596,13 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         };
-        let globals = ["globals", "selection globals", "see-through globals"].map(uniform);
+        let globals = [
+            "globals",
+            "selection globals",
+            "see-through globals",
+            "preview globals",
+        ]
+        .map(uniform);
         let buffer_layout = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -641,9 +667,12 @@ impl Renderer {
 
         self.clear();
         let nodes = Selection::default().flags(data.tree());
-        let [words, nodes] = self.words_buffers([&data.words, &nodes]).await?;
-        let bind_group = |globals: &wgpu::Buffer| self.bind_group(globals, &words, &nodes);
-        let bind_groups = self.globals.each_ref().map(bind_group);
+        let [words, nodes, preview_nodes] =
+            self.words_buffers([&data.words, &nodes, &nodes]).await?;
+        let bind_groups = std::array::from_fn(|i| {
+            let nodes = if i == PREVIEW { &preview_nodes } else { &nodes };
+            self.bind_group(&self.globals[i], &words, nodes)
+        });
         self.scene = Some(GpuScene {
             bind_groups,
             has_selection: false,
@@ -651,12 +680,15 @@ impl Renderer {
             has_transparency: data.has_transparency,
             _words: words,
             nodes,
+            preview_nodes,
+            previews: Vec::new(),
             meshes: data.meshes.clone(),
             displaced: data.displaced.clone(),
             open_edges: data.open_edges.clone(),
             lattices: data.lattices.clone(),
             cut_lattices: data.cut_lattices.clone(),
             booleans: data.booleans.clone(),
+            displaced_booleans: data.displaced_booleans.clone(),
             surfaces,
         });
         Ok(())
@@ -759,6 +791,45 @@ impl Renderer {
             let flags = selection.flags(tree);
             self.queue
                 .write_buffer(&scene.nodes, 0, bytemuck::cast_slice(&flags));
+        }
+    }
+
+    /// Also draws nodes, with everything inside of them, as see-through at other places. The matrices go there from where
+    /// they are, in the coordinates of the file, and must not stretch them. The section view does not cut them. The parts
+    /// of a boolean shape in the build are not drawn on their own, so they have no preview.
+    ///
+    /// The whole scene is drawn again for every matrix, so nodes that move in the same way belong together.
+    pub fn set_previews(
+        &mut self,
+        tree: &ObjectTree,
+        selection: &Selection,
+        previews: &[(Vec<usize>, DMat4)],
+    ) {
+        let Some(scene) = &mut self.scene else {
+            return;
+        };
+        scene.previews.truncate(previews.len());
+        for (i, (nodes, moved)) in previews.iter().enumerate() {
+            match scene.previews.get_mut(i) {
+                Some(preview) if preview.nodes == *nodes => preview.moved = *moved,
+                _ => {
+                    let preview = Preview {
+                        nodes: nodes.clone(),
+                        flags: selection.preview_flags(tree, nodes),
+                        moved: *moved,
+                    };
+                    scene
+                        .previews
+                        .splice(i..(i + 1).min(scene.previews.len()), [preview]);
+                }
+            }
+        }
+    }
+
+    /// Removes the previews. This comes first if the selection or what is hidden changes.
+    pub fn clear_previews(&mut self) {
+        if let Some(scene) = &mut self.scene {
+            scene.previews.clear();
         }
     }
 
@@ -1011,7 +1082,20 @@ impl Renderer {
             return;
         }
         let scene = self.scene.as_ref();
-        let is_see_through = scene.is_some_and(|scene| scene.is_see_through(settings));
+        let has_see_through = scene.is_some_and(|scene| scene.is_see_through(settings));
+        let origin = DMat4::from_translation(camera.origin().as_dvec3());
+        // In the coordinates of the scene
+        let previews: Vec<_> = scene
+            .iter()
+            .flat_map(|scene| &scene.previews)
+            .map(|preview| (origin * preview.moved * origin.inverse(), &preview.flags))
+            .collect();
+        let room = previews
+            .iter()
+            .map(|(moved, _)| moved.w_axis.truncate().length())
+            .fold(0.0, f64::max);
+        let camera = &camera.with_room(room as f32);
+        let is_see_through = has_see_through || !previews.is_empty();
         let outline_width = settings.outline_width.clamp(0.0, MAX_OUTLINE_WIDTH);
         let has_outline = outline_width > 0.0 && scene.is_some_and(|scene| scene.has_selection);
         // The images that are not always needed are kept, as selections change often
@@ -1093,8 +1177,50 @@ impl Renderer {
                 depth_stencil_attachment: Some(depth_attachment(&target.depth, wgpu::LoadOp::Load)),
                 ..Default::default()
             });
-            scene.draw(&mut pass, SECOND_LAYER, &self.pipelines, settings);
+            if has_see_through {
+                scene.draw(&mut pass, SECOND_LAYER, &self.pipelines, settings);
+            }
             drop(pass);
+
+            for (i, (moved, flags)) in previews.iter().enumerate() {
+                // They use the same buffers one after the other
+                if i > 0 {
+                    self.queue.submit([encoder.finish()]);
+                    encoder = self.device.create_command_encoder(&Default::default());
+                }
+                self.queue
+                    .write_buffer(&scene.preview_nodes, 0, bytemuck::cast_slice(flags));
+                let settings = Settings {
+                    section: None,
+                    ..settings.only_surfaces()
+                };
+                write_globals(
+                    PREVIEW,
+                    Globals {
+                        camera: globals.camera.with_moved_scene(moved),
+                        layer: LAYER_SEE_THROUGH,
+                        opacity: PREVIEW_OPACITY,
+                        sample_offset,
+                        samples: globals.samples,
+                        ..Globals::new(camera, size, &settings)
+                    },
+                );
+                let goes_on = |view| {
+                    let mut attachment = attachment(view, wgpu::Color::TRANSPARENT);
+                    attachment.ops.load = wgpu::LoadOp::Load;
+                    Some(attachment)
+                };
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("preview"),
+                    color_attachments: &[goes_on(&layers[0]), goes_on(&layers[1])],
+                    depth_stencil_attachment: Some(depth_attachment(
+                        &target.depth,
+                        wgpu::LoadOp::Load,
+                    )),
+                    ..Default::default()
+                });
+                scene.draw(&mut pass, PREVIEW, &self.pipelines, &settings);
+            }
 
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("see-through"),
@@ -1341,7 +1467,7 @@ impl GpuScene {
         pipelines: &'p Pipelines,
         settings: &Settings,
     ) {
-        let is_second = globals == SECOND_LAYER;
+        let is_second = matches!(globals, SECOND_LAYER | PREVIEW);
         pass.set_bind_group(0, &self.bind_groups[globals], &[]);
         let mut draw_with =
             |pipeline: &dyn Fn() -> &'p wgpu::RenderPipeline, draws: &[Draw], vertices: u32| {
@@ -1394,6 +1520,15 @@ impl GpuScene {
             draw_with(
                 &|| pipelines.surface(SurfaceKind::Boolean, is_second),
                 &self.booleans,
+                BOX_VERTICES,
+            );
+            let kind = match settings.displacement_view() {
+                DisplacementView::Shape => SurfaceKind::DisplacedBoolean,
+                _ => SurfaceKind::Boolean,
+            };
+            draw_with(
+                &|| pipelines.surface(kind, is_second),
+                &self.displaced_booleans,
                 BOX_VERTICES,
             );
         }
@@ -1497,13 +1632,14 @@ impl Pipelines {
             bind_group_layouts: &[Some(bind_group_layout)],
             immediate_size: 0,
         });
-        let module = shader(device, "scene", &[COMMON, SCENE].concat());
+        let module = shader(device, "scene", &[COMMON, SCENE, &[FLAT_SOLID]].concat());
         Self {
             wireframe: OnceCell::new(),
             open_edges: Default::default(),
             guides: OnceCell::new(),
             surfaces: Default::default(),
             displacement: OnceCell::new(),
+            displaced_solid: OnceCell::new(),
             device: device.clone(),
             layout,
             module,
@@ -1589,13 +1725,19 @@ impl Pipelines {
             SurfaceKind::MeshSection => ["vertex_mesh_section", "fragment_mesh_section"],
             SurfaceKind::Lattice => ["vertex_lattice", "fragment_uncut_lattice"],
             SurfaceKind::CutLattice => ["vertex_lattice", "fragment_cut_lattice"],
-            SurfaceKind::Boolean => ["vertex_object_box", "fragment_boolean"],
+            SurfaceKind::Boolean | SurfaceKind::DisplacedBoolean => {
+                ["vertex_object_box", "fragment_boolean"]
+            }
             SurfaceKind::Displaced => ["vertex_shell", "fragment_shell"],
         };
         let module = || match kind {
             SurfaceKind::Displaced => self.displacement.get_or_init(|| {
                 let sources = [COMMON, &[DISPLACEMENT]].concat();
                 shader(&self.device, "displacement", &sources)
+            }),
+            SurfaceKind::DisplacedBoolean => self.displaced_solid.get_or_init(|| {
+                let sources = [COMMON, SCENE, &[DISPLACEMENT, DISPLACED_SOLID]].concat();
+                shader(&self.device, "displaced solid", &sources)
             }),
             _ => &self.module,
         };

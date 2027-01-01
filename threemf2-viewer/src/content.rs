@@ -4,9 +4,10 @@ use threemf2::model::domain::model::Unit;
 use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::Scene;
 
+use crate::gizmo::node_places;
 use crate::objects::metadata_entries;
 use crate::transfer::{Transfer, transfer_struct};
-use crate::{Error, LayerData, NodeRole, ObjectInfo, ObjectTree, SceneData};
+use crate::{Error, LayerData, NodePlace, NodeRole, ObjectInfo, ObjectTree, SceneData};
 
 /// Something to show of a file. It does not need the file anymore.
 ///
@@ -31,7 +32,7 @@ pub enum Shown {
 }
 
 /// What is known about a node of the [`ObjectTree`] from other parts of the file.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct NodeDetails {
     /// That of the item of the build, or else of the object.
     pub part_number: Option<String>,
@@ -39,12 +40,15 @@ pub struct NodeDetails {
     pub metadata: Vec<(String, String)>,
     /// The name of the base material of the whole object.
     pub material: Option<String>,
+    /// Where the node is used, if that is in the file.
+    pub place: Option<NodePlace>,
 }
 
 transfer_struct!(NodeDetails {
     part_number,
     metadata,
     material,
+    place,
 });
 
 impl Content {
@@ -148,12 +152,14 @@ fn node_details(package: &ThreemfPackage, tree: &ObjectTree, is_build: bool) -> 
     let mut items = package.root.build.item.iter();
     let nodes = tree.nodes().iter();
     nodes
-        .map(|node| {
+        .zip(node_places(package, tree, is_build))
+        .map(|(node, place)| {
             let object = &node.object;
             let mut details = NodeDetails {
                 part_number: object.part_number.clone(),
                 metadata: object.metadata.clone(),
                 material: object.material(package),
+                place,
             };
             let is_item = is_build && node.role == NodeRole::Item;
             if let Some(item) = is_item.then(|| items.next()).flatten() {

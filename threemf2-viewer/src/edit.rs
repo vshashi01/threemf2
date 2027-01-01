@@ -257,7 +257,13 @@ pub fn set_field(
     if key.name.ends_with(".position") && value.is_empty() {
         return problem("the position needs three numbers");
     }
-    if key.name.ends_with(".rotation") && value.split_whitespace().count() != 3 {
+    // Nine are those of the matrix, which are more exact than angles
+    let is_rotation = |value: &str| {
+        parse_numbers(value).is_some_and(|numbers| {
+            matches!(numbers.len(), 3 | 9) && numbers.iter().all(|number| number.is_finite())
+        })
+    };
+    if key.name.ends_with(".rotation") && !is_rotation(value) {
         return problem("the rotation needs three numbers");
     }
     if matches!(key.name.as_str(), "height" | "offset") && parse_length(value).is_none() {
@@ -531,7 +537,8 @@ fn linear(Transform(values): &Transform) -> [f64; 9] {
     std::array::from_fn(|i| values[i])
 }
 
-const IDENTITY: Transform = Transform([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+pub(crate) const IDENTITY: Transform =
+    Transform([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
 
 fn position_text(Transform(values): &Transform) -> String {
     format!("{} {} {}", values[9], values[10], values[11])
