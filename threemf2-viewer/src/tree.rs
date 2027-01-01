@@ -1,6 +1,6 @@
 //! The objects in a scene as a tree, and which of them are selected or hidden.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 
 use glam::Vec3;
@@ -182,6 +182,59 @@ impl ObjectTree {
     }
 }
 
+impl ObjectTree {
+    /// Returns what to select for a frame around a part of the image.
+    ///
+    /// `visible` are the nodes that were [picked](crate::Renderer::pick_area) in the frame and outside of it. With
+    /// `only_inside`, nothing of what is selected is visible outside of it.
+    ///
+    /// Things that are covered by others are found with their boxes. `is_inside` tells whether the box of a node is
+    /// completely in the frame, or `None` if the node is not drawn.
+    pub fn in_frame(
+        &self,
+        boxes: &[SceneBox],
+        mode: SelectionMode,
+        visible: &[BTreeSet<usize>; 2],
+        only_inside: bool,
+        is_inside: impl Fn(&SceneBox) -> Option<bool>,
+    ) -> BTreeSet<usize> {
+        let with_box: HashSet<usize> = boxes.iter().map(|b| b.node).collect();
+        let is_shape = |node: usize| {
+            self.nodes[node].object.kind == ObjectKind::BooleanShape && with_box.contains(&node)
+        };
+        let mut found: BTreeMap<usize, bool> = BTreeMap::new();
+        for scene_box in boxes.iter().filter(|b| b.node < self.nodes.len()) {
+            let node = scene_box.node;
+            // A shape is either one thing or its parts, which reach further than what is left of them
+            let is_ignored = if mode == SelectionMode::Part {
+                is_shape(node) && self.inside(node).skip(1).any(|n| with_box.contains(&n))
+            } else {
+                std::iter::successors(self.parent(node), |node| self.parent(*node)).any(is_shape)
+            };
+            if is_ignored {
+                continue;
+            }
+            if let Some(is_inside) = is_inside(scene_box) {
+                let all = found.entry(self.to_select(node, mode)).or_insert(true);
+                *all &= is_inside;
+            }
+        }
+        let inside = found
+            .into_iter()
+            .filter_map(|(node, all)| all.then_some(node));
+        let [mut touched, outside] = visible.each_ref().map(|nodes| {
+            let nodes = nodes.iter().filter(|node| **node < self.nodes.len());
+            nodes
+                .map(|node| self.to_select(*node, mode))
+                .collect::<BTreeSet<_>>()
+        });
+        if only_inside {
+            touched.retain(|node| !outside.contains(node));
+        }
+        inside.chain(touched).collect()
+    }
+}
+
 /// What is selected, hidden and see-through in an [`ObjectTree`]. This also applies to everything inside of a
 /// node.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -208,6 +261,12 @@ impl Selection {
             }
         }
         flags
+    }
+
+    /// Returns which nodes are not drawn.
+    pub fn hidden_nodes(&self, tree: &ObjectTree) -> Vec<bool> {
+        let flags = self.flags(tree);
+        flags[1..].iter().map(|flags| flags & HIDDEN != 0).collect()
     }
 
     /// Returns the flags for the shaders. The first one is for objects that are not in the tree.

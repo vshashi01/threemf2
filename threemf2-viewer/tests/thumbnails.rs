@@ -24,7 +24,8 @@ use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2_thumbnail::{Bounds, Scene, ThumbnailConfig, ThumbnailGenerator, from_fn};
 use threemf2_viewer::{
     Camera, DirectionKind, DisplacementView, Error, Platform, PlatformOrigin, PlatformShape,
-    Renderer, SceneData, Section, Selection, Settings, ShaderSurface, request_device,
+    Renderer, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface,
+    request_device,
 };
 
 const SIZE: u32 = 256;
@@ -932,6 +933,32 @@ fn test_picking_and_selection() {
         assert_eq!(pick(renderer, nothing), None);
         assert_eq!(pick(renderer, [SIZE, 0]), None);
 
+        // All parts that are visible in an area, which is not as wide as a row of the copied image
+        let area = |renderer: &Renderer, from: [u32; 2], to: [u32; 2]| {
+            let area = renderer.pick_area([SIZE; 2], &camera, &settings, [from, to]);
+            pollster::block_on(area).unwrap().map(Vec::from_iter)
+        };
+        assert_eq!(
+            area(renderer, [0, 0], [SIZE, 2 * SIZE]),
+            [vec![1, 3, 4], vec![]]
+        );
+        assert_eq!(
+            area(renderer, pixel(21.0, 1.0), pixel(25.0, 0.0)),
+            [vec![3, 4], vec![1, 3, 4]]
+        );
+        assert_eq!(
+            area(renderer, pixel(23.0, 1.0), pixel(25.0, 0.0)),
+            [vec![4], vec![1, 3, 4]]
+        );
+        assert_eq!(
+            area(renderer, pixel(21.9, 3.1), pixel(28.1, -3.1)),
+            [vec![3, 4], vec![1, 3]]
+        );
+        assert_eq!(
+            area(renderer, pixel(25.0, 0.0), pixel(23.0, 1.0)),
+            [vec![], vec![1, 3, 4]]
+        );
+
         let before = image(renderer);
         let mut selection = Selection {
             selected: [4].into(),
@@ -968,6 +995,57 @@ fn test_picking_and_selection() {
     // The boxes belong to the nodes that have something to show
     let nodes: Vec<_> = data.boxes().iter().map(|b| b.node).collect();
     assert!([1, 2, 3, 4].iter().all(|node| nodes.contains(node)) && !nodes.contains(&0));
+
+    // A frame around some of them. The operand reaches further back than the shape
+    let in_frame = |mode, touched: &[usize], inside: &[usize], hidden: &[usize], only_inside| {
+        // The cube is also visible outside of the frame
+        let visible = [touched.iter().copied().collect(), [3].into()];
+        let found = tree.in_frame(data.boxes(), mode, &visible, only_inside, |b| {
+            (!hidden.contains(&b.node)).then(|| inside.contains(&b.node))
+        });
+        Vec::from_iter(found)
+    };
+    for (mode, touched, inside, hidden, expected) in [
+        (
+            SelectionMode::Object,
+            &[][..],
+            &[2, 3][..],
+            &[][..],
+            &[2][..],
+        ),
+        (SelectionMode::Object, &[1, 4], &[], &[], &[1, 2]),
+        (SelectionMode::Part, &[], &[2, 3], &[], &[3]),
+        (SelectionMode::Part, &[1], &[3, 4], &[], &[1, 3, 4]),
+        (SelectionMode::Item, &[], &[2, 3, 4], &[], &[]),
+        (SelectionMode::Item, &[], &[1, 2], &[], &[0]),
+        (SelectionMode::Item, &[], &[1], &[2, 3, 4], &[0]),
+        (SelectionMode::Item, &[4], &[], &[], &[0]),
+    ] {
+        let found = in_frame(mode, touched, inside, hidden, false);
+        assert_eq!(found, expected, "{mode:?}");
+    }
+    for (mode, touched, expected) in [
+        (SelectionMode::Item, &[1, 3, 4][..], &[][..]),
+        (SelectionMode::Object, &[1, 3, 4], &[1]),
+        (SelectionMode::Part, &[1, 3, 4], &[1, 4]),
+    ] {
+        assert_eq!(
+            in_frame(mode, touched, &[], &[], true),
+            expected,
+            "{mode:?}"
+        );
+    }
+
+    let bounds = data.bounds();
+    let [cut, whole] = [0.4, 0.6].map(|position| Section::new(bounds, [1.0, 0.0, 0.0], position));
+    let scene_box = data.boxes().iter().find(|b| b.node == 2).unwrap();
+    // It starts at 20, and the middle is at 11.75
+    assert!(cut.cuts_off(scene_box.min, scene_box.max));
+    let whole = Section {
+        distance: 8.5,
+        ..whole
+    };
+    assert!(!whole.cuts_off(scene_box.min, scene_box.max));
 }
 
 /// Counts the pixels that are clearly different.

@@ -464,12 +464,7 @@ impl Viewer {
     /// `mode` is `item` for the whole item of the build, `object` for the mesh, beam lattice or boolean
     /// shape, or `part` for the base or operand of a boolean shape.
     pub async fn pick(&mut self, x: f32, y: f32, mode: &str) -> Result<Option<usize>, JsValue> {
-        let mode = match mode {
-            "item" => SelectionMode::Item,
-            "object" => SelectionMode::Object,
-            "part" => SelectionMode::Part,
-            _ => return Err(JsError::new("the mode is not item, object or part").into()),
-        };
+        let mode = selection_mode(mode)?;
         let Some(camera) = &self.camera else {
             return Ok(None);
         };
@@ -480,6 +475,62 @@ impl Viewer {
             .pick(size, camera, &self.settings, pixel)
             .await?;
         Ok(picked.map(|node| self.tree.to_select(node, mode)))
+    }
+
+    /// Returns the nodes of the tree in a frame on the canvas, from its left top corner to its right bottom corner.
+    /// These are given like the point of `pick`, and `mode` is the same.
+    ///
+    /// This is everything that is visible in the frame or completely in it, also behind other things. With
+    /// `only_inside`, things that are also visible outside of the frame are left out.
+    #[wasm_bindgen(js_name = pickFrame)]
+    pub async fn pick_frame(
+        &mut self,
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+        mode: &str,
+        only_inside: bool,
+    ) -> Result<Vec<usize>, JsValue> {
+        let mode = selection_mode(mode)?;
+        let (Some(camera), Some(bounds)) = (&self.camera, self.bounds) else {
+            return Ok(Vec::new());
+        };
+        let size = [self.canvas.width(), self.canvas.height()];
+        let corner = |x: f32, y: f32, round: fn(f32) -> f32| {
+            [round(x * size[0] as f32), round(y * size[1] as f32)].map(|position| position as u32)
+        };
+        let area = [
+            corner(left, top, f32::floor),
+            corner(right, bottom, f32::ceil),
+        ];
+        let picked = self
+            .renderer
+            .pick_area(size, camera, &self.settings, area)
+            .await?;
+
+        let aspect_ratio = self.aspect_ratio();
+        let hidden = self.selection.hidden_nodes(&self.tree);
+        let is_in_frame = |point: Vec3| {
+            let place = camera.project(bounds.center() + point, aspect_ratio);
+            place.is_some_and(|place| {
+                (left..=right).contains(&place.x) && (top..=bottom).contains(&place.y)
+            })
+        };
+        let found = self
+            .tree
+            .in_frame(&self.boxes, mode, &picked, only_inside, |scene_box| {
+                let (min, max) = (scene_box.min, scene_box.max);
+                let section = self.settings.section;
+                if hidden[scene_box.node] || section.is_some_and(|s| s.cuts_off(min, max)) {
+                    return None;
+                }
+                let corner = |i: usize| {
+                    Vec3::from_array(std::array::from_fn(|axis| [min, max][i >> axis & 1][axis]))
+                };
+                Some((0..8).map(corner).all(is_in_frame))
+            });
+        Ok(found.into_iter().collect())
     }
 
     /// Returns the point of the surface at a point of the canvas as `{ position, isCorner }`, or nothing for the
@@ -1929,6 +1980,15 @@ const MAX_PREVIEWS: usize = 12;
 
 fn moves_as_one(drag: &Drag) -> bool {
     drag.moved.iter().all(|moved| *moved == drag.moved[0])
+}
+
+fn selection_mode(name: &str) -> Result<SelectionMode, JsValue> {
+    match name {
+        "item" => Ok(SelectionMode::Item),
+        "object" => Ok(SelectionMode::Object),
+        "part" => Ok(SelectionMode::Part),
+        _ => Err(JsError::new("the mode is not item, object or part").into()),
+    }
 }
 
 /// Returns whether dragged nodes are drawn where they would be. Otherwise, they have boxes.

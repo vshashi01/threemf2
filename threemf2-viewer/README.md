@@ -43,7 +43,10 @@ of the repository.
 | Move | Drag with the right or middle button, or with Shift | Two fingers | |
 | Zoom | Wheel | Two fingers | `+` and `-` |
 | Select | Click, or Ctrl and click for several | Tap | `Esc` for nothing |
-| Look at the selection, or everything | Double click | Double tap | `f` |
+| Select the part of a boolean shape, or what is inside of an item | Click it again | Tap it again | |
+| Select with a frame | Drag with Ctrl, or "Select with a frame" in the toolbar | "Select with a frame" in the toolbar | `s` |
+| Menu for the selection | Right click | Long touch | Menu key |
+| Look at the selection, or everything | Double click in the tree, or the menu | The menu | `f` |
 | Turn the ruler on or off | "Ruler" in the toolbar | "Ruler" in the toolbar | `r` |
 | Indicate the view orientation | "Indicate view orientation" in the toolbar | The same | `v` |
 
@@ -225,18 +228,29 @@ There is no selection, section or see-through in these modes. In JavaScript, use
 The tree lists everything that is shown, with the components of assemblies and the parts of boolean shapes inside
 of them. Selected objects get an outline, which is also visible through other objects. The boxes hide objects, and "Only show selection" hides all others.
 
-What a click in the view selects is chosen in the selection menu:
+What clicks and frames in the view select is chosen in the selection menu:
 
 - **Item**: the whole item of the build
 - **Object**: a single mesh, beam lattice or boolean shape
 - **Part**: the base or operand of a boolean shape that the surface under the pointer comes from
 
+A second click selects what is inside: the object of an item, then the part of a boolean shape. Clicks on other things in
+the same item or shape then stay at that level, until you click something else.
+
+A frame selects everything that is visible in it, and what is completely in it behind other things. **Only what is
+completely inside** leaves out what is also visible outside of it. Something that is covered by other things has to be in
+the frame with its whole box along the axes, which can be larger than the object. Hold Ctrl to add to the selection.
+
+A right click opens a menu to zoom to the selection, hide it or everything else, see through it, move it, or duplicate and
+delete items. On empty space, it is for everything. This also works in the tree.
+
 A panel in the corner shows the details of the selection, such as its size, number of triangles, part number and
 metadata. The size is that along the axes, as the object is placed. For cut beam lattices and boolean shapes it is
 the size of a box that contains them, which can be larger than the shape.
 
-In JavaScript, use `tree()`, `pick(x, y, mode)`, `select(nodes)`, `selectionDetails()`, `hide(nodes)`, `setOnlySelected(enable)` and
-`fitSelection()`. In Rust, use `SceneData::tree`, `ObjectTree::bounds`, `ObjectTree::counts`, `Selection`, `Renderer::select` and `Renderer::pick`.
+In JavaScript, use `tree()`, `pick(x, y, mode)`, `pickFrame(…)`, `select(nodes)`, `selectionDetails()`, `hide(nodes)`, `setOnlySelected(enable)` and
+`fitSelection()`. In Rust, use `SceneData::tree`, `ObjectTree::bounds`, `ObjectTree::counts`, `Selection`, `Renderer::select`, `Renderer::pick`,
+`Renderer::pick_area` and `ObjectTree::in_frame`.
 
 ## Nodes
 
