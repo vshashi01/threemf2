@@ -210,7 +210,7 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 #graph-info div { display: flex; gap: 6px; }
 #graph-info dt { color: var(--muted); }
 #graph-info dd { margin: 0; overflow-wrap: anywhere; }
-#about {
+.info {
   width: min(640px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
   padding: 20px 24px;
@@ -234,17 +234,26 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 #save-as input { font: inherit; color: inherit; padding: 6px 8px; border: 1px solid var(--control-line); border-radius: 5px; background: var(--background); }
 #save-as p { color: var(--muted); }
 .question .actions { display: flex; justify-content: flex-end; gap: 8px; }
-:is(#about, .question)::backdrop { background: rgb(0 0 0 / 0.45); }
-#about form { float: right; }
-#about h1 { margin: 0; font-size: 22px; }
-#about h2 { margin: 18px 0 6px; font-size: 15px; }
-#about p { margin: 8px 0; }
+:is(.info, .question)::backdrop { background: rgb(0 0 0 / 0.45); }
+.info form { float: right; }
+.info h1 { margin: 0; font-size: 22px; }
+.info h2 { margin: 18px 0 6px; font-size: 15px; }
+.info p { margin: 8px 0; }
 #about-version { color: var(--muted); }
-#about a { color: var(--focus); }
-#about .table { overflow-x: auto; }
-#about table { width: 100%; border-collapse: collapse; }
-#about :is(th, td) { padding: 5px 12px 5px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
-#about thead th { color: var(--muted); font-weight: 600; }
+.info a { color: var(--focus); }
+.info .table { overflow-x: auto; }
+.info table { width: 100%; border-collapse: collapse; }
+.info :is(th, td) { padding: 5px 12px 5px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.info thead th { color: var(--muted); font-weight: 600; }
+.info kbd { padding: 0 5px; font: inherit; font-size: 12px; white-space: nowrap; border: 1px solid var(--control-line); border-radius: 4px; }
+#controls { width: min(860px, calc(100vw - 24px)); }
+#controls .table + p { color: var(--muted); }
+/* Only for what is there to be dragged in the view */
+canvas:not(.shown) ~ #floating #controls-hint, #controls-hint .touch { display: none; }
+@media not (any-pointer: fine) {
+  #controls-hint .mouse { display: none; }
+  #controls-hint .touch { display: inline; }
+}
 /* The controls of tools, which stay open next to the view, unlike menus */
 #floating {
   position: absolute;
@@ -393,7 +402,7 @@ body:not(.has-file) #tree-panel, .shows-layers #tree-panel { display: none; }
   /* A narrow strip leaves the most space for the view */
   #tree-panel.collapsed #tree-toggle { flex: 1; padding: 10px 5px; writing-mode: vertical-rl; justify-content: start; }
 }
-canvas { position: absolute; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+canvas { position: absolute; width: 100%; height: 100%; touch-action: none; }
 #view-cube {
   --cube: 64px;
   position: absolute;
@@ -488,10 +497,10 @@ canvas.measures { cursor: crosshair; }
 @media not (any-pointer: coarse) {
   #frame-select { display: none; }
 }
-#scene-menu button { display: flex; justify-content: space-between; gap: 12px; }
+:is(#scene-menu, #view-menu) button { display: flex; justify-content: space-between; gap: 12px; }
 #scene-menu button[hidden] { display: none; }
 #scene-menu b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#scene-menu kbd { color: var(--muted); font: inherit; font-size: 12px; }
+:is(#scene-menu, #view-menu) kbd { color: var(--muted); font: inherit; font-size: 12px; }
 .pivot-ring { fill: none; stroke: #ff00aa; stroke-width: 2; }
 .pivot-ring.ruler-casing { stroke: #fff; stroke-width: 4; }
 .indicator-head { fill: #ff00aa; stroke: #fff; stroke-width: 1.5; }
@@ -558,7 +567,7 @@ canvas.measures { cursor: crosshair; }
 #view-area:has(.gizmo-handle.grabbed) #details { visibility: hidden; }
 .gizmo-box { fill: none; stroke: #ff00aa; stroke-width: 2; stroke-dasharray: 6 4; }
 canvas.outdated { visibility: hidden; }
-canvas:active { cursor: grabbing; }
+canvas.dragged { cursor: grabbing; }
 canvas:focus-visible { outline-offset: -2px; }
 header[inert] { opacity: 0.5; }
 #message {

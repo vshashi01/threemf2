@@ -36,6 +36,7 @@
   <symbol id="icon-indicate" viewBox="0 0 24 24"><path d="M3 15l8-4 10 5-8 5z"/><path d="M12 15.5V3M8.5 6.5L12 3l3.5 3.5"/></symbol>
   <symbol id="icon-save" viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/></symbol>
   <symbol id="icon-graph" viewBox="0 0 24 24"><path d="M3 4h6v5H3zM3 15h6v5H3zM15 9.5h6v5h-6zM9 6.5c4 0 2 5.5 6 5.5M9 17.5c4 0 2-5.5 6-5.5"/></symbol>
+  <symbol id="icon-controls" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.1M10 10h.1M14 10h.1M18 10h.1M8 14h8"/></symbol>
   <symbol id="icon-about" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.1"/></symbol>
   <symbol id="icon-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M10.3 3h3.4l.5 2.6 1.9 1.1 2.5-.9 1.7 2.9-2 1.7v2.2l2 1.7-1.7 2.9-2.5-.9-1.9 1.1-.5 2.6h-3.4l-.5-2.6-1.9-1.1-2.5.9-1.7-2.9 2-1.7v-2.2l-2-1.7 1.7-2.9 2.5.9 1.9-1.1z"/></symbol>
 </svg>
@@ -77,6 +78,7 @@
   <button id="save" class="tool menu-button" popovertarget="save-menu" aria-label="Save as image" disabled title="Save as image&#10;Saves the 3D view as a PNG image"><svg class="icon"><use href="#icon-save"/></svg></button>
   <button id="graph-toggle" class="tool" aria-controls="graph" aria-expanded="false" aria-label="Nodes" title="Nodes&#10;Shows what the file is made of and what uses what, and lets you change it"><svg class="icon"><use href="#icon-graph"/></svg></button>
   <button id="settings-toggle" class="tool" aria-controls="settings" aria-expanded="false" aria-label="Settings" title="Settings&#10;Theme, axes, grid, scale, highlights and build platform"><svg class="icon"><use href="#icon-settings"/></svg></button>
+  <button id="controls-button" class="tool" aria-haspopup="dialog" aria-label="Controls" title="Controls (?)&#10;All mouse buttons, gestures and keys" aria-keyshortcuts="?"><svg class="icon"><use href="#icon-controls"/></svg></button>
   <button id="about-button" class="tool" aria-haspopup="dialog" aria-label="About" title="About&#10;The version, and which 3MF specifications are supported"><svg class="icon"><use href="#icon-about"/></svg></button>
 </header>
 <form id="demos-menu" class="menu steps" popover aria-label="Demo files"><b>Demo files</b></form>
@@ -93,13 +95,13 @@
   <button type="button" value="remove" title="What you took from it stays">Remove</button>
 </form>
 <form id="view-menu" class="menu" popover aria-label="Look from">
-  <button type="button" value="120,30" title="Looks from the front right, a bit from above">Default</button>
-  <button type="button" value="90,0" title="Looks at the front, along Y">Front</button>
-  <button type="button" value="270,0" title="Looks at the back, against Y">Back</button>
-  <button type="button" value="0,0" title="Looks at the left side, along X">Left</button>
-  <button type="button" value="180,0" title="Looks at the right side, against X">Right</button>
-  <button type="button" value="90,90" title="Looks from above, against Z">Top</button>
-  <button type="button" value="90,-90" title="Looks from below, along Z">Bottom</button>
+  <button type="button" value="120,30" title="Looks from the front right, a bit from above (0)" aria-keyshortcuts="0"><span>Default</span><kbd>0</kbd></button>
+  <button type="button" value="90,0" title="Looks at the front, along Y (1)" aria-keyshortcuts="1"><span>Front</span><kbd>1</kbd></button>
+  <button type="button" value="270,0" title="Looks at the back, against Y (2)" aria-keyshortcuts="2"><span>Back</span><kbd>2</kbd></button>
+  <button type="button" value="0,0" title="Looks at the left side, along X (3)" aria-keyshortcuts="3"><span>Left</span><kbd>3</kbd></button>
+  <button type="button" value="180,0" title="Looks at the right side, against X (4)" aria-keyshortcuts="4"><span>Right</span><kbd>4</kbd></button>
+  <button type="button" value="90,90" title="Looks from above, against Z (5)" aria-keyshortcuts="5"><span>Top</span><kbd>5</kbd></button>
+  <button type="button" value="90,-90" title="Looks from below, along Z (6)" aria-keyshortcuts="6"><span>Bottom</span><kbd>6</kbd></button>
   <hr>
   <label title="Makes what is further away smaller. Without it, sizes stay comparable"><input id="perspective" type="checkbox"> Perspective</label>
 </form>
@@ -128,9 +130,9 @@
   <b></b>
   <button value="fit" title="Shows all of it (F)"><span></span><kbd>F</kbd></button>
   <button value="item" title="Selects the item of the build that this is in"><span>Select the whole item</span></button>
-  <button value="hide" title="Hides it in the 3D view. The file stays as it is"><span>Hide</span></button>
+  <button value="hide" title="Hides it in the 3D view. The file stays as it is (H)"><span>Hide</span><kbd>H</kbd></button>
   <button value="isolate" title="Hides everything else in the 3D view"><span>Show only this</span></button>
-  <button value="show" title="Shows everything that was hidden"><span>Show everything</span></button>
+  <button value="show" title="Shows everything that was hidden (Shift+H)"><span>Show everything</span><kbd>Shift+H</kbd></button>
   <button value="see-through" title="Lets you look through it, or not anymore"><span></span></button>
   <button value="move" title="Shows handles to change its position and rotation (T)"><span>Move and turn</span><kbd>T</kbd></button>
   <hr>
@@ -189,6 +191,12 @@
     <span id="preview-name"></span>
     <button id="preview-add" title="Adds it to the build, next to everything else">Add to the build</button>
     <button id="preview-close" title="Shows again what was there before">Back</button>
+  </div>
+  <div id="controls-hint" class="scene-only" hidden>
+    <span class="mouse">Drag with the left button to select, and with the <b>middle button</b> or <kbd>Alt</kbd> to turn</span>
+    <span class="touch">Drag with one finger to turn, and with two to move and zoom</span>
+    <button id="controls-hint-more">All controls</button>
+    <button id="controls-hint-close">Got it</button>
   </div>
   <details id="problems" hidden>
     <summary></summary>
@@ -456,7 +464,55 @@
     <div class="actions"><button value="">Cancel</button><button value="save">Save anyway</button></div>
   </form>
 </dialog>
-<dialog id="about" aria-labelledby="about-name">
+<dialog id="controls" class="info" aria-labelledby="controls-title">
+  <form method="dialog"><button class="tool" aria-label="Close" title="Close">✕</button></form>
+  <h1 id="controls-title">Controls</h1>
+  <h2>3D view</h2>
+  <div class="table">
+    <table>
+      <thead><tr><th scope="col">To</th><th scope="col">Mouse</th><th scope="col">Touch</th><th scope="col">Keys</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Turn</th><td>Drag with the middle button, or <kbd>Alt</kbd> and the left one</td><td>One finger</td><td><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></td></tr>
+        <tr><th scope="row">Move</th><td>Drag with the right button, or <kbd>Shift</kbd> and the left one</td><td>Two fingers</td><td></td></tr>
+        <tr><th scope="row">Zoom</th><td>Wheel</td><td>Two fingers</td><td><kbd>+</kbd> <kbd>-</kbd></td></tr>
+        <tr><th scope="row">Look from a side</th><td>Click the cube</td><td>Tap the cube</td><td><kbd>1</kbd> front, <kbd>2</kbd> back, <kbd>3</kbd> left, <kbd>4</kbd> right, <kbd>5</kbd> top, <kbd>6</kbd> bottom, <kbd>0</kbd> default</td></tr>
+        <tr><th scope="row">Zoom to the selection, or everything</th><td>Double click in the tree</td><td></td><td><kbd>F</kbd></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>In Slices and Toolpaths, and while a tool needs clicks on the model, the left button turns the view too.</p>
+  <h2>Selection</h2>
+  <div class="table">
+    <table>
+      <thead><tr><th scope="col">To</th><th scope="col">Mouse</th><th scope="col">Touch</th><th scope="col">Keys</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Select</th><td>Click. <kbd>Ctrl</kbd> adds to the selection</td><td>Tap</td><td><kbd>Ctrl+A</kbd> everything, <kbd>Esc</kbd> nothing</td></tr>
+        <tr><th scope="row">Select the part inside</th><td>Click it again</td><td>Tap it again</td><td></td></tr>
+        <tr><th scope="row">Select with a frame</th><td>Drag with the left button. <kbd>Ctrl</kbd> adds</td><td>Frame button in the toolbar, then one finger</td><td></td></tr>
+        <tr><th scope="row">Menu</th><td>Right click</td><td>Long touch</td><td>Menu key</td></tr>
+        <tr><th scope="row">Hide, or show everything</th><td>In the menu</td><td>In the menu</td><td><kbd>H</kbd>, <kbd>Shift+H</kbd></td></tr>
+        <tr><th scope="row">Duplicate, or delete items</th><td>In the menu</td><td>In the menu</td><td><kbd>Ctrl+D</kbd>, <kbd>Del</kbd></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h2>Other keys</h2>
+  <div class="table">
+    <table>
+      <tbody>
+        <tr><td><kbd>T</kbd></td><td>Move and turn. Hold <kbd>Ctrl</kbd> while dragging a handle for round steps</td></tr>
+        <tr><td><kbd>R</kbd></td><td>Ruler</td></tr>
+        <tr><td><kbd>V</kbd></td><td>Indicate view orientation</td></tr>
+        <tr><td><kbd>Page Up</kbd> <kbd>Page Down</kbd></td><td>Next or previous layer in Slices and Toolpaths</td></tr>
+        <tr><td><kbd>Esc</kbd></td><td>Cancels a drag, or leaves a tool</td></tr>
+        <tr><td><kbd>Ctrl+Z</kbd> <kbd>Ctrl+Y</kbd></td><td>Undo and redo</td></tr>
+        <tr><td><kbd>Ctrl+S</kbd></td><td>Save</td></tr>
+        <tr><td><kbd>?</kbd></td><td>This overview</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>On a Mac, use <kbd>⌘</kbd> instead of <kbd>Ctrl</kbd>. The Nodes view has its own help.</p>
+</dialog>
+<dialog id="about" class="info" aria-labelledby="about-name">
   <form method="dialog"><button class="tool" aria-label="Close" title="Close">✕</button></form>
   <h1 id="about-name">Threemf2-Viewer</h1>
   <p id="about-version" hidden></p>

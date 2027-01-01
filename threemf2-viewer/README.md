@@ -47,14 +47,18 @@ of the repository.
 | Select with a frame | Drag, or with Ctrl to add to the selection | One finger, after "Select with a frame" in the toolbar | |
 | Menu for the selection | Right click | Long touch | Menu key |
 | Look at the selection, or everything | Double click in the tree, or the menu | The menu | `f` |
+| Select everything | | | `Ctrl+A` |
+| Hide the selection, or show everything | The menu | The menu | `h`, `Shift+H` |
+| Look from the front, back, left, right, top or bottom, or as at the start | The cube | The cube | `1` to `6`, `0` |
 | Turn the ruler on or off | "Ruler" in the toolbar | "Ruler" in the toolbar | `r` |
 | Indicate the view orientation | "Indicate view orientation" in the toolbar | The same | `v` |
 
 The point where a drag starts stays where it is while the view turns, and a small ring marks it. If there is nothing at
 that point, or with the arrow keys and the cube, the view turns around its middle, at the depth of the last such point.
 
-Point at a button or option to see what it does and its key. The keys for the ruler, the view orientation, looking at the
-selection and changing the layer also work right after a click in the toolbar.
+Press `?` or click the keyboard icon in the toolbar to see all controls. A short hint about them is shown until you close
+it. Point at a button or option to see what it does and its key. The keys for the view also work right after a click in
+the toolbar or the tree.
 
 The toolbar has what changes the view: where to look from, what to display, the selection, see-through, the section and
 the ruler. The gear opens the settings: the theme, axes, grid, scale, highlights and build platform. The browser

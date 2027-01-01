@@ -1729,6 +1729,14 @@ async function selectFrame(from, to, adds) {
   if (found.length > 0) showRow(found[0]);
 }
 
+/// Selects everything that is not hidden, in the same way as a frame.
+function selectAll() {
+  const parts = nodes.filter((node) => node.end === node.index + 1 && !isInside(hidden, node));
+  selected = new Set(parts.map(({ index }) => levelsAt(index)[0]));
+  markGraph();
+  updateSelection();
+}
+
 /// Returns the nodes that can be hidden for the selection. The parts of a finished boolean shape are not drawn on their
 /// own.
 function selectedToHide() {
@@ -2381,8 +2389,9 @@ element("mode").addEventListener("change", showChoice);
 element("object").addEventListener("change", showChoice);
 
 element("view-menu").addEventListener("click", ({ target }) => {
-  if (!target.matches("button")) return;
-  const [yaw, pitch] = target.value.split(",").map(Number);
+  const button = target.closest("button");
+  if (!button) return;
+  const [yaw, pitch] = button.value.split(",").map(Number);
   turn = undefined;
   change((viewer) => viewer.setView(yaw, pitch));
 });
@@ -3282,6 +3291,7 @@ canvas.addEventListener("pointerdown", (event) => {
 for (const type of ["pointerup", "pointercancel"]) {
   canvas.addEventListener(type, (event) => {
     pointers.delete(event.pointerId);
+    canvas.classList.remove("dragged");
     stopTurning();
     if (type === "pointerup" && frame) selectFrame(frame.from, frame.to, event.ctrlKey || event.metaKey);
     stopFrame();
@@ -3311,6 +3321,7 @@ canvas.addEventListener("pointermove", (event) => {
     showFrame();
     return;
   }
+  canvas.classList.add("dragged");
   const after = grip();
   const [dx, dy] = [after.x - before.x, after.y - before.y];
 
@@ -3352,14 +3363,26 @@ canvas.addEventListener("pointerleave", () => {
   overlay().hover(undefined);
   if (!busy) overlay().update(viewer);
 });
-/// Keys that also work from the toolbar and the layer slider, where the focus is after a click.
+/// Returns the button of the view menu for a number key, also if a keyboard has the numbers on the second level.
+function viewButton({ key, code, shiftKey }) {
+  const number = /^\d$/.test(key) ? key : !shiftKey && /^Digit(\d)$/.exec(code)?.[1];
+  return number && document.querySelector(`#view-menu [aria-keyshortcuts="${number}"]`);
+}
+
+const isSelectAll = (event) =>
+  (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "a";
+
+/// Keys that also work from the toolbar, the tree and the layer slider, where the focus is after a click.
 document.addEventListener("keydown", (event) => {
   const isLayerKey = ["PageUp", "PageDown"].includes(event.key) && layerHeights.length > 0;
-  if (!isLayerKey && !["f", "r", "t", "v"].includes(event.key)) return;
-  if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector("dialog[open]")) return;
-  if (event.target !== document.body && !event.target.closest("header button, #layer-bar")) return;
+  const isPlain = !event.ctrlKey && !event.metaKey && !event.altKey;
+  const isViewKey = ["f", "h", "H", "r", "t", "v"].includes(event.key) || viewButton(event);
+  if (!(isPlain && (isLayerKey || isViewKey)) && !isSelectAll(event)) return;
+  if (document.querySelector("dialog[open]")) return;
+  if (event.target !== document.body && !event.target.closest("header button, #tree, #layer-bar")) return;
   event.preventDefault();
-  canvas.dispatchEvent(new KeyboardEvent("keydown", { key: event.key }));
+  const { key, code, ctrlKey, metaKey, shiftKey } = event;
+  canvas.dispatchEvent(new KeyboardEvent("keydown", { key, code, ctrlKey, metaKey, shiftKey }));
 });
 
 canvas.addEventListener("keydown", (event) => {
@@ -3398,12 +3421,25 @@ canvas.addEventListener("keydown", (event) => {
     toggleMoving();
     return;
   }
-  const action = event.ctrlKey || event.metaKey ? undefined : actions[event.key];
+  if (isSelectAll(event)) {
+    event.preventDefault();
+    if (nodes.length > 0) selectAll();
+    return;
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key.toLowerCase() === "h" && nodes.length > 0) {
+    if (event.shiftKey) showEverything();
+    else if (selected.size > 0) hideSelection();
+    return;
+  }
+  const action = actions[event.key];
   if (action) {
     event.preventDefault();
     turn = undefined;
     change(action);
+    return;
   }
+  viewButton(event)?.click();
 });
 
 document.addEventListener("dragover", (event) => event.preventDefault());
@@ -3432,17 +3468,46 @@ document.addEventListener("dragleave", ({ relatedTarget }) => {
 });
 new ResizeObserver(() => change(() => {})).observe(canvas);
 
-// ---- About
+// ---- Controls and About
 
-const about = element("about");
-element("about-button").addEventListener("click", () => about.showModal());
-about.addEventListener("click", (event) => {
-  // The backdrop belongs to the dialog, but is outside of its box
-  const box = about.getBoundingClientRect();
-  const isInside =
-    event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
-  if (event.target === about && !isInside) about.close();
+for (const id of ["controls", "about"]) {
+  const dialog = element(id);
+  element(`${id}-button`).addEventListener("click", () => dialog.showModal());
+  dialog.addEventListener("click", (event) => {
+    // The backdrop belongs to the dialog, but is outside of its box
+    const box = dialog.getBoundingClientRect();
+    const isInside =
+      event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+    if (event.target === dialog && !isInside) dialog.close();
+  });
+}
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "?" || event.ctrlKey || event.metaKey || document.querySelector("dialog[open]")) return;
+  if (event.target.matches?.("input:not([type=checkbox], [type=radio], [type=range]), select, textarea")) return;
+  event.preventDefault();
+  element("controls-button").click();
 });
+
+/// Stops showing the hint about the controls, also the next time.
+function closeControlsHint() {
+  element("controls-hint").hidden = true;
+  try {
+    localStorage.setItem("controls-hint", "seen");
+  } catch {
+    // It comes back the next time
+  }
+}
+element("controls-button").addEventListener("click", closeControlsHint);
+element("controls-hint-more").addEventListener("click", () => element("controls-button").click());
+element("controls-hint-close").addEventListener("click", () => {
+  closeControlsHint();
+  canvas.focus({ preventScroll: true });
+});
+try {
+  element("controls-hint").hidden = localStorage.getItem("controls-hint") === "seen";
+} catch {
+  element("controls-hint").hidden = false;
+}
 
 // ---- Start
 
@@ -3462,7 +3527,7 @@ async function findGpuProblem() {
 
 /// Turns off everything that needs the viewer. Only the message can still be used.
 function disablePage() {
-  for (const part of document.querySelectorAll("header > :not(#about-button), #tree-panel, #settings, #graph, #canvas")) part.inert = true;
+  for (const part of document.querySelectorAll("header > :not(#about-button, #controls-button), #tree-panel, #settings, #graph, #canvas")) part.inert = true;
 }
 
 // First, as the rest does not have to be downloaded without it
