@@ -257,6 +257,11 @@ tool needs clicks on the model, and in the Slices and Toolpaths modes, the left 
 A right click opens a menu to zoom to the selection, hide it or everything else, see through it, move it, or duplicate and
 delete items. On empty space, it is for everything. This also works in the tree.
 
+With several items selected, the menu also combines them: **Join** makes one shape of all, **Cut** removes what the others
+cover from the one that was clicked, and **Keep only the overlap** keeps what all of them cover. A boolean shape replaces the
+items in the build, and everything stays where it is. 3MF allows only one of them to be a boolean shape or to have a
+displacement, which has to be the one that is cut. The others have to be meshes.
+
 A panel in the corner shows the details of the selection, such as its size, number of triangles, part number and
 metadata. The size is that along the axes, as the object is placed. For cut beam lattices and boolean shapes it is
 the size of a box that contains them, which can be larger than the shape.
@@ -301,7 +306,8 @@ Links can be changed as well:
 - **Remove**: click a link and press `Del`. The "✕" next to a place in the fields removes only that one.
 - **Copy**: click a link to the build or an assembly, and change its count. New copies are turned like the last one, and
   placed next to everything that is there.
-- **New** adds a material or color, or an assembly or boolean shape that starts with the chosen object. **Delete** removes the
+- **New** adds a material or color, or an assembly or boolean shape that starts with the chosen object. A new boolean shape
+  has it as both its base and operand, and the first other object that is linked to it takes one of these places. **Delete** removes the
   chosen node and all links to it.
 
 **Import** adds objects of another 3MF file, together with everything that they use, such as components, colors, images
@@ -319,7 +325,7 @@ can use objects of other ones. Links from meshes to displacement groups cannot b
 Choosing one also undoes or redoes those above it.
 
 In JavaScript, use `fields(part, id, first, count)` of the `Loader`, and change the file with `set`, `connect`,
-`reconnect`, `disconnect`, `setCount`, `copyItems`, `removeItems`, `listImport`, `importObjects`, `removePlace`, `create`, `replaceImage`, `deleteNode` and `undo`. Then prepare the content again, and show it
+`reconnect`, `disconnect`, `setCount`, `copyItems`, `removeItems`, `combineItems`, `listImport`, `importObjects`, `removePlace`, `create`, `replaceImage`, `deleteNode` and `undo`. Then prepare the content again, and show it
 with `update` of the `Viewer`, which keeps the camera and the section. In Rust, use `FieldPage::new`, `apply_change`, `import_objects` and
 `Camera::keep_view`.
 

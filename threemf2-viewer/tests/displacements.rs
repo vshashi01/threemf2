@@ -322,11 +322,15 @@ fn test_boolean_shapes_can_only_have_a_displaced_base() {
         source: node(MESH),
         user: node(SHAPE),
     };
-    for change in [connect("operand"), add] {
-        let error = error(&mut package, &change);
-        assert!(error.contains("cannot be displaced"), "{error}");
-    }
+    let refused = error(&mut package, &connect("operand"));
+    assert!(refused.contains("cannot be displaced"), "{refused}");
+    // The same mesh is there twice, so the displaced one becomes the base
+    let mut other = package.clone();
+    apply(&mut other, &add);
     apply(&mut package, &connect("base"));
+    assert!(other == package);
+    let refused = error(&mut package, &add);
+    assert!(refused.contains("cannot be displaced"), "{refused}");
 }
 
 #[test]

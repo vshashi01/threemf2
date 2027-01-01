@@ -225,7 +225,13 @@ fn test_objects_can_be_added() {
         inputs(&package, None),
         ["item: Mesh × 1", "item: Outer × 2", "item: Shape × 1"]
     );
+    // The base does not need to be there twice
     apply(&mut package, &connect(PAINTED, SHAPE));
+    assert_eq!(
+        inputs(&package, SHAPE),
+        ["base: Mesh × 1", "operand: Painted × 1"]
+    );
+    apply(&mut package, &connect(MESH, SHAPE));
     assert_eq!(
         inputs(&package, SHAPE),
         [
@@ -233,6 +239,17 @@ fn test_objects_can_be_added() {
             "operand: Mesh × 1",
             "operand: Painted × 1"
         ]
+    );
+    // Only the base can be another shape
+    let outer = Change::Create {
+        node: NewNode::BooleanShape,
+        from: node(PAINTED),
+    };
+    let outer = apply(&mut package, &outer).unwrap().id.unwrap();
+    apply(&mut package, &connect(SHAPE, outer));
+    assert_eq!(
+        inputs(&package, outer),
+        ["base: Shape × 1", "operand: Painted × 1"]
     );
     apply(&mut package, &connect(LATTICE, ASSEMBLY));
     assert_eq!(
@@ -290,6 +307,85 @@ fn test_links_and_places_can_be_removed() {
     apply(&mut package, &Change::Disconnect(clipping));
     let lattice = package.root.resources.object[2].get_mesh().unwrap();
     assert_eq!(lattice.beamlattice.as_ref().unwrap().clippingmode, None);
+}
+
+fn combine(base: usize, operands: &[usize], operation: BooleanOperation) -> Change {
+    Change::Combine {
+        base,
+        operands: operands.to_vec(),
+        operation,
+    }
+}
+
+#[test]
+fn test_items_can_be_combined() {
+    let mut package = package();
+    for object in [PAINTED, SHAPE] {
+        apply(&mut package, &connect(object, None));
+    }
+    apply(
+        &mut package,
+        &Change::Connect {
+            source: other(),
+            user: node(None),
+        },
+    );
+    // The mesh is turned around Z
+    let transforms = [
+        (1, [0., 1., 0., -1., 0., 0., 0., 0., 1., 5., 6., 7.]),
+        (3, [1., 0., 0., 0., 1., 0., 0., 0., 1., 5., 8., 7.]),
+    ];
+    for (i, transform) in transforms {
+        package.root.build.item[i].transform = Some(Transform(transform));
+    }
+
+    let cut = combine(1, &[5, 3], BooleanOperation::Difference);
+    let cut = apply(&mut package, &cut).unwrap().id.unwrap();
+    let items = &package.root.build.item;
+    let ids: Vec<_> = items.iter().map(|item| item.objectid).collect();
+    assert_eq!(ids, [OUTER, OUTER, SHAPE, cut]);
+    assert_eq!(items[3].transform, Some(Transform(transforms[0].1)));
+    let object = package.root.resources.object.last().unwrap();
+    assert_eq!(
+        object.name.as_ref().unwrap().to_string(),
+        "Mesh without 2 others"
+    );
+    let shape = object.get_boolean_shape_object().unwrap();
+    assert_eq!(shape.operation, BooleanOperation::Difference);
+    assert_eq!((shape.objectid, &shape.transform), (MESH, &None));
+    // 2 further in Y is 2 further in X before the turn
+    let back = [0., -1., 0., 1., 0., 0., 0., 0., 1., 2., 0., 0.];
+    assert_eq!(shape.booleans[0].objectid, PAINTED);
+    assert_eq!(shape.booleans[0].transform, Some(Transform(back)));
+    assert_eq!(shape.booleans[1].path, other().part);
+    Content::from_build(&package).unwrap();
+
+    // A shape can only be the base, so it is if the order does not matter
+    apply(&mut package, &connect(MESH, None));
+    let text = error(
+        &mut package,
+        &combine(4, &[3], BooleanOperation::Difference),
+    );
+    assert!(text.contains("Only its base"), "{text}");
+    let join = combine(4, &[3], BooleanOperation::Union);
+    let join = apply(&mut package, &join).unwrap().id;
+    let object = package.root.resources.object.last().unwrap();
+    let shape = object.get_boolean_shape_object().unwrap();
+    assert_eq!(shape.objectid, cut);
+    assert_eq!(package.root.build.item[3].objectid, join.unwrap());
+
+    for (base, operands) in [
+        (0, vec![]),
+        (0, vec![0]),
+        (0, vec![9]),
+        (0, vec![2]),
+        (9, vec![1]),
+    ] {
+        error(
+            &mut package,
+            &combine(base, &operands, BooleanOperation::Union),
+        );
+    }
 }
 
 fn count(link: LinkKey, count: usize) -> Change {

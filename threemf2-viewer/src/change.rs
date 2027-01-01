@@ -25,6 +25,7 @@ use crate::copies::{moved, place_copies};
 use crate::edit::{FieldKey, places, resolve, restore_field, set_field};
 use crate::import::TEXTURE_TYPE;
 use crate::layer_rules::LayerGuard;
+use crate::layers::{from_dmat4, to_dmat4};
 use crate::{Error, Graph};
 
 /// Names a node of a [`Graph`](crate::Graph), except for files.
@@ -68,7 +69,8 @@ pub enum Change {
     /// Sets several values together.
     SetAll(Vec<(FieldKey, String)>),
     /// Lets a node use another one. What for depends on both: an object becomes an item of the build, a component or
-    /// an operand, colors become the default ones of a mesh, and slices replace those of an object.
+    /// an operand, colors become the default ones of a mesh, and slices replace those of an object. A boolean shape that
+    /// has the same object as its base and only operand, as a new one does, uses the other object instead of one of them.
     Connect { source: NodeKey, user: NodeKey },
     /// Lets all places of a link use another node.
     Reconnect { link: LinkKey, source: NodeKey },
@@ -83,6 +85,14 @@ pub enum Change {
     RemoveItems(Vec<usize>),
     /// Copies items of the build together, next to all others. The copies are the last items then.
     CopyItems(Vec<usize>),
+    /// Replaces items of the build, by their positions there, with a single boolean shape of their objects. It is the last
+    /// item then, and everything stays where it is. Only the base can be a boolean shape or have a displacement. If the
+    /// order does not matter, such an operand becomes the base.
+    Combine {
+        base: usize,
+        operands: Vec<usize>,
+        operation: BooleanOperation,
+    },
     /// Adds a node that nothing uses yet.
     Create { node: NewNode, from: NodeKey },
     /// Adds a texture to the root model, for a PNG or JPEG file. The `name` is that of the file.
@@ -204,6 +214,11 @@ impl Editor<'_> {
                 self.remove_places(&BUILD, "item", &sorted(items))?;
             }
             Change::CopyItems(items) => self.copy(&BUILD, "item", &sorted(items), 1)?,
+            Change::Combine {
+                base,
+                operands,
+                operation,
+            } => return self.combine(*base, &sorted(operands), *operation).map(Some),
             Change::Create { node, from } => return self.create(*node, from).map(Some),
             Change::AddTexture { name, bytes } => return self.add_texture(name, bytes).map(Some),
             Change::ReplaceImage { node, name, bytes } => self.replace_image(node, name, bytes)?,
@@ -247,6 +262,17 @@ impl Editor<'_> {
             }
             (kind, Kind::BooleanShape) if kind.is_object() => {
                 self.check_circle(source, user)?;
+                let link = |role: &str, source| LinkKey {
+                    source,
+                    user: user.clone(),
+                    role: role.into(),
+                };
+                if let Some(same) = self.only_placeholder(user).filter(|same| same != source) {
+                    let is_base_only =
+                        self.check_operand(source).is_err() && self.check_base(source).is_ok();
+                    let role = if is_base_only { "base" } else { "operand" };
+                    return self.reconnect(&link(role, same), source);
+                }
                 self.check_operand(source)?;
                 let operand = Boolean {
                     objectid: source.id.unwrap_or_default(),
@@ -536,15 +562,20 @@ impl Editor<'_> {
             self.require(&key.part, ThreemfNamespace::Boolean)?;
             ("New boolean shape", ObjectKind::BooleanShape(shape))
         };
+        self.push_object(&key, name.into(), kind)?;
+        Ok(key)
+    }
+
+    fn push_object(&mut self, key: &NodeKey, name: String, kind: ObjectKind) -> Result<(), Error> {
         let object = Object {
-            id,
+            id: key.id.unwrap_or_default(),
             objecttype: None,
             thumbnail: None,
             partnumber: None,
             name: Some(name.into()),
             pid: OptionalResourceId::none(),
             pindex: OptionalResourceIndex::none(),
-            uuid: self.new_uuid(&key).map(|uuid| next_uuid(&uuid, 1)),
+            uuid: self.new_uuid(key).map(|uuid| next_uuid(&uuid, 1)),
             slicestackid: OptionalResourceId::none(),
             slicepath: None,
             meshresolution: None,
@@ -552,8 +583,113 @@ impl Editor<'_> {
             kind: Some(kind),
             any_extensions: Default::default(),
         };
-        self.push_resource(&key.part, |resources| &mut resources.object, object)?;
+        self.push_resource(&key.part, |resources| &mut resources.object, object)
+    }
+
+    /// Returns the object that a boolean shape has as its base and only operand in the same place. The result does not
+    /// need it twice.
+    fn only_placeholder(&self, user: &NodeKey) -> Option<NodeKey> {
+        let shape = self.object(user)?.get_boolean_shape_object()?;
+        let [operand] = &shape.booleans[..] else {
+            return None;
+        };
+        let is_same = (operand.objectid, &operand.path, &operand.transform)
+            == (shape.objectid, &shape.path, &shape.transform);
+        let path = shape.path.as_ref();
+        let (part, id) = resolve(self.package, user.part.as_ref(), path, shape.objectid);
+        is_same.then_some(NodeKey { part, id: Some(id) })
+    }
+
+    fn combine(
+        &mut self,
+        base: usize,
+        operands: &[usize],
+        operation: BooleanOperation,
+    ) -> Result<NodeKey, Error> {
+        if operands.is_empty() || operands.contains(&base) {
+            return problem("a boolean shape needs at least two items of the build");
+        }
+        let all = &self.package.root.build.item;
+        let mut chosen = Vec::with_capacity(operands.len() + 1);
+        for index in once(&base).chain(operands) {
+            let Some(item) = all.get(*index) else {
+                return problem("an item is not there anymore");
+            };
+            let (part, id) = resolve(self.package, None, item.path.as_ref(), item.objectid);
+            chosen.push((NodeKey { part, id: Some(id) }, item.clone()));
+        }
+        if operation != BooleanOperation::Difference {
+            let needed = chosen
+                .iter()
+                .position(|(object, _)| self.check_operand(object).is_err());
+            chosen.swap(0, needed.unwrap_or(0));
+        }
+
+        let (base_object, base_item) = chosen.remove(0);
+        self.check_base(&base_object)?;
+        let to_base = to_dmat4(base_item.transform.as_ref()).inverse();
+        if !to_base.is_finite() {
+            return problem("the base is flattened by its transform");
+        }
+        let id = self.new_id(&None)?;
+        let key = NodeKey {
+            part: None,
+            id: Some(id),
+        };
+        let mut booleans = Vec::with_capacity(chosen.len());
+        for (object, item) in &chosen {
+            self.check_operand(object)?;
+            let is_same_place = item.transform == base_item.transform;
+            let transform = to_base * to_dmat4(item.transform.as_ref());
+            booleans.push(Boolean {
+                objectid: item.objectid,
+                transform: (!is_same_place).then(|| from_dmat4(&transform)),
+                path: self.path(object, &key)?,
+                any_extensions: Default::default(),
+            });
+        }
+        let names = [base_object.clone()]
+            .into_iter()
+            .chain(chosen.into_iter().map(|(o, _)| o));
+        let names: Vec<_> = names.map(|object| self.name(&object)).collect();
+        let others = match &names[1..] {
+            [name] => name.clone(),
+            names => format!("{} others", names.len()),
+        };
+        let name = match operation {
+            BooleanOperation::Union => format!("{} with {others}", names[0]),
+            BooleanOperation::Difference => format!("{} without {others}", names[0]),
+            BooleanOperation::Intersection => format!("Overlap of {} and {others}", names[0]),
+        };
+        let shape = BooleanShape {
+            objectid: base_item.objectid,
+            operation,
+            transform: None,
+            path: self.path(&base_object, &key)?,
+            booleans,
+            any_extensions: Default::default(),
+        };
+        self.require(&None, ThreemfNamespace::Boolean)?;
+        self.push_object(&key, name, ObjectKind::BooleanShape(shape))?;
+
+        let removed: Vec<_> = once(&base).chain(operands).copied().collect();
+        self.remove_places(&BUILD, "item", &sorted(&removed))?;
+        let item = Item {
+            objectid: id,
+            path: None,
+            ..base_item
+        };
+        self.push(&BUILD, items, item)?;
         Ok(key)
+    }
+
+    /// Returns the name of an object, or what it is called without one.
+    fn name(&self, object: &NodeKey) -> String {
+        let name = self.object(object).and_then(|object| object.name.as_ref());
+        let name = name
+            .map(ToString::to_string)
+            .filter(|name| !name.is_empty());
+        name.unwrap_or_else(|| format!("Object {}", object.id.unwrap_or_default()))
     }
 
     fn delete(&mut self, node: &NodeKey) -> Result<(), Error> {
@@ -739,7 +875,9 @@ impl Editor<'_> {
 
     fn check_operand(&self, source: &NodeKey) -> Result<(), Error> {
         if self.kind(source)? != Kind::Mesh {
-            return problem("the operands of a boolean shape have to be meshes");
+            return problem(
+                "the operands of a boolean shape have to be meshes. Only its base can be another boolean shape",
+            );
         }
         let object = self.object(source);
         if object.is_some_and(|object| object.get_displacement_mesh().is_some()) {
