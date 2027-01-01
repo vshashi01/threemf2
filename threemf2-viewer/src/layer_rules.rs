@@ -11,7 +11,7 @@ use threemf2::model::domain::types::{PathResource, ResourceId};
 use threemf2::package::ThreemfPackage;
 
 use crate::change::problem;
-use crate::edit::{IDENTITY, Place, find_model, places};
+use crate::edit::{FieldKey, IDENTITY, Place, find_model, places};
 use crate::layers::{has_slices, is_upright, to_dmat4};
 use crate::{Error, Graph};
 
@@ -246,6 +246,37 @@ impl LayerGuard {
             "{reason}, so it can only be turned around Z. To tilt it, {HOW_TO_UNLINK}"
         ))
     }
+}
+
+/// Returns fields that have to be set before saving, as transforms of objects with slices need exact zeros and ones for
+/// what would tilt or scale them in height. Calculating a turn around Z can leave others, such as -0.
+pub(crate) fn exact_rotations(package: &ThreemfPackage) -> Vec<(FieldKey, String)> {
+    const EXACT: [(usize, f64); 5] = [(2, 0.0), (5, 0.0), (6, 0.0), (7, 0.0), (8, 1.0)];
+    let objects = LayeredObjects::new(package);
+    let tilted: HashSet<_> = tilted(package, &objects).map(|(key, _)| key).collect();
+    let mut fields = Vec::new();
+    for place in places(package).filter(|place| objects.upright_for(place).is_some()) {
+        let Some(Transform(values)) = place.transform else {
+            continue;
+        };
+        let is_exact = EXACT
+            .iter()
+            .all(|(i, exact)| values[*i].to_bits() == exact.to_bits());
+        if is_exact || tilted.contains(&place.used) {
+            continue;
+        }
+        let mut values: [f64; 9] = std::array::from_fn(|i| values[i]);
+        for (i, exact) in EXACT {
+            values[i] = exact;
+        }
+        let key = FieldKey {
+            part: place.part,
+            id: place.owner,
+            name: format!("{}.rotation", place.name),
+        };
+        fields.push((key, values.map(|value| value.to_string()).join(" ")));
+    }
+    fields
 }
 
 /// Returns the objects with slices that are tilted or scaled in height where they are used, and how.

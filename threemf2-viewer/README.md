@@ -226,7 +226,7 @@ shown, which stands out from the others, or only that one.
 
 Both only fit what they were made for, so some changes are refused until their link is removed in the Nodes view:
 
-- **An object with slices** can be moved and turned around Z, but not tilted, also not by an assembly around it. The
+- **An object with slices** can be moved in all directions and turned around Z, but not tilted, also not by an assembly around it. The
   parts of an assembly or boolean shape with slices cannot be moved, added, removed or replaced.
 - **A build with toolpaths** cannot be changed at all, except for names, part numbers and colors. New objects can still be added to
   the file, as long as they are not in the build.

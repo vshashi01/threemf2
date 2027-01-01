@@ -526,6 +526,28 @@ fn test_slices_keep_objects_upright() {
 }
 
 #[test]
+fn test_sliced_objects_are_saved_with_exact_zeros() {
+    let mut package = package();
+    apply(&mut package, &connect(SLICES, MESH));
+    // Those are what turning around Z can lead to
+    let turned = "0 1 -0 -1 0 -1e-17 -0 -0 0.9999999999999999";
+    let turn = set_place(None, "item.1.rotation", turned);
+    apply_change(&mut package, &turn, UUID).unwrap();
+    let file = save_package(&package).unwrap();
+    let saved = ThreemfPackage::from_reader(Cursor::new(file), true).unwrap();
+    let Transform(values) = saved.root.build.item[1].transform.as_ref().unwrap();
+    let exact = [0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0f64];
+    assert_eq!(values[..9], exact);
+    for i in [2, 5, 6, 7] {
+        assert!(values[i].is_sign_positive(), "{values:?}");
+    }
+
+    // It can be moved in all directions
+    let change = set_place(None, "item.1.position", "1 2 3");
+    apply(&mut package, &change);
+}
+
+#[test]
 fn test_slices_keep_what_an_object_is_made_of() {
     let mut package = package();
     apply(&mut package, &connect(SLICES, ASSEMBLY));
@@ -584,7 +606,7 @@ fn test_toolpaths_keep_the_build() {
         set_place(None, "item.0.position", "1 2 3"),
         set_place(None, "item.0.rotation", "0 0 30"),
         set_place(SHAPE, "operand.0.position", "1 2 3"),
-        set_place(MESH, "type", "support"),
+        set_place(ASSEMBLY, "type", "support"),
         connect(PAINTED, None),
         connect(SLICES, MESH),
         Change::RemoveItems(vec![1]),

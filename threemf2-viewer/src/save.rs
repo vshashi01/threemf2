@@ -13,6 +13,8 @@ use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2::package::domain::content_types::{DefaultContentTypeEnum, DefaultContentTypes};
 
 use crate::change::used_objects;
+use crate::edit::set_field;
+use crate::layer_rules::exact_rotations;
 use crate::{Error, NodeKey};
 
 /// Returns a package without objects and with an empty build.
@@ -47,15 +49,19 @@ pub fn save_package(package: &ThreemfPackage) -> Result<Vec<u8>, Error> {
     }
 
     let types = missing_types(package);
+    let rotations = exact_rotations(package);
     let changed;
     let has_order = std::iter::once((None, &package.root))
         .chain(package.sub_models.iter().map(|(p, m)| (Some(p.clone()), m)))
         .all(|(part, model)| object_order(package, &part, model).is_none());
-    let package = if types.is_empty() && !has_repeated && has_order {
+    let package = if types.is_empty() && rotations.is_empty() && !has_repeated && has_order {
         package
     } else {
         let mut copy = package.clone();
         copy.content_types.defaults.extend(types);
+        for (key, value) in rotations {
+            set_field(&mut copy, &key, &value)?;
+        }
         for relationships in copy.relationships.values_mut() {
             let mut own = HashSet::new();
             relationships
