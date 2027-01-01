@@ -1,4 +1,5 @@
 import init, { Viewer, emptyFile, version } from "./pkg/threemf2_viewer.js";
+import { createGizmo } from "./gizmo.js";
 import { createGraphView } from "./graph-view.js";
 import { createIndicator } from "./indicator.js";
 import { FileLoader, STOPPED } from "./loader.js";
@@ -140,6 +141,7 @@ async function draw() {
       }
       ruler.update(viewer, unit);
       indicator.update(viewer);
+      updateGizmo();
       const isPerspective = element("perspective").checked;
       scaleRuler.update(viewer.visibleHeight() / unit.size, canvas.clientHeight, unit.symbol, isPerspective);
       await finished();
@@ -217,6 +219,7 @@ async function load(name, from, [method, ...values], isUpdate = false) {
       task.end();
       from.stop();
       restoreChoice();
+      if (isUpdate) change((viewer) => viewer.endDrag());
       if (isUpdate) showMessage("The last change is not shown.", false, { name: "Update", run: refresh });
       else showMessage(hasScene() ? "" : START);
     },
@@ -2014,6 +2017,88 @@ element("indicate-reverse").addEventListener("click", () => {
   lookAlong(vector);
 });
 
+// ---- The handles that move and turn the selection
+
+// Whether they are shown, unless a tool needs the clicks
+let isMoving = false;
+// The last movement that the viewer does not know yet, and what came out of the one before
+let dragged;
+let dragResult;
+
+const gizmo = createGizmo(element("gizmo"), {
+  drag: (request) => {
+    const isQueued = dragged !== undefined;
+    dragged = request;
+    if (!isQueued) change(applyDrag);
+  },
+  drop: () => change((viewer) => {
+    applyDrag(viewer);
+    keepDrag(viewer);
+  }),
+  cancel: () => change(endDrag),
+});
+
+function applyDrag(viewer) {
+  if (!dragged) return;
+  const { handle, points, isRound } = dragged;
+  dragged = undefined;
+  const { clientWidth, clientHeight } = canvas;
+  dragResult = viewer.dragGizmo(handle, points, clientWidth, clientHeight, unit.size, isRound) ?? dragResult;
+}
+
+function endDrag(viewer) {
+  dragged = undefined;
+  dragResult = undefined;
+  viewer.endDrag();
+}
+
+/// Changes the file to where the selection was dragged. The preview stays until the view is updated.
+async function keepDrag(viewer) {
+  if (!dragResult?.isChanged) {
+    endDrag(viewer);
+    return;
+  }
+  const { part, id, key, value, angles } = dragResult;
+  const field = angles === undefined ? { kind: "position", label: "Position" } : { kind: "rotation", label: "Rotation" };
+  const note = { text: describeEdit(field, angles ?? value, unit), place: nodes[[...selected][0]].name };
+  const count = changeCount;
+  await edit((source) => source.edit({ method: "set", values: [part, id, key, value], note }));
+  if (changeCount !== count) return;
+  change(endDrag);
+  showMessage(element("edit-error").textContent || "The change was not made.", true, CLOSE);
+}
+
+function updateGizmo() {
+  const isVisible = isMoving && !tool;
+  element("gizmo").hidden = !isVisible;
+  if (!isVisible) return;
+  const waits = changeCount !== shownCount;
+  if (!waits && !gizmo.isGrabbed() && !dragged) dragResult = undefined;
+  const shown = viewer.gizmo(canvas.clientWidth, canvas.clientHeight);
+  let hintText = "";
+  if (selected.size > 1) hintText = "Select only one thing to move it";
+  else if (selected.size === 1) hintText = "This has no position of its own. Select a part of it, or show the build";
+  else if (nodes.length > 0) hintText = "Select something to move it";
+  const remarks = [];
+  if (shown?.copies > 1) remarks.push(`Also changes ${shown.copies - 1} other ${shown.copies === 2 ? "copy" : "copies"}`);
+  const hasToolpaths = ![...element("mode").options].find(({ value }) => value === "toolpaths").disabled;
+  if (hasToolpaths && shown) remarks.push("Toolpaths stay where they are");
+  gizmo.update(shown, { hintText, result: dragResult, remarks, waits, unit });
+}
+
+function toggleMoving() {
+  isMoving = !isMoving || tool !== undefined;
+  element("move").setAttribute("aria-pressed", String(isMoving));
+  if (isMoving && tool) setTool(undefined);
+  change(() => {});
+}
+element("move").addEventListener("click", toggleMoving);
+// The view below still zooms
+element("gizmo").addEventListener("wheel", (event) => {
+  event.preventDefault();
+  if (!gizmo.isGrabbed()) canvas.dispatchEvent(new WheelEvent("wheel", event));
+}, { passive: false });
+
 // ---- Saving an image
 
 // Larger images are not possible on every graphics card
@@ -2547,7 +2632,7 @@ canvas.addEventListener("dblclick", async () => {
 /// Keys that also work from the toolbar and the layer slider, where the focus is after a click.
 document.addEventListener("keydown", (event) => {
   const isLayerKey = ["PageUp", "PageDown"].includes(event.key) && layerHeights.length > 0;
-  if (!isLayerKey && !["f", "r", "v"].includes(event.key)) return;
+  if (!isLayerKey && !["f", "r", "t", "v"].includes(event.key)) return;
   if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector("dialog[open]")) return;
   if (event.target !== document.body && !event.target.closest("header button, #layer-bar")) return;
   event.preventDefault();
@@ -2580,6 +2665,10 @@ canvas.addEventListener("keydown", (event) => {
   const toolKey = { r: "measure", v: "indicate" }[event.key];
   if (toolKey && !event.ctrlKey && !event.metaKey && layerHeights.length === 0) {
     toggleTool(toolKey);
+    return;
+  }
+  if (event.key === "t" && !event.ctrlKey && !event.metaKey && layerHeights.length === 0) {
+    toggleMoving();
     return;
   }
   const action = event.ctrlKey || event.metaKey ? undefined : actions[event.key];

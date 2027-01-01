@@ -248,7 +248,8 @@ fn test_wrong_values_change_nothing() {
         (None, "item.0.rotation", ""),
         (None, "item.0.rotation", "1 2"),
         (None, "item.0.rotation", "1 2 inf"),
-        (None, "item.0.rotation", "1 0 0 0 1 0 0 0 1"),
+        (None, "item.0.rotation", "1 0 0 0 1 0 0 0"),
+        (None, "item.0.rotation", "1 0 0 0 1 0 0 0 NaN"),
         (None, "item.0.scale", "1 2 3"),
         (Some(MESH), "type", "unknown"),
         // It is in the build

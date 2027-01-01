@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Vec3, Vec4};
+use glam::{DMat4, Vec3, Vec4};
 
 use crate::Error;
 use crate::camera::{Camera, CameraUniform};
@@ -257,6 +257,10 @@ const LAYER_SEE_THROUGH: u32 = 2;
 const MAIN: usize = 0;
 const SELECTION: usize = 1;
 const SECOND_LAYER: usize = 2;
+const PREVIEW: usize = 3;
+
+/// How visible the preview is, see [`Renderer::set_preview`].
+const PREVIEW_OPACITY: f32 = 0.6;
 
 /// Everything the shaders need besides the scene.
 #[repr(C)]
@@ -376,8 +380,8 @@ pub struct SurfaceDirection {
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    /// For [`MAIN`], [`SELECTION`] and [`SECOND_LAYER`].
-    globals: [wgpu::Buffer; 3],
+    /// For [`MAIN`], [`SELECTION`], [`SECOND_LAYER`] and [`PREVIEW`].
+    globals: [wgpu::Buffer; 4],
     layout: wgpu::BindGroupLayout,
     pipelines: Pipelines,
     see_through: wgpu::RenderPipeline,
@@ -458,7 +462,7 @@ struct Resolve {
 
 struct GpuScene {
     /// One for each of the globals.
-    bind_groups: [wgpu::BindGroup; 3],
+    bind_groups: [wgpu::BindGroup; 4],
     has_selection: bool,
     has_see_through: bool,
     /// Whether some colors of the model can be seen through.
@@ -466,6 +470,10 @@ struct GpuScene {
     _words: OwnedBuffer,
     /// The flags of every node of the tree.
     nodes: OwnedBuffer,
+    /// The flags for the preview.
+    preview_nodes: OwnedBuffer,
+    /// Where the preview is from its nodes, in the coordinates of the file.
+    preview: Option<DMat4>,
     meshes: Vec<Draw>,
     displaced: Vec<Draw>,
     open_edges: Vec<Draw>,
@@ -576,7 +584,13 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         };
-        let globals = ["globals", "selection globals", "see-through globals"].map(uniform);
+        let globals = [
+            "globals",
+            "selection globals",
+            "see-through globals",
+            "preview globals",
+        ]
+        .map(uniform);
         let buffer_layout = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -641,9 +655,12 @@ impl Renderer {
 
         self.clear();
         let nodes = Selection::default().flags(data.tree());
-        let [words, nodes] = self.words_buffers([&data.words, &nodes]).await?;
-        let bind_group = |globals: &wgpu::Buffer| self.bind_group(globals, &words, &nodes);
-        let bind_groups = self.globals.each_ref().map(bind_group);
+        let [words, nodes, preview_nodes] =
+            self.words_buffers([&data.words, &nodes, &nodes]).await?;
+        let bind_groups = std::array::from_fn(|i| {
+            let nodes = if i == PREVIEW { &preview_nodes } else { &nodes };
+            self.bind_group(&self.globals[i], &words, nodes)
+        });
         self.scene = Some(GpuScene {
             bind_groups,
             has_selection: false,
@@ -651,6 +668,8 @@ impl Renderer {
             has_transparency: data.has_transparency,
             _words: words,
             nodes,
+            preview_nodes,
+            preview: None,
             meshes: data.meshes.clone(),
             displaced: data.displaced.clone(),
             open_edges: data.open_edges.clone(),
@@ -759,6 +778,33 @@ impl Renderer {
             let flags = selection.flags(tree);
             self.queue
                 .write_buffer(&scene.nodes, 0, bytemuck::cast_slice(&flags));
+        }
+    }
+
+    /// Also draws a node, with everything inside of it, as see-through at another place. `moved` goes there from where it
+    /// is, in the coordinates of the file, and must not stretch it. The section view does not cut it. The parts of a
+    /// boolean shape in the build are not drawn on their own, so they have no preview.
+    pub fn set_preview(
+        &mut self,
+        tree: &ObjectTree,
+        selection: &Selection,
+        node: usize,
+        moved: &DMat4,
+    ) {
+        if let Some(scene) = &mut self.scene {
+            if scene.preview.is_none() {
+                let flags = selection.preview_flags(tree, node);
+                self.queue
+                    .write_buffer(&scene.preview_nodes, 0, bytemuck::cast_slice(&flags));
+            }
+            scene.preview = Some(*moved);
+        }
+    }
+
+    /// Removes the preview. This comes first to show another node.
+    pub fn clear_preview(&mut self) {
+        if let Some(scene) = &mut self.scene {
+            scene.preview = None;
         }
     }
 
@@ -1011,7 +1057,15 @@ impl Renderer {
             return;
         }
         let scene = self.scene.as_ref();
-        let is_see_through = scene.is_some_and(|scene| scene.is_see_through(settings));
+        let has_see_through = scene.is_some_and(|scene| scene.is_see_through(settings));
+        let origin = DMat4::from_translation(camera.origin().as_dvec3());
+        // In the coordinates of the scene
+        let preview = scene
+            .and_then(|scene| scene.preview)
+            .map(|moved| origin * moved * origin.inverse());
+        let room = preview.map_or(0.0, |moved| moved.w_axis.truncate().length());
+        let camera = &camera.with_room(room as f32);
+        let is_see_through = has_see_through || preview.is_some();
         let outline_width = settings.outline_width.clamp(0.0, MAX_OUTLINE_WIDTH);
         let has_outline = outline_width > 0.0 && scene.is_some_and(|scene| scene.has_selection);
         // The images that are not always needed are kept, as selections change often
@@ -1093,7 +1147,27 @@ impl Renderer {
                 depth_stencil_attachment: Some(depth_attachment(&target.depth, wgpu::LoadOp::Load)),
                 ..Default::default()
             });
-            scene.draw(&mut pass, SECOND_LAYER, &self.pipelines, settings);
+            if has_see_through {
+                scene.draw(&mut pass, SECOND_LAYER, &self.pipelines, settings);
+            }
+            if let Some(moved) = &preview {
+                let settings = Settings {
+                    section: None,
+                    ..settings.only_surfaces()
+                };
+                write_globals(
+                    PREVIEW,
+                    Globals {
+                        camera: globals.camera.with_moved_scene(moved),
+                        layer: LAYER_SEE_THROUGH,
+                        opacity: PREVIEW_OPACITY,
+                        sample_offset,
+                        samples: globals.samples,
+                        ..Globals::new(camera, size, &settings)
+                    },
+                );
+                scene.draw(&mut pass, PREVIEW, &self.pipelines, &settings);
+            }
             drop(pass);
 
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1341,7 +1415,7 @@ impl GpuScene {
         pipelines: &'p Pipelines,
         settings: &Settings,
     ) {
-        let is_second = globals == SECOND_LAYER;
+        let is_second = matches!(globals, SECOND_LAYER | PREVIEW);
         pass.set_bind_group(0, &self.bind_groups[globals], &[]);
         let mut draw_with =
             |pipeline: &dyn Fn() -> &'p wgpu::RenderPipeline, draws: &[Draw], vertices: u32| {

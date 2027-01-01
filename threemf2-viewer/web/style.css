@@ -459,8 +459,8 @@ canvas { position: absolute; width: 100%; height: 100%; touch-action: none; curs
 #scale-ruler path { stroke: currentColor; }
 #scale-ruler text { fill: currentColor; font-size: 12px; }
 canvas.measures { cursor: crosshair; }
-#ruler, #indicator { position: absolute; inset: 0; pointer-events: none; }
-.outdated ~ :is(#ruler, #indicator) { display: none; }
+#ruler, #indicator, #gizmo { position: absolute; inset: 0; pointer-events: none; }
+.outdated ~ :is(#ruler, #indicator, #gizmo) { display: none; }
 .ruler-drawing { position: absolute; width: 100%; height: 100%; }
 .ruler-casing { stroke: #fff; stroke-width: 5; }
 .ruler-line { stroke: #111; stroke-width: 2; }
@@ -468,7 +468,7 @@ canvas.measures { cursor: crosshair; }
 .indicator-line { stroke: #ff00aa; stroke-width: 3; }
 .ruler-mark { fill: #fff; stroke: #111; stroke-width: 2; }
 .ruler-mark.corner { fill: #ff00aa; stroke: #fff; }
-#ruler output {
+#ruler output, #gizmo output {
   position: absolute;
   translate: -50% calc(-100% - 10px);
   display: grid;
@@ -479,8 +479,10 @@ canvas.measures { cursor: crosshair; }
   text-align: center;
   white-space: pre;
 }
-#ruler small { color: var(--muted); }
-#ruler p {
+#ruler small, #gizmo small { color: var(--muted); }
+#gizmo output { translate: -50% 0; }
+#gizmo output[hidden] { display: none; }
+#ruler p, #gizmo p {
   position: absolute;
   left: 12px;
   bottom: 12px;
@@ -489,7 +491,25 @@ canvas.measures { cursor: crosshair; }
   border-radius: 6px;
   background: var(--panel);
 }
-#ruler p:empty { display: none; }
+#ruler p:empty, #gizmo p:empty { display: none; }
+.gizmo-handle { pointer-events: stroke; cursor: grab; touch-action: none; fill: none; stroke-linejoin: round; }
+.gizmo-across { pointer-events: all; }
+.gizmo-handle.grabbed { cursor: grabbing; }
+.waits .gizmo-handle { pointer-events: none; opacity: 0.5; }
+.gizmo-x { --axis: #e8453c; }
+.gizmo-y { --axis: #35a53a; }
+.gizmo-z { --axis: #3d7dfa; }
+.gizmo-hit { stroke: transparent; stroke-width: 16; }
+.gizmo-casing { stroke: #fff; stroke-width: 5; opacity: 0.7; }
+.gizmo-line { stroke: var(--axis); stroke-width: 3; }
+.gizmo-head { fill: var(--axis); pointer-events: fill; }
+.gizmo-across .gizmo-line { fill: color-mix(in srgb, var(--axis) 45%, transparent); stroke-width: 1.5; }
+.gizmo-across .gizmo-hit { stroke-width: 6; }
+.gizmo-across .gizmo-casing { stroke-width: 3; }
+.gizmo-handle:is(:hover, .grabbed) { --axis: #ffc400; }
+/* It would cover what is dragged */
+#view-area:has(.gizmo-handle.grabbed) #details { visibility: hidden; }
+.gizmo-box { fill: none; stroke: #ff00aa; stroke-width: 2; stroke-dasharray: 6 4; }
 canvas.outdated { visibility: hidden; }
 canvas:active { cursor: grabbing; }
 canvas:focus-visible { outline-offset: -2px; }

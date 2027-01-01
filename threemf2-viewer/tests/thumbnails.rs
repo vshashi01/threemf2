@@ -2327,3 +2327,100 @@ fn test_sample_with_displacements() {
         assert!(count_different(&real, &flat) > 100);
     });
 }
+
+/// The preview looks like a see-through copy at the other place, for every kind of object
+#[test]
+fn test_preview() {
+    let turned = [
+        0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 12.0, 14.0, 9.0,
+    ];
+    let scene = |has_copy: bool| {
+        package(None, |model| {
+            // They keep the size of the scene
+            let corner = add_mesh(model, cuboid([-1.0; 3], [1.0; 3]));
+            let lattice = add_lattice(model, 2, |_| {});
+            let cube = add_mesh(model, cuboid([10.0, -5.0, -5.0], [20.0, 5.0, 5.0]));
+            let hole = add_mesh(model, cuboid([12.0, -9.0, -3.0], [18.0, 3.0, 3.0]));
+            let zero = translation(0.0, 0.0, 0.0);
+            let shape = add_boolean(model, cube, Difference, &[(hole, zero)]);
+            let add = |components: &mut threemf2::model::builder::ComponentsObjectBuilder| {
+                components.add_component(lattice).add_component(shape);
+            };
+            let parts = model
+                .add_components_object(|components| {
+                    add(components);
+                    Ok(())
+                })
+                .unwrap();
+            model
+                .add_components_object(|components| {
+                    for end in [-40.0, 40.0] {
+                        components.add_component_advanced(corner, |component| {
+                            component.transform(&translation(end, end, end));
+                            Ok(())
+                        })?;
+                    }
+                    components.add_component(parts);
+                    if has_copy {
+                        components.add_component_advanced(parts, |component| {
+                            component.transform(&Transform(turned).to_column_major_matrix());
+                            Ok(())
+                        })?;
+                    }
+                    Ok(())
+                })
+                .unwrap()
+        })
+    };
+    let (plain, copied) = (scene(false), scene(true));
+    let [plain, copied] = [&plain, &copied]
+        .map(|package| SceneData::new(&Scene::from_package(package).unwrap(), &[]).unwrap());
+    // The corners are nodes 1 and 2, and the copy comes last
+    let (original, copy) = (3, 8);
+    assert_eq!(copied.tree().inside(copy), 8..13);
+
+    let settings = Settings {
+        opacity: 0.6,
+        ..Default::default()
+    };
+    with_renderer(|renderer| {
+        for perspective in [false, true] {
+            let mut camera = Camera::new(&plain);
+            camera.set_perspective(perspective);
+            camera.fit(1.0);
+            let image = |renderer: &mut Renderer| {
+                renderer
+                    .render_to_pixels([SIZE; 2], &camera, &settings)
+                    .unwrap()
+            };
+            pollster::block_on(renderer.set_scene(&copied)).unwrap();
+            let selection = Selection {
+                see_through: [copy].into(),
+                ..Default::default()
+            };
+            renderer.select(copied.tree(), &selection);
+            let expected = image(renderer);
+
+            pollster::block_on(renderer.set_scene(&plain)).unwrap();
+            let before = image(renderer);
+            let moved = glam::DMat4::from_cols_array(&Transform(turned).to_column_major_matrix())
+                .transpose();
+            renderer.set_preview(plain.tree(), &Selection::default(), original, &moved);
+            let preview = image(renderer);
+            renderer.clear_preview();
+            assert!(image(renderer) == before, "the preview is still there");
+
+            let differs = |one: &[u8], other: &[u8]| {
+                let pairs = one.as_chunks::<4>().0.iter().zip(other.as_chunks::<4>().0);
+                let is_other = |(a, b): &(&[u8; 4], &[u8; 4])| {
+                    a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 6)
+                };
+                pairs.filter(is_other).count()
+            };
+            let count = differs(&before, &preview);
+            assert!(count > 500, "{count} pixels show the preview");
+            let count = differs(&expected, &preview);
+            assert!(count < 30, "{count} pixels differ");
+        }
+    });
+}

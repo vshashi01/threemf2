@@ -194,6 +194,20 @@ pub struct Selection {
 }
 
 impl Selection {
+    /// Returns the flags to draw only what is visible of a node, as see-through.
+    pub(crate) fn preview_flags(&self, tree: &ObjectTree, node: usize) -> Vec<u32> {
+        let mut flags = self.flags(tree);
+        let inside = tree.inside(node);
+        for (i, flags) in flags.iter_mut().enumerate() {
+            if (inside.start + 1..inside.end + 1).contains(&i) {
+                *flags |= SEE_THROUGH;
+            } else {
+                *flags = HIDDEN;
+            }
+        }
+        flags
+    }
+
     /// Returns the flags for the shaders. The first one is for objects that are not in the tree.
     pub(crate) fn flags(&self, tree: &ObjectTree) -> Vec<u32> {
         let mut flags = vec![0; tree.nodes.len() + 1];

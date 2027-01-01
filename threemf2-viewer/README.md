@@ -101,6 +101,25 @@ The Z axis always points up in the image, so a vector does not turn the image ar
 In JavaScript, use `pickNormal(x, y)`, `pickEdge(x, y)`, `anglesToward(x, y, z)` and `turnAround(x, y, z)`. In Rust, use
 `Renderer::pick_direction`, `Camera::angles_toward` and `Camera::turn_around`.
 
+## Move and turn
+
+**Move and turn** (`T`) shows handles at the selected object, as long as it is on. They change the same position and rotation
+as the fields in the Nodes view:
+
+- **Arrows** move along an axis, and **squares** along two.
+- **Rings** turn around an axis. Objects that are flattened have none.
+
+A see-through preview follows the pointer. The file and the view only change when the handle is let go, as a single step to
+undo. Hold `Ctrl` for round steps, which depend on the zoom and the unit to work in, or 15° for rings. `Esc` cancels.
+
+The handles are at the origin of the object, which the position stands for, and can be away from its surface. Their axes are
+those of the build, or of the assembly or boolean shape around it. To move a part of these, choose it in the tree, or let
+clicks select parts. If they are used several times, this changes all copies. Parts of boolean shapes have a box as preview.
+Toolpaths do not move with the items of the build.
+
+In JavaScript, use `gizmo(width, height)`, `dragGizmo(…)` and `endDrag()` of the `Viewer`. In Rust, use `NodeDetails::place`,
+`Gizmo` and `Renderer::set_preview`.
+
 ## Scale
 
 The ruler along the bottom of the 3D view shows how long things on the screen are. It starts with 0 at the left, stays in
