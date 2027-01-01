@@ -2,6 +2,7 @@ import init, { Viewer, emptyFile, version } from "./pkg/threemf2_viewer.js";
 import { createGizmo, describeDrag } from "./gizmo.js";
 import { createGraphView } from "./graph-view.js";
 import { createIndicator } from "./indicator.js";
+import { createPivot } from "./pivot.js";
 import { FileLoader, STOPPED } from "./loader.js";
 import { createNodeFields, describeEdit, PAGE_SIZE } from "./node-fields.js";
 import { createResources, usesOf } from "./resources.js";
@@ -142,6 +143,7 @@ async function draw() {
       }
       ruler.update(viewer, unit);
       indicator.update(viewer);
+      pivot.update(viewer);
       updateGizmo();
       const isPerspective = element("perspective").checked;
       scaleRuler.update(viewer.visibleHeight() / unit.size, canvas.clientHeight, unit.symbol, isPerspective);
@@ -403,7 +405,7 @@ async function show(name, showContent, { summary, isNew = false, isUpdate = fals
     canvas.classList.remove("shown");
     viewer.clear();
     if (error.message === EMPTY && element("mode").value === "build") {
-      showMessage("The build is empty. Import objects of a 3MF file, or link some to the build in the Nodes view.", false, {
+      showMessage("The build is empty. Add objects from Resources, import them from a 3MF file, or link some to the build in the Nodes view.", false, {
         name: "Import",
         run: () => element("import-file").click(),
       });
@@ -1342,6 +1344,13 @@ function createRow(node) {
   }
   name.addEventListener("click", (event) => select(node.index, event.ctrlKey || event.metaKey));
   name.addEventListener("dblclick", () => change((viewer) => viewer.fitSelection()));
+  row.addEventListener("contextmenu", async (event) => {
+    event.preventDefault();
+    if (!isInside(selected, node)) select(node.index, false);
+    // Releasing the button would close it
+    if (event.buttons !== 0) await new Promise((resolve) => addEventListener("pointerup", resolve, { once: true }));
+    setTimeout(() => openSceneMenu(event.clientX, event.clientY));
+  });
   row.append(open, name);
 
   // The parts of a finished boolean shape are not drawn on their own
@@ -1647,23 +1656,215 @@ function toggleSeeThrough() {
   change((viewer) => viewer.setSeeThrough(list));
 }
 
-/// Selects what is at a point of the window.
-async function selectAt(x, y, adds) {
-  const box = canvas.getBoundingClientRect();
-  const point = [(x - box.left) / box.width, (y - box.top) / box.height];
+/// Runs a function that looks for something in the view, once the view is ready. Returns what it does, or nothing if it
+/// fails.
+async function pick(find) {
   while (busy) await new Promise(requestAnimationFrame);
   busy = true;
-  let index;
   try {
-    index = await viewer.pick(...point, element("selection-menu").elements.unit.value);
+    return await find();
   } catch (error) {
     showMessage(`Selecting failed: ${error.message ?? error}`, true);
+  } finally {
+    busy = false;
   }
-  busy = false;
-  if (index === undefined && adds) return;
+}
+
+/// Returns a point of the window as fractions of the size of the canvas, from its top left corner.
+function toPlace(x, y) {
+  const box = canvas.getBoundingClientRect();
+  return [(x - box.left) / box.width, (y - box.top) / box.height];
+}
+
+/// What clicks and frames select: `item`, `object` or `part`.
+const selectionUnit = () => element("selection-menu").elements.unit.value;
+
+/// Returns what a click can select at a part, from the outside to the inside. The first one is what is chosen in the
+/// menu.
+function levelsAt(part) {
+  const isPart = ({ role }) => role === "base" || role === "operand";
+  let object = nodes[part];
+  while (object.parent && isPart(object)) object = object.parent;
+  let item = object;
+  while (item.parent) item = item.parent;
+  const levels = [item.index, object.index, part].slice(["item", "object", "part"].indexOf(selectionUnit()));
+  return [...new Set(levels)];
+}
+
+/// Returns what a click on a part selects. `goesDeeper` is for a second click, which selects what is inside of the
+/// first one.
+function chooseLevel(part, goesDeeper) {
+  const levels = levelsAt(part);
+  const [only] = selected;
+  const level = selected.size === 1 ? levels.indexOf(only) : -1;
+  if (goesDeeper && level >= 0) return levels[Math.min(level + 1, levels.length - 1)];
+  // Next to something inside that is selected already, clicks stay inside
+  const hasSelected = (index) => [...selected].some((other) => other > index && other < nodes[index].end);
+  const inner = levels.findLastIndex(hasSelected);
+  return levels[Math.min(inner + 1, levels.length - 1)];
+}
+
+/// Selects what is at a point of the window.
+async function selectAt(x, y, adds) {
+  const all = nodes;
+  const part = await pick(() => viewer.pick(...toPlace(x, y), "part"));
+  if (nodes !== all || (part === undefined && adds)) return;
+  const index = part === undefined ? undefined : chooseLevel(part, !adds);
   select(index, adds);
   if (index !== undefined) showRow(index);
 }
+
+/// Selects everything in a frame between two points of the window.
+async function selectFrame(from, to, adds) {
+  const [a, b] = [from, to].map(({ x, y }) => toPlace(x, y).map((value) => Math.min(1, Math.max(0, value))));
+  const frame = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+  const all = nodes;
+  const isOnlyInside = element("frame-inside").checked;
+  const found = await pick(() => viewer.pickFrame(...frame, selectionUnit(), isOnlyInside));
+  if (!found || nodes !== all) return;
+  if (!adds) selected.clear();
+  found.forEach((index) => selected.add(index));
+  markGraph();
+  updateSelection();
+  if (found.length > 0) showRow(found[0]);
+}
+
+/// Selects everything that is not hidden, in the same way as a frame.
+function selectAll() {
+  const parts = nodes.filter((node) => node.end === node.index + 1 && !isInside(hidden, node));
+  selected = new Set(parts.map(({ index }) => levelsAt(index)[0]));
+  markGraph();
+  updateSelection();
+}
+
+/// Returns the nodes that can be hidden for the selection. The parts of a finished boolean shape are not drawn on their
+/// own.
+function selectedToHide() {
+  const isPart = ({ role }) => role === "base" || role === "operand";
+  return [...selected].map((index) => {
+    let node = nodes[index];
+    while (!showsObject() && node.parent && isPart(node)) node = node.parent;
+    return node;
+  });
+}
+
+function updateHidden() {
+  for (const { index, row } of nodes) {
+    const visible = row?.querySelector("input");
+    if (visible) visible.checked = !hidden.has(index);
+  }
+  updateRows();
+  const list = [...hidden];
+  change((viewer) => viewer.hide(list));
+}
+
+function hideSelection() {
+  selectedToHide().forEach(({ index }) => hidden.add(index));
+  select(undefined, false);
+  updateHidden();
+}
+
+/// Hides everything besides the selection.
+function isolateSelection() {
+  const shown = selectedToHide();
+  const around = new Set();
+  for (const node of shown) {
+    for (let other = node; other; other = other.parent) around.add(other.index);
+  }
+  const ends = new Set(shown.map(({ index }) => index));
+  hidden.clear();
+  for (let index = 0; index < nodes.length; ) {
+    const isAround = around.has(index);
+    if (!isAround) hidden.add(index);
+    // What is inside goes with it
+    index = isAround && !ends.has(index) ? index + 1 : nodes[index].end;
+  }
+  updateHidden();
+}
+
+function showEverything() {
+  hidden.clear();
+  element("only-selected").checked = false;
+  change((viewer) => viewer.setOnlySelected(false));
+  updateHidden();
+}
+
+// ---- The menu of the right button
+
+/// Shows what can be done with the selection, or with everything if nothing is selected, at a point of the window.
+function openSceneMenu(x, y) {
+  if (!hasScene()) return;
+  const menu = element("scene-menu");
+  const chosen = [...selected].map((index) => nodes[index]);
+  const has = chosen.length > 0;
+  const isSolid = !(has ? chosen : nodes.filter((node) => !node.parent)).every((node) => isInside(seeThrough, node));
+  const areItems = has && chosen.every((node) => !node.parent);
+  const show = (value, isShown, name) => {
+    const button = menu.querySelector(`[value=${value}]`);
+    button.hidden = !isShown;
+    if (name) button.firstElementChild.textContent = name;
+  };
+  menu.querySelector("b").textContent = chosen.length > 1 ? `${chosen.length} selected` : chosen[0]?.name ?? "Everything";
+  const isSingle = chosen.length === 1;
+  show("fit", true, has ? `Zoom to ${isSingle ? "it" : "them"}` : "Fit into the view");
+  show("item", has && !areItems, `Select the whole item${isSingle ? "" : "s"}`);
+  const isWhole = selectedToHide().every(({ index }) => selected.has(index));
+  show("hide", has, isWhole ? "Hide" : "Hide the whole shape");
+  show("isolate", has, !isWhole ? "Show only the whole shape" : isSingle ? "Show only this" : "Show only these");
+  show("show", hidden.size > 0 || element("only-selected").checked);
+  show("see-through", nodes.length > 0, isSolid ? "See-through" : "Solid");
+  show("move", has && !(isMoving && !tool));
+  show("copy", areItems && canChangeItems());
+  show("remove", areItems && canChangeItems());
+  menu.querySelector("hr").hidden = !(areItems && canChangeItems());
+  menu.showPopover();
+  const { width, height } = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(x, innerWidth - width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y, innerHeight - height - 4))}px`;
+  menu.querySelector("button:not([hidden])").focus();
+}
+
+/// Opens the menu for what is at a point of the window. It becomes the selection if it is not in it yet.
+async function openSceneMenuAt(x, y) {
+  const all = nodes;
+  const part = nodes.length > 0 ? await pick(() => viewer.pick(...toPlace(x, y), "part")) : undefined;
+  if (nodes !== all) return;
+  if (part === undefined) {
+    if (selected.size > 0) select(undefined, false);
+  } else if (!isInside(selected, nodes[part])) {
+    const index = chooseLevel(part, false);
+    select(index, false);
+    showRow(index);
+  }
+  openSceneMenu(x, y);
+}
+
+element("scene-menu").addEventListener("submit", (event) => event.preventDefault());
+element("scene-menu").addEventListener("contextmenu", (event) => event.preventDefault());
+element("scene-menu").addEventListener("click", ({ target }) => {
+  const button = target.closest("button");
+  if (!button) return;
+  element("scene-menu").hidePopover();
+  canvas.focus({ preventScroll: true });
+  const actions = {
+    fit: () => change((viewer) => viewer.fitSelection()),
+    item: () => {
+      const items = [...selected].map((index) => nodes.findLast((node) => !node.parent && node.index <= index).index);
+      selected = new Set(items);
+      markGraph();
+      updateSelection();
+    },
+    hide: hideSelection,
+    isolate: isolateSelection,
+    show: showEverything,
+    "see-through": toggleSeeThrough,
+    move: toggleMoving,
+    copy: () => changeItems("copyItems"),
+    remove: () => changeItems("removeItems"),
+  };
+  turn = undefined;
+  actions[button.value]();
+});
 
 /// Moves the row of a node into view.
 function showRow(index) {
@@ -2188,8 +2389,9 @@ element("mode").addEventListener("change", showChoice);
 element("object").addEventListener("change", showChoice);
 
 element("view-menu").addEventListener("click", ({ target }) => {
-  if (!target.matches("button")) return;
-  const [yaw, pitch] = target.value.split(",").map(Number);
+  const button = target.closest("button");
+  if (!button) return;
+  const [yaw, pitch] = button.value.split(",").map(Number);
   turn = undefined;
   change((viewer) => viewer.setView(yaw, pitch));
 });
@@ -2296,14 +2498,17 @@ element("scale").addEventListener("change", ({ target }) => {
 
 const ruler = createRuler(element("ruler"));
 const indicator = createIndicator(element("indicator"));
-// The tool that clicks are for: `measure`, `indicate`, `cut` for the direction of the section, or nothing to select
-// objects
+// The tool that clicks are for: `measure`, `indicate`, `cut` for the direction of the section, `frame` to select with
+// drags of a finger, or nothing to select objects
 let tool;
 // Where the pointer is, until the point there was found
 let hover;
 let isFinding = false;
 
-const TOOL_BUTTONS = { measure: "measure", indicate: "indicate", cut: "section-pick" };
+const TOOL_BUTTONS = { measure: "measure", indicate: "indicate", cut: "section-pick", frame: "frame-select" };
+
+/// Whether clicks are for a tool that needs points of the model.
+const needsPoints = () => tool !== undefined && tool !== "frame";
 
 const overlay = () => (tool === "measure" ? ruler : indicator);
 
@@ -2315,6 +2520,7 @@ function setTool(name) {
   element("ruler").hidden = tool !== "measure";
   element("indicator").hidden = tool !== "indicate" && tool !== "cut";
   element("indicate-settings").hidden = tool !== "indicate";
+  stopFrame();
   for (const [name, id] of Object.entries(TOOL_BUTTONS)) {
     element(id).setAttribute("aria-pressed", String(tool === name));
   }
@@ -2605,6 +2811,7 @@ function turnTo(yaw, pitch) {
   const time = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : TURN_TIME;
   const start = performance.now();
   let from;
+  let before = 0;
   const step = (viewer) => {
     if (turn !== current) return;
     from ??= viewer.angles();
@@ -2612,7 +2819,9 @@ function turnTo(yaw, pitch) {
     const done = time > 0 ? Math.min(1, (performance.now() - start) / time) : 1;
     // Slower at the start and the end
     const part = done * done * (3 - 2 * done);
-    viewer.setAngles(from[0] + (yaw - from[0]) * part, from[1] + (pitch - from[1]) * part);
+    viewer.setAngles(from[0] + (yaw - from[0]) * part, from[1] + (pitch - from[1]) * part,
+      part < 1 ? (part - before) / (1 - before) : 1);
+    before = part;
     if (done < 1) change(step);
     else turn = undefined;
   };
@@ -2964,8 +3173,74 @@ applyTheme();
 // ---- The canvas
 
 const pointers = new Map();
-// Where the pointer went down, until it moves too far for a click
+// Where the pointer went down and with which button, until it moves too far for a click
 let click;
+// The frame that is dragged, with its corners `from` and `to`
+let frame;
+
+function showFrame() {
+  const area = element("frame");
+  area.hidden = !frame;
+  if (!frame) return;
+  const box = canvas.getBoundingClientRect();
+  const { from, to } = frame;
+  area.style.left = `${Math.min(from.x, to.x) - box.left}px`;
+  area.style.top = `${Math.min(from.y, to.y) - box.top}px`;
+  area.style.width = `${Math.abs(from.x - to.x)}px`;
+  area.style.height = `${Math.abs(from.y - to.y)}px`;
+}
+
+function stopFrame() {
+  frame = undefined;
+  showFrame();
+}
+
+const pivot = createPivot(element("pivot"));
+// The drag that turns the view, with what it is about to turn by until it is known around which point
+let dragging;
+
+/// Starts to turn the view around what is at a point of the window. Without anything there, the view turns around its
+/// middle.
+async function startTurning(x, y) {
+  const current = { yaw: 0, pitch: 0 };
+  dragging = current;
+  const box = canvas.getBoundingClientRect();
+  // The point has to be found in the image that is turned
+  while (busy || changes.length > 0) await new Promise(requestAnimationFrame);
+  if (hasScene()) {
+    busy = true;
+    try {
+      current.point = await viewer.pickPosition((x - box.left) / box.width, (y - box.top) / box.height);
+    } catch {
+      // It still turns around the middle, and drawing reports what is wrong
+    } finally {
+      busy = false;
+    }
+  }
+  current.isReady = true;
+  // It can be over already
+  if (dragging === current) pivot.show(current.point);
+  turnBy(current, 0, 0);
+}
+
+function turnBy(drag, yaw, pitch) {
+  drag.yaw += yaw;
+  drag.pitch += pitch;
+  if (!drag.isReady || (drag.yaw === 0 && drag.pitch === 0)) return;
+  const angles = [drag.yaw, drag.pitch];
+  drag.yaw = 0;
+  drag.pitch = 0;
+  change((viewer) => {
+    if (drag.point) viewer.orbitAround(...drag.point, ...angles);
+    else viewer.orbit(...angles);
+  });
+}
+
+function stopTurning() {
+  if (!dragging) return;
+  dragging = undefined;
+  pivot.show(undefined);
+}
 
 /// Returns the middle of all fingers and how far they are apart.
 function grip() {
@@ -2987,17 +3262,42 @@ function fromMiddle(x, y) {
   ];
 }
 
+/// Whether a drag with the left button, a finger or a pen selects with a frame. Otherwise, it turns the view. Alt is for
+/// devices without a middle button.
+function canFrame(event) {
+  if (event.shiftKey || event.altKey || needsPoints() || nodes.length === 0) return false;
+  return tool === "frame" || event.pointerType === "mouse";
+}
+
+// The browser would scroll with the middle button
+element("view-area").addEventListener("mousedown", (event) => {
+  if (event.button !== 1) return;
+  event.preventDefault();
+  canvas.focus({ preventScroll: true });
+});
+// The handles are only for the left button
+element("gizmo").addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) canvas.dispatchEvent(new PointerEvent("pointerdown", event));
+});
+
 canvas.addEventListener("pointerdown", (event) => {
   turn = undefined;
   canvas.setPointerCapture(event.pointerId);
-  const isClick = pointers.size === 0 && event.button === 0;
-  click = isClick ? { x: event.clientX, y: event.clientY } : undefined;
+  const isClick = pointers.size === 0 && (event.button === 0 || event.button === 2);
+  const { clientX: x, clientY: y, button } = event;
+  click = isClick ? { x, y, button, isFrame: button === 0 && canFrame(event) } : undefined;
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
 });
 for (const type of ["pointerup", "pointercancel"]) {
   canvas.addEventListener(type, (event) => {
     pointers.delete(event.pointerId);
-    if (type === "pointerup" && click && tool) {
+    canvas.classList.remove("dragged");
+    stopTurning();
+    if (type === "pointerup" && frame) selectFrame(frame.from, frame.to, event.ctrlKey || event.metaKey);
+    stopFrame();
+    if (type === "pointerup" && click?.button === 2) {
+      openSceneMenuAt(click.x, click.y);
+    } else if (type === "pointerup" && click && needsPoints()) {
       useToolAt(click.x, click.y);
     } else if (type === "pointerup" && click && nodes.length > 0) {
       selectAt(click.x, click.y, event.ctrlKey || event.metaKey);
@@ -3006,20 +3306,32 @@ for (const type of ["pointerup", "pointercancel"]) {
   });
 }
 canvas.addEventListener("pointermove", (event) => {
-  if (tool && pointers.size === 0) hoverAt(event.clientX, event.clientY);
+  if (needsPoints() && pointers.size === 0) hoverAt(event.clientX, event.clientY);
   if (!pointers.has(event.pointerId)) return;
   if (click && Math.hypot(event.clientX - click.x, event.clientY - click.y) < 4) return;
+  const start = click;
   click = undefined;
   const before = grip();
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (start?.isFrame) frame = { from: start };
+  // A second finger moves the view
+  if (frame && pointers.size > 1) stopFrame();
+  if (frame) {
+    frame.to = { x: event.clientX, y: event.clientY };
+    showFrame();
+    return;
+  }
+  canvas.classList.add("dragged");
   const after = grip();
   const [dx, dy] = [after.x - before.x, after.y - before.y];
 
-  const moves = pointers.size > 1 || event.shiftKey || (event.buttons & 6) !== 0;
+  const moves = pointers.size > 1 || event.shiftKey || (event.buttons & 2) !== 0;
   if (!moves) {
-    change((viewer) => viewer.orbit(-dx * 0.4, dy * 0.4));
+    if (!dragging) startTurning(start?.x ?? before.x, start?.y ?? before.y);
+    turnBy(dragging, -dx * 0.4, dy * 0.4);
     return;
   }
+  stopTurning();
   const height = canvas.clientHeight;
   change((viewer) => viewer.pan(dx / height, -dy / height));
   if (before.spread > 0 && after.spread > 0) {
@@ -3027,7 +3339,17 @@ canvas.addEventListener("pointermove", (event) => {
     change((viewer) => viewer.zoom(factor, ...fromMiddle(after.x, after.y)));
   }
 });
-canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+canvas.addEventListener("contextmenu", (event) => {
+  event.preventDefault();
+  // The mouse opens the menu when its button is released. This is for a long touch and the keyboard
+  if (event.pointerType === "touch") {
+    click = undefined;
+    openSceneMenuAt(event.clientX, event.clientY);
+  } else if (event.button !== 2 && event.pointerType !== "mouse") {
+    const box = canvas.getBoundingClientRect();
+    openSceneMenu(box.left + box.width / 2, box.top + box.height / 2);
+  }
+});
 canvas.addEventListener("wheel", (event) => {
   event.preventDefault();
   const lines = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 30;
@@ -3037,25 +3359,30 @@ canvas.addEventListener("wheel", (event) => {
 }, { passive: false });
 canvas.addEventListener("pointerleave", () => {
   hover = undefined;
-  if (!tool) return;
+  if (!needsPoints()) return;
   overlay().hover(undefined);
   if (!busy) overlay().update(viewer);
 });
-canvas.addEventListener("dblclick", async () => {
-  if (tool) return;
-  // The clicks select something first
-  while (busy) await new Promise(requestAnimationFrame);
-  change((viewer) => viewer.fitSelection());
-});
+/// Returns the button of the view menu for a number key, also if a keyboard has the numbers on the second level.
+function viewButton({ key, code, shiftKey }) {
+  const number = /^\d$/.test(key) ? key : !shiftKey && /^Digit(\d)$/.exec(code)?.[1];
+  return number && document.querySelector(`#view-menu [aria-keyshortcuts="${number}"]`);
+}
 
-/// Keys that also work from the toolbar and the layer slider, where the focus is after a click.
+const isSelectAll = (event) =>
+  (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "a";
+
+/// Keys that also work from the toolbar, the tree and the layer slider, where the focus is after a click.
 document.addEventListener("keydown", (event) => {
   const isLayerKey = ["PageUp", "PageDown"].includes(event.key) && layerHeights.length > 0;
-  if (!isLayerKey && !["f", "r", "t", "v"].includes(event.key)) return;
-  if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector("dialog[open]")) return;
-  if (event.target !== document.body && !event.target.closest("header button, #layer-bar")) return;
+  const isPlain = !event.ctrlKey && !event.metaKey && !event.altKey;
+  const isViewKey = ["f", "h", "H", "r", "t", "v"].includes(event.key) || viewButton(event);
+  if (!(isPlain && (isLayerKey || isViewKey)) && !isSelectAll(event)) return;
+  if (document.querySelector("dialog[open]")) return;
+  if (event.target !== document.body && !event.target.closest("header button, #tree, #layer-bar")) return;
   event.preventDefault();
-  canvas.dispatchEvent(new KeyboardEvent("keydown", { key: event.key }));
+  const { key, code, ctrlKey, metaKey, shiftKey } = event;
+  canvas.dispatchEvent(new KeyboardEvent("keydown", { key, code, ctrlKey, metaKey, shiftKey }));
 });
 
 canvas.addEventListener("keydown", (event) => {
@@ -3075,6 +3402,10 @@ canvas.addEventListener("keydown", (event) => {
     moveLayer(layerStep);
     return;
   }
+  if (event.key === "Escape" && frame) {
+    stopFrame();
+    return;
+  }
   if (event.key === "Escape" && tool) {
     // First the points, then the ruler itself
     setTool(ruler.hasPoints() ? tool : undefined);
@@ -3090,12 +3421,25 @@ canvas.addEventListener("keydown", (event) => {
     toggleMoving();
     return;
   }
-  const action = event.ctrlKey || event.metaKey ? undefined : actions[event.key];
+  if (isSelectAll(event)) {
+    event.preventDefault();
+    if (nodes.length > 0) selectAll();
+    return;
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key.toLowerCase() === "h" && nodes.length > 0) {
+    if (event.shiftKey) showEverything();
+    else if (selected.size > 0) hideSelection();
+    return;
+  }
+  const action = actions[event.key];
   if (action) {
     event.preventDefault();
     turn = undefined;
     change(action);
+    return;
   }
+  viewButton(event)?.click();
 });
 
 document.addEventListener("dragover", (event) => event.preventDefault());
@@ -3124,17 +3468,46 @@ document.addEventListener("dragleave", ({ relatedTarget }) => {
 });
 new ResizeObserver(() => change(() => {})).observe(canvas);
 
-// ---- About
+// ---- Controls and About
 
-const about = element("about");
-element("about-button").addEventListener("click", () => about.showModal());
-about.addEventListener("click", (event) => {
-  // The backdrop belongs to the dialog, but is outside of its box
-  const box = about.getBoundingClientRect();
-  const isInside =
-    event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
-  if (event.target === about && !isInside) about.close();
+for (const id of ["controls", "about"]) {
+  const dialog = element(id);
+  element(`${id}-button`).addEventListener("click", () => dialog.showModal());
+  dialog.addEventListener("click", (event) => {
+    // The backdrop belongs to the dialog, but is outside of its box
+    const box = dialog.getBoundingClientRect();
+    const isInside =
+      event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+    if (event.target === dialog && !isInside) dialog.close();
+  });
+}
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "?" || event.ctrlKey || event.metaKey || document.querySelector("dialog[open]")) return;
+  if (event.target.matches?.("input:not([type=checkbox], [type=radio], [type=range]), select, textarea")) return;
+  event.preventDefault();
+  element("controls-button").click();
 });
+
+/// Stops showing the hint about the controls, also the next time.
+function closeControlsHint() {
+  element("controls-hint").hidden = true;
+  try {
+    localStorage.setItem("controls-hint", "seen");
+  } catch {
+    // It comes back the next time
+  }
+}
+element("controls-button").addEventListener("click", closeControlsHint);
+element("controls-hint-more").addEventListener("click", () => element("controls-button").click());
+element("controls-hint-close").addEventListener("click", () => {
+  closeControlsHint();
+  canvas.focus({ preventScroll: true });
+});
+try {
+  element("controls-hint").hidden = localStorage.getItem("controls-hint") === "seen";
+} catch {
+  element("controls-hint").hidden = false;
+}
 
 // ---- Start
 
@@ -3154,7 +3527,7 @@ async function findGpuProblem() {
 
 /// Turns off everything that needs the viewer. Only the message can still be used.
 function disablePage() {
-  for (const part of document.querySelectorAll("header > :not(#about-button), #tree-panel, #settings, #graph, #canvas")) part.inert = true;
+  for (const part of document.querySelectorAll("header > :not(#about-button, #controls-button), #tree-panel, #settings, #graph, #canvas")) part.inert = true;
 }
 
 // First, as the rest does not have to be downloaded without it

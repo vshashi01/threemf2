@@ -39,16 +39,26 @@ of the repository.
 
 | Control | Mouse | Touch | Keyboard |
 |---|---|---|---|
-| Turn | Drag | One finger | Arrow keys |
-| Move | Drag with the right or middle button, or with Shift | Two fingers | |
+| Turn around a point of the model | Drag from there with the middle button, or with Alt | One finger | Arrow keys |
+| Move | Drag with the right button, or with Shift | Two fingers | |
 | Zoom | Wheel | Two fingers | `+` and `-` |
 | Select | Click, or Ctrl and click for several | Tap | `Esc` for nothing |
-| Look at the selection, or everything | Double click | Double tap | `f` |
+| Select the part of a boolean shape, or what is inside of an item | Click it again | Tap it again | |
+| Select with a frame | Drag, or with Ctrl to add to the selection | One finger, after "Select with a frame" in the toolbar | |
+| Menu for the selection | Right click | Long touch | Menu key |
+| Look at the selection, or everything | Double click in the tree, or the menu | The menu | `f` |
+| Select everything | | | `Ctrl+A` |
+| Hide the selection, or show everything | The menu | The menu | `h`, `Shift+H` |
+| Look from the front, back, left, right, top or bottom, or as at the start | The cube | The cube | `1` to `6`, `0` |
 | Turn the ruler on or off | "Ruler" in the toolbar | "Ruler" in the toolbar | `r` |
 | Indicate the view orientation | "Indicate view orientation" in the toolbar | The same | `v` |
 
-Point at a button or option to see what it does and its key. The keys for the ruler, the view orientation, looking at the
-selection and changing the layer also work right after a click in the toolbar.
+The point where a drag starts stays where it is while the view turns, and a small ring marks it. If there is nothing at
+that point, or with the arrow keys and the cube, the view turns around its middle, at the depth of the last such point.
+
+Press `?` or click the keyboard icon in the toolbar to see all controls. A short hint about them is shown until you close
+it. Point at a button or option to see what it does and its key. The keys for the view also work right after a click in
+the toolbar or the tree.
 
 The toolbar has what changes the view: where to look from, what to display, the selection, see-through, the section and
 the ruler. The gear opens the settings: the theme, axes, grid, scale, highlights and build platform. The browser
@@ -222,18 +232,30 @@ There is no selection, section or see-through in these modes. In JavaScript, use
 The tree lists everything that is shown, with the components of assemblies and the parts of boolean shapes inside
 of them. Selected objects get an outline, which is also visible through other objects. The boxes hide objects, and "Only show selection" hides all others.
 
-What a click in the view selects is chosen in the selection menu:
+What clicks and frames in the view select is chosen in the selection menu:
 
 - **Item**: the whole item of the build
 - **Object**: a single mesh, beam lattice or boolean shape
 - **Part**: the base or operand of a boolean shape that the surface under the pointer comes from
 
+A second click selects what is inside: the object of an item, then the part of a boolean shape. Clicks on other things in
+the same item or shape then stay at that level, until you click something else.
+
+A frame selects everything that is visible in it, and what is completely in it behind other things. **Only completely
+in frame** in the selection menu leaves out what is also visible outside of it. Something that is covered by other things
+has to be in the frame with its whole box along the axes, which can be larger than the object. While the ruler or another
+tool needs clicks on the model, and in the Slices and Toolpaths modes, the left button turns the view instead.
+
+A right click opens a menu to zoom to the selection, hide it or everything else, see through it, move it, or duplicate and
+delete items. On empty space, it is for everything. This also works in the tree.
+
 A panel in the corner shows the details of the selection, such as its size, number of triangles, part number and
 metadata. The size is that along the axes, as the object is placed. For cut beam lattices and boolean shapes it is
 the size of a box that contains them, which can be larger than the shape.
 
-In JavaScript, use `tree()`, `pick(x, y, mode)`, `select(nodes)`, `selectionDetails()`, `hide(nodes)`, `setOnlySelected(enable)` and
-`fitSelection()`. In Rust, use `SceneData::tree`, `ObjectTree::bounds`, `ObjectTree::counts`, `Selection`, `Renderer::select` and `Renderer::pick`.
+In JavaScript, use `tree()`, `pick(x, y, mode)`, `pickFrame(…)`, `select(nodes)`, `selectionDetails()`, `hide(nodes)`, `setOnlySelected(enable)` and
+`fitSelection()`. In Rust, use `SceneData::tree`, `ObjectTree::bounds`, `ObjectTree::counts`, `Selection`, `Renderer::select`, `Renderer::pick`,
+`Renderer::pick_area` and `ObjectTree::in_frame`.
 
 ## Nodes
 

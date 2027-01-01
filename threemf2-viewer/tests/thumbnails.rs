@@ -24,7 +24,8 @@ use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2_thumbnail::{Bounds, Scene, ThumbnailConfig, ThumbnailGenerator, from_fn};
 use threemf2_viewer::{
     Camera, DirectionKind, DisplacementView, Error, Platform, PlatformOrigin, PlatformShape,
-    Renderer, SceneData, Section, Selection, Settings, ShaderSurface, request_device,
+    Renderer, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface,
+    request_device,
 };
 
 const SIZE: u32 = 256;
@@ -932,6 +933,32 @@ fn test_picking_and_selection() {
         assert_eq!(pick(renderer, nothing), None);
         assert_eq!(pick(renderer, [SIZE, 0]), None);
 
+        // All parts that are visible in an area, which is not as wide as a row of the copied image
+        let area = |renderer: &Renderer, from: [u32; 2], to: [u32; 2]| {
+            let area = renderer.pick_area([SIZE; 2], &camera, &settings, [from, to]);
+            pollster::block_on(area).unwrap().map(Vec::from_iter)
+        };
+        assert_eq!(
+            area(renderer, [0, 0], [SIZE, 2 * SIZE]),
+            [vec![1, 3, 4], vec![]]
+        );
+        assert_eq!(
+            area(renderer, pixel(21.0, 1.0), pixel(25.0, 0.0)),
+            [vec![3, 4], vec![1, 3, 4]]
+        );
+        assert_eq!(
+            area(renderer, pixel(23.0, 1.0), pixel(25.0, 0.0)),
+            [vec![4], vec![1, 3, 4]]
+        );
+        assert_eq!(
+            area(renderer, pixel(21.9, 3.1), pixel(28.1, -3.1)),
+            [vec![3, 4], vec![1, 3]]
+        );
+        assert_eq!(
+            area(renderer, pixel(25.0, 0.0), pixel(23.0, 1.0)),
+            [vec![], vec![1, 3, 4]]
+        );
+
         let before = image(renderer);
         let mut selection = Selection {
             selected: [4].into(),
@@ -968,6 +995,57 @@ fn test_picking_and_selection() {
     // The boxes belong to the nodes that have something to show
     let nodes: Vec<_> = data.boxes().iter().map(|b| b.node).collect();
     assert!([1, 2, 3, 4].iter().all(|node| nodes.contains(node)) && !nodes.contains(&0));
+
+    // A frame around some of them. The operand reaches further back than the shape
+    let in_frame = |mode, touched: &[usize], inside: &[usize], hidden: &[usize], only_inside| {
+        // The cube is also visible outside of the frame
+        let visible = [touched.iter().copied().collect(), [3].into()];
+        let found = tree.in_frame(data.boxes(), mode, &visible, only_inside, |b| {
+            (!hidden.contains(&b.node)).then(|| inside.contains(&b.node))
+        });
+        Vec::from_iter(found)
+    };
+    for (mode, touched, inside, hidden, expected) in [
+        (
+            SelectionMode::Object,
+            &[][..],
+            &[2, 3][..],
+            &[][..],
+            &[2][..],
+        ),
+        (SelectionMode::Object, &[1, 4], &[], &[], &[1, 2]),
+        (SelectionMode::Part, &[], &[2, 3], &[], &[3]),
+        (SelectionMode::Part, &[1], &[3, 4], &[], &[1, 3, 4]),
+        (SelectionMode::Item, &[], &[2, 3, 4], &[], &[]),
+        (SelectionMode::Item, &[], &[1, 2], &[], &[0]),
+        (SelectionMode::Item, &[], &[1], &[2, 3, 4], &[0]),
+        (SelectionMode::Item, &[4], &[], &[], &[0]),
+    ] {
+        let found = in_frame(mode, touched, inside, hidden, false);
+        assert_eq!(found, expected, "{mode:?}");
+    }
+    for (mode, touched, expected) in [
+        (SelectionMode::Item, &[1, 3, 4][..], &[][..]),
+        (SelectionMode::Object, &[1, 3, 4], &[1]),
+        (SelectionMode::Part, &[1, 3, 4], &[1, 4]),
+    ] {
+        assert_eq!(
+            in_frame(mode, touched, &[], &[], true),
+            expected,
+            "{mode:?}"
+        );
+    }
+
+    let bounds = data.bounds();
+    let [cut, whole] = [0.4, 0.6].map(|position| Section::new(bounds, [1.0, 0.0, 0.0], position));
+    let scene_box = data.boxes().iter().find(|b| b.node == 2).unwrap();
+    // It starts at 20, and the middle is at 11.75
+    assert!(cut.cuts_off(scene_box.min, scene_box.max));
+    let whole = Section {
+        distance: 8.5,
+        ..whole
+    };
+    assert!(!whole.cuts_off(scene_box.min, scene_box.max));
 }
 
 /// Counts the pixels that are clearly different.
@@ -1886,6 +1964,36 @@ fn test_directions_on_surfaces() {
             let place = camera.project(point, 1.0).unwrap();
             assert!(place.abs_diff_eq(before, 1e-4), "{place}, {before}");
         }
+
+        // Then it stays where it is, also if the camera cannot turn any further
+        for (yaw, pitch) in [(35.0, -20.0), (-170.0, 90.0), (5.0, 90.0), (80.0, -140.0)] {
+            let angles = camera.angles();
+            camera.orbit_around(point, yaw, pitch);
+            assert_ne!(camera.angles(), angles);
+            let place = camera.project(point, 1.0).unwrap();
+            assert!(place.abs_diff_eq(before[0], 1e-4), "{place}, {before:?}");
+        }
+
+        // Turning to another side shows everything again, without a jump at the start
+        let mut camera = Camera::new(&mesh);
+        camera.set_perspective(perspective);
+        camera.fit(1.0);
+        camera.orbit_around(point, 140.0, 10.0);
+        let [yaw, pitch] = camera.angles();
+        let mut same = camera;
+        same.turn_to_fit(yaw, pitch, 0.0, 1.0);
+        for point in points {
+            let [a, b] = [camera, same].map(|camera| camera.project(point, 1.0).unwrap());
+            assert!(a.abs_diff_eq(b, 1e-4), "{a}, {b}");
+        }
+        let mut fitted = camera;
+        fitted.set_angles(90.0, 0.0);
+        fitted.fit(1.0);
+        camera.turn_to_fit(90.0, 0.0, 1.0, 1.0);
+        for point in points {
+            let [a, b] = [camera, fitted].map(|camera| camera.project(point, 1.0).unwrap());
+            assert!(a.abs_diff_eq(b, 1e-4), "{a}, {b}");
+        }
     }
 }
 
@@ -1921,6 +2029,9 @@ fn test_points_on_surfaces() {
                 for pixel in [[128, 128], [90, 120], [160, 140], [128, 170]] {
                     let point = pick(renderer, &camera, pixel, 0.0).unwrap();
                     assert!(!point.is_corner);
+                    let position = renderer.pick_position([SIZE; 2], &camera, &settings, pixel);
+                    let position = pollster::block_on(position).unwrap();
+                    assert_eq!(position, Some(point.position));
                     let offset = [0, 1, 2].map(|i| point.position[i] - center[i]);
                     let distance = if is_mesh {
                         offset.iter().fold(0.0_f32, |max, x| max.max(x.abs()))

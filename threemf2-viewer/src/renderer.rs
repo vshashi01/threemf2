@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::ops::Deref;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -228,6 +229,13 @@ impl Section {
         let distance = direction.dot(Vec3::from(point) - bounds.center());
         let position = (distance / reach + 1.0) / 2.0;
         position.is_finite().then(|| position.clamp(0.0, 1.0))
+    }
+
+    /// Returns whether a box is completely cut off, given by its corners relative to the center of the scene.
+    pub fn cuts_off(&self, min: Vec3, max: Vec3) -> bool {
+        let normal = Vec3::from(self.normal);
+        let nearest = normal.dot(0.5 * (min + max)) - normal.abs().dot(0.5 * (max - min));
+        nearest > self.distance
     }
 
     /// Returns the plane for the shaders. Surfaces in the plane are not cut off, also with rounding.
@@ -850,6 +858,91 @@ impl Renderer {
         Ok(values.map(|[node]| node as usize - 1))
     }
 
+    /// Returns the nodes of the tree that are visible somewhere in a part of an image, from its left top pixel to
+    /// before its right bottom pixel, and those that are visible outside of it. They are those of [`Self::pick`], and
+    /// include what is visible through see-through surfaces.
+    pub async fn pick_area(
+        &self,
+        size: [u32; 2],
+        camera: &Camera,
+        settings: &Settings,
+        [start, end]: [[u32; 2]; 2],
+    ) -> Result<[BTreeSet<usize>; 2], Error> {
+        let mut nodes = [BTreeSet::new(), BTreeSet::new()];
+        let Some(scene) = &self.scene else {
+            return Ok(nodes);
+        };
+        let [width, height] = size;
+        let settings = settings.only_surfaces();
+        let layers: &[u32] = if scene.is_see_through(&settings) {
+            &[LAYER_OPAQUE, LAYER_SEE_THROUGH]
+        } else {
+            &[0]
+        };
+
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let color_usage = usage | wgpu::TextureUsages::COPY_SRC;
+        let color = self.owned_view(size, COLOR_FORMAT, color_usage);
+        let depth = self.owned_view(size, DEPTH_FORMAT, usage);
+        let row = (4 * width).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        for layer in layers {
+            let buffer = OwnedBuffer(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("picked area"),
+                size: u64::from(row) * u64::from(height),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }));
+            let globals = Globals {
+                output: OUTPUT_NODES,
+                line_width: 1.0,
+                layer: *layer,
+                transparency: scene.transparency(&settings),
+                ..Globals::new(camera, size, &settings)
+            };
+            self.queue
+                .write_buffer(&self.globals[MAIN], 0, bytemuck::bytes_of(&globals));
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            let mut pass = scene_pass(&mut encoder, &color, &depth, wgpu::Color::TRANSPARENT);
+            scene.draw(&mut pass, MAIN, &self.pipelines, &settings);
+            drop(pass);
+            encoder.copy_texture_to_buffer(
+                color.texture().as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.queue.submit([encoder.finish()]);
+            self.wait_for(&buffer).await?;
+            let bytes = buffer
+                .get_mapped_range(..)
+                .map_err(|error| Error::NoGpu(error.to_string()))?;
+            let values: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
+            // Neighbors mostly show the same
+            let mut last = (0, false);
+            for (y, row) in (0..).zip(values.chunks(row as usize / 4)) {
+                let is_row = (start[1]..end[1]).contains(&y);
+                for (x, value) in (0..width).zip(row) {
+                    let now = (*value, is_row && (start[0]..end[0]).contains(&x));
+                    if now != last && *value != 0 {
+                        nodes[usize::from(!now.1)].insert(*value as usize - 1);
+                    }
+                    last = now;
+                }
+            }
+        }
+        Ok(nodes)
+    }
+
     /// Returns the point of the surface that is visible at a pixel, or `None` for the background. What is visible
     /// through a see-through surface comes first.
     ///
@@ -885,6 +978,21 @@ impl Renderer {
                 is_corner,
             }
         }))
+    }
+
+    /// Returns where the surface is that is visible at a pixel, or `None` for the background. This is faster than
+    /// [`Self::pick_point`], which also looks for corners.
+    pub async fn pick_position(
+        &self,
+        size: [u32; 2],
+        camera: &Camera,
+        settings: &Settings,
+        pixel: [u32; 2],
+    ) -> Result<Option<Vec3>, Error> {
+        let values = self
+            .pick_values(size, camera, settings, pixel, 1.0, [OUTPUT_DEPTH])
+            .await?;
+        Ok(values.map(|[depth]| camera.point_at(size, pixel, f32::from_bits(depth))))
     }
 
     /// Returns a direction at the surface that is visible at a pixel, or `None` for the background. Only meshes and
