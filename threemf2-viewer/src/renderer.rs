@@ -259,7 +259,15 @@ const SELECTION: usize = 1;
 const SECOND_LAYER: usize = 2;
 const PREVIEW: usize = 3;
 
-/// How visible the preview is, see [`Renderer::set_preview`].
+/// Nodes that are also drawn at another place, see [`Renderer::set_previews`].
+struct Preview {
+    nodes: Vec<usize>,
+    flags: Vec<u32>,
+    /// In the coordinates of the file.
+    moved: DMat4,
+}
+
+/// How visible the previews are, see [`Renderer::set_previews`].
 const PREVIEW_OPACITY: f32 = 0.6;
 
 /// Everything the shaders need besides the scene.
@@ -476,8 +484,7 @@ struct GpuScene {
     nodes: OwnedBuffer,
     /// The flags for the preview.
     preview_nodes: OwnedBuffer,
-    /// Where the preview is from its nodes, in the coordinates of the file.
-    preview: Option<DMat4>,
+    previews: Vec<Preview>,
     meshes: Vec<Draw>,
     displaced: Vec<Draw>,
     open_edges: Vec<Draw>,
@@ -674,7 +681,7 @@ impl Renderer {
             _words: words,
             nodes,
             preview_nodes,
-            preview: None,
+            previews: Vec::new(),
             meshes: data.meshes.clone(),
             displaced: data.displaced.clone(),
             open_edges: data.open_edges.clone(),
@@ -787,30 +794,42 @@ impl Renderer {
         }
     }
 
-    /// Also draws a node, with everything inside of it, as see-through at another place. `moved` goes there from where it
-    /// is, in the coordinates of the file, and must not stretch it. The section view does not cut it. The parts of a
-    /// boolean shape in the build are not drawn on their own, so they have no preview.
-    pub fn set_preview(
+    /// Also draws nodes, with everything inside of them, as see-through at other places. The matrices go there from where
+    /// they are, in the coordinates of the file, and must not stretch them. The section view does not cut them. The parts
+    /// of a boolean shape in the build are not drawn on their own, so they have no preview.
+    ///
+    /// The whole scene is drawn again for every matrix, so nodes that move in the same way belong together.
+    pub fn set_previews(
         &mut self,
         tree: &ObjectTree,
         selection: &Selection,
-        node: usize,
-        moved: &DMat4,
+        previews: &[(Vec<usize>, DMat4)],
     ) {
-        if let Some(scene) = &mut self.scene {
-            if scene.preview.is_none() {
-                let flags = selection.preview_flags(tree, node);
-                self.queue
-                    .write_buffer(&scene.preview_nodes, 0, bytemuck::cast_slice(&flags));
+        let Some(scene) = &mut self.scene else {
+            return;
+        };
+        scene.previews.truncate(previews.len());
+        for (i, (nodes, moved)) in previews.iter().enumerate() {
+            match scene.previews.get_mut(i) {
+                Some(preview) if preview.nodes == *nodes => preview.moved = *moved,
+                _ => {
+                    let preview = Preview {
+                        nodes: nodes.clone(),
+                        flags: selection.preview_flags(tree, nodes),
+                        moved: *moved,
+                    };
+                    scene
+                        .previews
+                        .splice(i..(i + 1).min(scene.previews.len()), [preview]);
+                }
             }
-            scene.preview = Some(*moved);
         }
     }
 
-    /// Removes the preview. This comes first to show another node.
-    pub fn clear_preview(&mut self) {
+    /// Removes the previews. This comes first if the selection or what is hidden changes.
+    pub fn clear_previews(&mut self) {
         if let Some(scene) = &mut self.scene {
-            scene.preview = None;
+            scene.previews.clear();
         }
     }
 
@@ -1066,12 +1085,17 @@ impl Renderer {
         let has_see_through = scene.is_some_and(|scene| scene.is_see_through(settings));
         let origin = DMat4::from_translation(camera.origin().as_dvec3());
         // In the coordinates of the scene
-        let preview = scene
-            .and_then(|scene| scene.preview)
-            .map(|moved| origin * moved * origin.inverse());
-        let room = preview.map_or(0.0, |moved| moved.w_axis.truncate().length());
+        let previews: Vec<_> = scene
+            .iter()
+            .flat_map(|scene| &scene.previews)
+            .map(|preview| (origin * preview.moved * origin.inverse(), &preview.flags))
+            .collect();
+        let room = previews
+            .iter()
+            .map(|(moved, _)| moved.w_axis.truncate().length())
+            .fold(0.0, f64::max);
         let camera = &camera.with_room(room as f32);
-        let is_see_through = has_see_through || preview.is_some();
+        let is_see_through = has_see_through || !previews.is_empty();
         let outline_width = settings.outline_width.clamp(0.0, MAX_OUTLINE_WIDTH);
         let has_outline = outline_width > 0.0 && scene.is_some_and(|scene| scene.has_selection);
         // The images that are not always needed are kept, as selections change often
@@ -1156,7 +1180,16 @@ impl Renderer {
             if has_see_through {
                 scene.draw(&mut pass, SECOND_LAYER, &self.pipelines, settings);
             }
-            if let Some(moved) = &preview {
+            drop(pass);
+
+            for (i, (moved, flags)) in previews.iter().enumerate() {
+                // They use the same buffers one after the other
+                if i > 0 {
+                    self.queue.submit([encoder.finish()]);
+                    encoder = self.device.create_command_encoder(&Default::default());
+                }
+                self.queue
+                    .write_buffer(&scene.preview_nodes, 0, bytemuck::cast_slice(flags));
                 let settings = Settings {
                     section: None,
                     ..settings.only_surfaces()
@@ -1172,9 +1205,22 @@ impl Renderer {
                         ..Globals::new(camera, size, &settings)
                     },
                 );
+                let goes_on = |view| {
+                    let mut attachment = attachment(view, wgpu::Color::TRANSPARENT);
+                    attachment.ops.load = wgpu::LoadOp::Load;
+                    Some(attachment)
+                };
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("preview"),
+                    color_attachments: &[goes_on(&layers[0]), goes_on(&layers[1])],
+                    depth_stencil_attachment: Some(depth_attachment(
+                        &target.depth,
+                        wgpu::LoadOp::Load,
+                    )),
+                    ..Default::default()
+                });
                 scene.draw(&mut pass, PREVIEW, &self.pipelines, &settings);
             }
-            drop(pass);
 
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("see-through"),

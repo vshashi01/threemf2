@@ -1,5 +1,5 @@
 import init, { Viewer, emptyFile, version } from "./pkg/threemf2_viewer.js";
-import { createGizmo } from "./gizmo.js";
+import { createGizmo, describeDrag } from "./gizmo.js";
 import { createGraphView } from "./graph-view.js";
 import { createIndicator } from "./indicator.js";
 import { FileLoader, STOPPED } from "./loader.js";
@@ -2040,10 +2040,11 @@ const gizmo = createGizmo(element("gizmo"), {
 
 function applyDrag(viewer) {
   if (!dragged) return;
-  const { handle, points, isRound } = dragged;
+  const { handle, points, isRound, turnsEach } = dragged;
   dragged = undefined;
   const { clientWidth, clientHeight } = canvas;
-  dragResult = viewer.dragGizmo(handle, points, clientWidth, clientHeight, unit.size, isRound) ?? dragResult;
+  const result = viewer.dragGizmo(handle, points, clientWidth, clientHeight, unit.size, isRound, turnsEach);
+  dragResult = result ?? dragResult;
 }
 
 function endDrag(viewer) {
@@ -2058,11 +2059,19 @@ async function keepDrag(viewer) {
     endDrag(viewer);
     return;
   }
-  const { part, id, key, value, angles } = dragResult;
-  const field = angles === undefined ? { kind: "position", label: "Position" } : { kind: "rotation", label: "Rotation" };
-  const note = { text: describeEdit(field, angles ?? value, unit), place: nodes[[...selected][0]].name };
+  const { part, id, keys, values, degrees, angles } = dragResult;
+  const moved = viewer.gizmo(canvas.clientWidth, canvas.clientHeight)?.count ?? 1;
+  const note = { place: nodes[Math.min(...selected)].name };
+  if (moved > 1) {
+    note.text = `${degrees === undefined ? "Move" : "Turn"}: ${describeDrag(dragResult, unit)}`;
+    note.place += ` and ${moved - 1} more`;
+  } else {
+    const isTurn = degrees !== undefined;
+    const field = isTurn ? { kind: "rotation", label: "Rotation" } : { kind: "position", label: "Position" };
+    note.text = describeEdit(field, angles ?? values[0], unit);
+  }
   const count = changeCount;
-  await edit((source) => source.edit({ method: "set", values: [part, id, key, value], note }));
+  await edit((source) => source.edit({ method: "setAll", values: [part, id, keys, values], note }));
   if (changeCount !== count) return;
   change(endDrag);
   showMessage(element("edit-error").textContent || "The change was not made.", true, CLOSE);
@@ -2076,7 +2085,7 @@ function updateGizmo() {
   if (!waits && !gizmo.isGrabbed() && !dragged) dragResult = undefined;
   const shown = viewer.gizmo(canvas.clientWidth, canvas.clientHeight);
   let hintText = "";
-  if (selected.size > 1) hintText = "Select only one thing to move it";
+  if (selected.size > 1) hintText = "To move things together, select items of the build, or parts of the same assembly";
   else if (selected.size === 1) hintText = "This has no position of its own. Select a part of it, or show the build";
   else if (nodes.length > 0) hintText = "Select something to move it";
   const remarks = [];

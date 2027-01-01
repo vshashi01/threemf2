@@ -154,6 +154,9 @@ impl ObjectTree {
     /// Returns the node that a node is directly inside of.
     pub fn parent(&self, node: usize) -> Option<usize> {
         let depth = self.nodes.get(node)?.depth;
+        if depth == 0 {
+            return None;
+        }
         self.nodes[..node]
             .iter()
             .rposition(|other| other.depth < depth)
@@ -194,15 +197,14 @@ pub struct Selection {
 }
 
 impl Selection {
-    /// Returns the flags to draw only what is visible of a node, as see-through.
-    pub(crate) fn preview_flags(&self, tree: &ObjectTree, node: usize) -> Vec<u32> {
-        let mut flags = self.flags(tree);
-        let inside = tree.inside(node);
-        for (i, flags) in flags.iter_mut().enumerate() {
-            if (inside.start + 1..inside.end + 1).contains(&i) {
-                *flags |= SEE_THROUGH;
-            } else {
-                *flags = HIDDEN;
+    /// Returns the flags to draw only what is visible of some nodes, as see-through.
+    pub(crate) fn preview_flags(&self, tree: &ObjectTree, nodes: &[usize]) -> Vec<u32> {
+        let all = self.flags(tree);
+        let mut flags = vec![HIDDEN; all.len()];
+        for node in nodes {
+            let inside = tree.inside(*node);
+            for i in inside.start + 1..inside.end + 1 {
+                flags[i] = all[i] | SEE_THROUGH;
             }
         }
         flags

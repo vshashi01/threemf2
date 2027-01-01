@@ -2,16 +2,16 @@
 //!
 //! They belong to the coordinates that the position is stored in: those of the build, or of the object around it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
-use glam::{DMat3, DMat4, DVec2, DVec3, Vec2};
+use glam::{DMat3, DMat4, DVec2, DVec3, Vec2, Vec3};
 use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::PathResource;
 use threemf2::package::ThreemfPackage;
 
 use crate::edit::{IDENTITY, places};
 use crate::transfer::transfer_struct;
-use crate::{Camera, NodeRole, ObjectTree, rotation};
+use crate::{Camera, NodeDetails, NodeRole, ObjectTree, rotation};
 
 // Sizes in pixels of the page
 const ARROW_LENGTH: f64 = 110.0;
@@ -161,20 +161,61 @@ pub enum DragAmount {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Drag {
     pub amount: DragAmount,
-    /// The new numbers of the transform.
-    pub transform: [f64; 12],
-    /// Moves the object from where it was, in the coordinates of the file.
-    pub moved: DMat4,
+    /// Where the handles are afterwards, like the center for [`Gizmo::around_center`].
+    pub center: [f64; 3],
+    /// The new numbers of the transform of every object.
+    pub transforms: Vec<[f64; 12]>,
+    /// Moves every object from where it was, in the coordinates of the file. This is the same for all, unless each turns
+    /// on its own.
+    pub moved: Vec<DMat4>,
 }
 
-/// The handles for a place, as seen by a camera in an image of some size, in pixels of the page.
+/// Returns the outermost of the selected nodes with their places, if they can be moved together.
+///
+/// Nodes inside of other selected ones move with these. All others have to be used by the same thing, such as the build
+/// or one copy of an assembly, as their positions are in its coordinates.
+pub fn places_to_move<'a>(
+    tree: &ObjectTree,
+    details: &'a [NodeDetails],
+    selected: &BTreeSet<usize>,
+) -> Option<Vec<(usize, &'a NodePlace)>> {
+    let mut end = 0;
+    let mut found = Vec::new();
+    for node in selected {
+        if *node >= end {
+            end = tree.inside(*node).end;
+            found.push((*node, details.get(*node)?.place.as_ref()?));
+        }
+    }
+    let user = tree.parent(found.first()?.0);
+    let is_together = found.iter().all(|(node, _)| tree.parent(*node) == user);
+    is_together.then_some(found)
+}
+
+/// Returns the center for [`Gizmo::around_center`] from a box around all objects, in the coordinates of the file.
+pub fn center_to_move((min, max): (Vec3, Vec3), around: &[f64; 12]) -> [f64; 3] {
+    let center = (min.as_dvec3() + max.as_dvec3()) / 2.0;
+    let center = matrix(around).inverse().transform_point3(center);
+    // Digits that are not visible would end up in the positions
+    let size = (max - min).length().max(f32::MIN_POSITIVE);
+    let digits = 4 - f64::from(size).log10().floor() as i32;
+    let scale = 10f64.powi(digits);
+    center
+        .to_array()
+        .map(|value| clean((value * scale).round() / scale))
+}
+
+/// The handles for one or several places, as seen by a camera in an image of some size, in pixels of the page.
 #[derive(Debug, Clone)]
 pub struct Gizmo<'a> {
     camera: &'a Camera,
     size: DVec2,
-    transform: [f64; 12],
+    transforms: Vec<[f64; 12]>,
     around: DMat4,
-    /// The origin of the object.
+    /// What everything turns around, in the coordinates of the positions, unless each object turns on its own.
+    center: DVec3,
+    turns_each: bool,
+    /// The center in the coordinates of the file.
     origin: DVec3,
     /// Where the axes point to, with a length of 1.
     axes: [DVec3; 3],
@@ -185,6 +226,8 @@ pub struct Gizmo<'a> {
 }
 
 impl<'a> Gizmo<'a> {
+    /// Creates the handles for one place, at the origin of the object.
+    ///
     /// Returns `None` if the origin is behind the camera, or if what is around the place is flattened.
     pub fn new(
         camera: &'a Camera,
@@ -192,8 +235,22 @@ impl<'a> Gizmo<'a> {
         transform: [f64; 12],
         around: [f64; 12],
     ) -> Option<Self> {
+        let center = [transform[9], transform[10], transform[11]];
+        Self::around_center(camera, size, vec![transform], around, center)
+    }
+
+    /// Creates the handles for several places with the same things around them. They are at the `center`, in the
+    /// coordinates of the positions, and turn everything around it.
+    pub fn around_center(
+        camera: &'a Camera,
+        size: [f32; 2],
+        transforms: Vec<[f64; 12]>,
+        around: [f64; 12],
+        center: [f64; 3],
+    ) -> Option<Self> {
         let around = matrix(&around);
-        let origin = around.transform_point3(DVec3::from_slice(&transform[9..]));
+        let center = DVec3::from_array(center);
+        let origin = around.transform_point3(center);
         let size = DVec2::from_array(size.map(f64::from));
         let height = camera.height_at(origin);
         if !around.inverse().is_finite()
@@ -206,8 +263,10 @@ impl<'a> Gizmo<'a> {
         Some(Self {
             camera,
             size,
-            transform,
+            transforms,
             around,
+            center,
+            turns_each: false,
             origin,
             axes: DVec3::AXES.map(|axis| around.transform_vector3(axis).normalize()),
             view: camera.view_toward(origin),
@@ -215,7 +274,13 @@ impl<'a> Gizmo<'a> {
         })
     }
 
-    /// Returns where the origin of the object is in the image.
+    /// Sets whether every object turns around its own origin instead of the center, and stays where it is.
+    pub fn with_turns_each(mut self, turns_each: bool) -> Self {
+        self.turns_each = turns_each;
+        self
+    }
+
+    /// Returns where the center is in the image.
     pub fn origin(&self) -> Option<Vec2> {
         self.project(self.origin)
     }
@@ -229,10 +294,12 @@ impl<'a> Gizmo<'a> {
     }
 
     /// Returns everything that can be dragged. Handles that cannot be used from this side are left out, and so are
-    /// rings if the transform flattens the object.
+    /// rings if a transform flattens its object.
     pub fn shapes(&self) -> Vec<HandleShape> {
-        let linear = std::array::from_fn(|i| self.transform[i]);
-        let can_turn = rotation::angles(&linear).is_some();
+        let can_turn = self.transforms.iter().all(|transform| {
+            let linear = std::array::from_fn(|i| transform[i]);
+            rotation::angles(&linear).is_some()
+        });
         let rings = (0..3).filter(|_| can_turn).map(GizmoHandle::Turn);
         let squares = (0..3).map(GizmoHandle::MoveAcross);
         let arrows = (0..3).map(GizmoHandle::Move);
@@ -315,8 +382,7 @@ impl<'a> Gizmo<'a> {
         to: Vec2,
         steps: DragSteps,
     ) -> Option<Drag> {
-        let position = DVec3::from_slice(&self.transform[9..]);
-        let mut transform = self.transform;
+        let mut transforms = self.transforms.clone();
         let inside = match handle {
             GizmoHandle::Move(_) | GizmoHandle::MoveAcross(_) => {
                 let (axes, moved) = match handle {
@@ -334,13 +400,18 @@ impl<'a> Gizmo<'a> {
                 for axis in axes {
                     amount[axis] = clean(self.round_length(axis, moved[axis], steps));
                     if amount[axis] != 0.0 {
-                        transform[9 + axis] = clean(transform[9 + axis] + amount[axis]);
+                        for transform in &mut transforms {
+                            transform[9 + axis] = clean(transform[9 + axis] + amount[axis]);
+                        }
                     }
                 }
+                let moved = vec![DMat4::from_translation(amount); transforms.len()];
+                let center = self.center + amount;
                 return self.result(
                     DragAmount::Move(amount.to_array()),
-                    transform,
-                    DMat4::from_translation(amount),
+                    center,
+                    transforms,
+                    moved,
                 );
             }
             GizmoHandle::Turn(axis) => axis,
@@ -356,25 +427,53 @@ impl<'a> Gizmo<'a> {
         turn.col_mut(a)[b] = sin;
         turn.col_mut(b)[a] = -sin;
         turn.col_mut(b)[b] = cos;
-        if degrees != 0.0 {
+        let mut moved = Vec::with_capacity(transforms.len());
+        for transform in &mut transforms {
+            let position = DVec3::from_slice(&transform[9..]);
+            let center = if self.turns_each {
+                position
+            } else {
+                self.center
+            };
+            moved.push(
+                DMat4::from_translation(center)
+                    * DMat4::from_mat3(turn)
+                    * DMat4::from_translation(-center),
+            );
+            if degrees == 0.0 {
+                continue;
+            }
             for row in transform[..9].as_chunks_mut::<3>().0 {
                 // Adding 0 leaves no -0
                 let turned = turn * DVec3::from_array(*row) + 0.0;
                 *row = turned.to_array();
             }
+            if position != center {
+                let turned = center + turn * (position - center);
+                transform[9..].copy_from_slice(&turned.to_array().map(clean));
+            }
         }
-        let moved = DMat4::from_translation(position)
-            * DMat4::from_mat3(turn)
-            * DMat4::from_translation(-position);
-        self.result(DragAmount::Turn(inside, degrees), transform, moved)
+        let amount = DragAmount::Turn(inside, degrees);
+        self.result(amount, self.center, transforms, moved)
     }
 
-    fn result(&self, amount: DragAmount, transform: [f64; 12], moved: DMat4) -> Option<Drag> {
-        let moved = self.around * moved * self.around.inverse();
-        let is_finite = moved.is_finite() && transform.iter().all(|value| value.is_finite());
+    fn result(
+        &self,
+        amount: DragAmount,
+        center: DVec3,
+        transforms: Vec<[f64; 12]>,
+        mut moved: Vec<DMat4>,
+    ) -> Option<Drag> {
+        let back = self.around.inverse();
+        for moved in &mut moved {
+            *moved = self.around * *moved * back;
+        }
+        let is_finite = moved.iter().all(|moved| moved.is_finite())
+            && transforms.iter().flatten().all(|value| value.is_finite());
         is_finite.then_some(Drag {
             amount,
-            transform,
+            center: center.to_array(),
+            transforms,
             moved,
         })
     }
@@ -540,10 +639,10 @@ mod tests {
                     end[axis] += 10.0;
                     let to = place(&camera, &around, end);
                     let drag = gizmo.drag(GizmoHandle::Move(axis), from, to, FINE).unwrap();
-                    assert_near(&drag.transform, &at(end), 0.1);
+                    assert_near(&drag.transforms[0], &at(end), 0.1);
                     // Only the moved one changes at all
                     for other in others(axis) {
-                        assert_eq!(drag.transform[9 + other], start[other]);
+                        assert_eq!(drag.transforms[0][9 + other], start[other]);
                     }
 
                     let [a, b] = others(axis);
@@ -553,13 +652,13 @@ mod tests {
                     let to = place(&camera, &around, end);
                     let handle = GizmoHandle::MoveAcross(axis);
                     let drag = gizmo.drag(handle, from, to, FINE).unwrap();
-                    assert_near(&drag.transform, &at(end), 0.2);
-                    assert_eq!(drag.transform[9 + axis], start[axis]);
+                    assert_near(&drag.transforms[0], &at(end), 0.2);
+                    assert_eq!(drag.transforms[0][9 + axis], start[axis]);
 
                     // The preview is where the file says
                     let before = matrix(&around) * matrix(&at(start));
-                    let after = matrix(&around) * matrix(&drag.transform);
-                    let moved = drag.moved * before;
+                    let after = matrix(&around) * matrix(&drag.transforms[0]);
+                    let moved = drag.moved[0] * before;
                     assert_near(&moved.to_cols_array(), &after.to_cols_array(), 1e-9);
                 }
             }
@@ -585,17 +684,17 @@ mod tests {
                         assert_eq!(around_axis, axis);
                         assert_near(&[amount], &[degrees], 0.11);
                         // It stays where it is
-                        assert_eq!(drag.transform[9..], start[9..]);
+                        assert_eq!(drag.transforms[0][9..], start[9..]);
 
                         let mut angles = [0.0; 3];
                         angles[axis] = amount;
                         let linear = std::array::from_fn(|i| IDENTITY.0[i]);
                         let expected = rotation::rotate(&linear, angles).unwrap();
-                        assert_near(&drag.transform[..9], &expected, 1e-9);
+                        assert_near(&drag.transforms[0][..9], &expected, 1e-9);
 
                         let before = matrix(&around) * matrix(&start);
-                        let after = matrix(&around) * matrix(&drag.transform);
-                        let moved = drag.moved * before;
+                        let after = matrix(&around) * matrix(&drag.transforms[0]);
+                        let moved = drag.moved[0] * before;
                         assert_near(&moved.to_cols_array(), &after.to_cols_array(), 1e-9);
                     }
                 }
@@ -611,9 +710,9 @@ mod tests {
         let to = place(&camera, &IDENTITY.0, [12.345, 0.0, 0.0]);
         let drag = |steps| gizmo.drag(GizmoHandle::Move(0), from, to, steps).unwrap();
         // A pixel is about 0.18, so one digit is enough
-        assert_eq!(drag(FINE).transform[9], 12.3);
+        assert_eq!(drag(FINE).transforms[0][9], 12.3);
         assert_eq!(drag(ROUND).amount, DragAmount::Move([12.0, 0.0, 0.0]));
-        assert_eq!(drag(ROUND).transform[9], 12.1);
+        assert_eq!(drag(ROUND).transforms[0][9], 12.1);
         // Steps of 0.05 inches
         let inches = DragSteps {
             unit: 25.4,
@@ -627,7 +726,7 @@ mod tests {
         let drag = gizmo.drag(handle, place(0.0), place(93.0), ROUND).unwrap();
         assert_eq!(drag.amount, DragAmount::Turn(1, 90.0));
         let expected = [0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0];
-        assert_eq!(drag.transform[..9], expected);
+        assert_eq!(drag.transforms[0][..9], expected);
     }
 
     #[test]
@@ -638,9 +737,9 @@ mod tests {
         for shape in gizmo.shapes() {
             let point = shape.points[0];
             let drag = gizmo.drag(shape.handle, point, point, FINE).unwrap();
-            assert_eq!(drag.transform, at(start), "{:?}", shape.handle);
+            assert_eq!(drag.transforms[0], at(start), "{:?}", shape.handle);
             assert_near(
-                &drag.moved.to_cols_array(),
+                &drag.moved[0].to_cols_array(),
                 &DMat4::IDENTITY.to_cols_array(),
                 1e-9,
             );

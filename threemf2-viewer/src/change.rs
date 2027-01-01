@@ -61,6 +61,8 @@ pub enum NewNode {
 pub enum Change {
     /// Sets the value of a [`Field`](crate::Field), see [`set_field`].
     Set { key: FieldKey, value: String },
+    /// Sets several values together.
+    SetAll(Vec<(FieldKey, String)>),
     /// Lets a node use another one. What for depends on both: an object becomes an item of the build, a component or
     /// an operand, colors become the default ones of a mesh, and slices replace those of a mesh.
     Connect { source: NodeKey, user: NodeKey },
@@ -164,13 +166,11 @@ pub(crate) struct Editor<'a> {
 impl Editor<'_> {
     fn apply(&mut self, change: &Change) -> Result<Option<NodeKey>, Error> {
         match change {
-            Change::Set { key, value } => {
-                let old = set_field(self.package, key, value)?;
-                let key = key.clone();
-                self.undo.push(Box::new(move |package| {
-                    // It was there right after the change
-                    let _ = restore_field(package, &key, &old);
-                }));
+            Change::Set { key, value } => self.set(key, value)?,
+            Change::SetAll(values) => {
+                for (key, value) in values {
+                    self.set(key, value)?;
+                }
             }
             Change::Connect { source, user } => self.connect(source, user)?,
             Change::Reconnect { link, source } => self.reconnect(link, source)?,
@@ -195,6 +195,16 @@ impl Editor<'_> {
             Change::Delete(node) => self.delete(node)?,
         }
         Ok(None)
+    }
+
+    fn set(&mut self, key: &FieldKey, value: &str) -> Result<(), Error> {
+        let old = set_field(self.package, key, value)?;
+        let key = key.clone();
+        self.undo.push(Box::new(move |package| {
+            // It was there right after the change
+            let _ = restore_field(package, &key, &old);
+        }));
+        Ok(())
     }
 
     fn connect(&mut self, source: &NodeKey, user: &NodeKey) -> Result<(), Error> {

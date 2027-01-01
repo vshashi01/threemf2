@@ -492,6 +492,19 @@ canvas.measures { cursor: crosshair; }
   background: var(--panel);
 }
 #ruler p:empty, #gizmo p:empty { display: none; }
+.gizmo-turning {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--panel);
+  pointer-events: auto;
+}
+.gizmo-turning[hidden] { display: none; }
 .gizmo-handle { pointer-events: stroke; cursor: grab; touch-action: none; fill: none; stroke-linejoin: round; }
 .gizmo-across { pointer-events: all; }
 .gizmo-handle.grabbed { cursor: grabbing; }

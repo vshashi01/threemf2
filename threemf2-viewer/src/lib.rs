@@ -39,7 +39,10 @@ pub use change::{Change, LinkKey, NewNode, NodeKey, Undo, apply_change};
 pub use content::{Content, NodeDetails, Shown};
 pub use edit::{Field, FieldKey, FieldKind, FieldPage, restore_field, set_field};
 pub use error::Error;
-pub use gizmo::{Drag, DragAmount, DragSteps, Gizmo, GizmoHandle, HandleShape, NodePlace};
+pub use gizmo::{
+    Drag, DragAmount, DragSteps, Gizmo, GizmoHandle, HandleShape, NodePlace, center_to_move,
+    places_to_move,
+};
 pub use graph::{Graph, GraphLink, GraphNode, GraphNodeKind, LinkPlace};
 pub use import::import_objects;
 pub use layers::{

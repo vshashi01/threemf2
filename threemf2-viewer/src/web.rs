@@ -23,8 +23,9 @@ use crate::{
     LineColors, LinkKey, NewNode, NodeDetails, NodeKey, NodePlace, NodeRole, ObjectInfo,
     ObjectKind, ObjectTree, Platform, PlatformOrigin, PlatformShape, Project, Renderer,
     SceneBounds, SceneBox, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface,
-    Shown, Undo, apply_change, empty_package, has_slices, has_toolpaths, import_objects,
-    list_losses, list_objects, list_problems, request_device, rotation, save_package,
+    Shown, Undo, apply_change, center_to_move, empty_package, has_slices, has_toolpaths,
+    import_objects, list_losses, list_objects, list_problems, places_to_move, request_device,
+    rotation, save_package,
 };
 
 /// A strong blue, which is easy to tell from the default color of meshes.
@@ -550,20 +551,28 @@ impl Viewer {
             .collect()
     }
 
-    /// Returns the handles to move and turn the selected node, or nothing if it is not a single one with a position in the
-    /// file. The size is that of the canvas in pixels of the page.
+    /// Returns the handles to move and turn the selected nodes, or nothing if they have no positions in the file, or none
+    /// with the same things around them. The size is that of the canvas in pixels of the page.
     ///
-    /// The result is `{ handles, origin, box, copies, isItem }`. The handles are an array of `{ name, points, isClosed }`,
+    /// The result is `{ handles, origin, box, count, copies, isItem }`. The handles are an array of `{ name, points, isClosed }`,
     /// with names such as `move-x`, `across-x` for a square across the X axis, and `turn-x`. All points are like those of
-    /// `project`. `box` has the ends of the edges of a box where the node was dragged to, if it is a part of a boolean
-    /// shape, which is not drawn on its own. `copies` is how many nodes change with it, including itself.
+    /// `project`. `box` has the ends of the edges of boxes where nodes were dragged to that are not drawn there, such as
+    /// parts of a boolean shape. `count` is how many nodes move, without those inside of others. `copies` is how many
+    /// change with each of them, including itself.
     pub fn gizmo(&self, width: f32, height: f32) -> Option<js_sys::Object> {
-        let (node, place) = self.selected_place()?;
-        let gizmo = self
-            .drag
-            .as_ref()
-            .map_or(place.transform, |drag| drag.transform);
-        let gizmo = Gizmo::new(self.camera.as_ref()?, [width, height], gizmo, place.around)?;
+        let places = self.places_to_move()?;
+        let (_, place) = places.first()?;
+        let (transforms, center) = match &self.drag {
+            Some(drag) => (drag.transforms.clone(), drag.center),
+            None => self.to_move(&places)?,
+        };
+        let gizmo = Gizmo::around_center(
+            self.camera.as_ref()?,
+            [width, height],
+            transforms,
+            place.around,
+            center,
+        )?;
         let numbers = |points: &[Vec2]| {
             let numbers: Vec<f32> = points.iter().flat_map(|point| point.to_array()).collect();
             JsValue::from(js_sys::Float32Array::from(&numbers[..]))
@@ -578,7 +587,7 @@ impl Viewer {
         let box_edges = self
             .drag
             .as_ref()
-            .and_then(|drag| self.dragged_box(node, drag));
+            .map(|drag| self.dragged_boxes(&places, drag));
         Some(js_object([
             ("handles", js_sys::Array::from_iter(handles).into()),
             ("origin", numbers(&[gizmo.origin()?])),
@@ -588,19 +597,21 @@ impl Viewer {
                     .map(|points| js_sys::Float32Array::from(&self.project(&points)[..]))
                     .into(),
             ),
+            ("count", (places.len() as u32).into()),
             ("copies", (place.copies as u32).into()),
             ("isItem", place.id.is_none().into()),
         ]))
     }
 
-    /// Shows where the selected node would be if one of its handles was dragged between two points of the canvas, which
+    /// Shows where the selected nodes would be if one of the handles was dragged between two points of the canvas, which
     /// have 4 numbers together. This goes on until `endDrag`, or until something else is shown.
     ///
     /// `unit` is the size of the unit to work in, in the unit of the file. With `isRound`, it goes in large, round steps.
+    /// With `turnsEach`, every node turns around its own origin, instead of all around their center.
     ///
-    /// Returns `{ part, id, key, value, isChanged, axes, amount }` with the values for `set` of the `Loader`, the axes of
-    /// the handle as numbers, and the lengths along all three. To turn something, there are `degrees` instead, and
-    /// `angles` as they are in `fields`. Returns nothing if the handle does not work from this side.
+    /// Returns `{ part, id, keys, values, isChanged, axes, amount }` with the values for `setAll` of the `Loader`, the axes
+    /// of the handle as numbers, and the lengths along all three. To turn something, there are `degrees` instead, and for
+    /// a single node `angles` as they are in `fields`. Returns nothing if the handle does not work from this side.
     #[wasm_bindgen(js_name = dragGizmo)]
     #[allow(clippy::too_many_arguments)]
     pub fn drag_gizmo(
@@ -611,18 +622,23 @@ impl Viewer {
         height: f32,
         unit: f64,
         is_round: bool,
+        turns_each: bool,
     ) -> Option<js_sys::Object> {
         let handle = handle_with_name(handle)?;
         let [x, y, to_x, to_y] = *points else {
             return None;
         };
-        let (node, place) = self.selected_place()?;
-        let gizmo = Gizmo::new(
+        let places = self.places_to_move()?;
+        let (_, place) = places.first()?;
+        let (transforms, center) = self.to_move(&places)?;
+        let gizmo = Gizmo::around_center(
             self.camera.as_ref()?,
             [width, height],
-            place.transform,
+            transforms,
             place.around,
-        )?;
+            center,
+        )?
+        .with_turns_each(turns_each);
         let steps = DragSteps { unit, is_round };
         let drag = gizmo.drag(handle, Vec2::new(x, y), Vec2::new(to_x, to_y), steps)?;
 
@@ -630,10 +646,21 @@ impl Viewer {
             let numbers: Vec<_> = numbers.iter().map(ToString::to_string).collect();
             JsValue::from(numbers.join(" "))
         };
-        let (key, value) = match drag.amount {
-            DragAmount::Move(_) => ("position", &drag.transform[9..]),
-            DragAmount::Turn(..) => ("rotation", &drag.transform[..9]),
-        };
+        let mut values = Vec::new();
+        let mut is_changed = false;
+        for ((_, place), transform) in places.iter().zip(&drag.transforms) {
+            is_changed |= *transform != place.transform;
+            if let DragAmount::Turn(..) = drag.amount {
+                values.push((format!("{}.rotation", place.name), text(&transform[..9])));
+            }
+            if transform[9..] != place.transform[9..] {
+                values.push((format!("{}.position", place.name), text(&transform[9..])));
+            }
+        }
+        let (keys, values): (js_sys::Array, js_sys::Array) = values
+            .into_iter()
+            .map(|(key, value)| (JsValue::from(key), value))
+            .unzip();
         let axes: &[u32] = match handle {
             GizmoHandle::MoveAcross(0) => &[1, 2],
             GizmoHandle::MoveAcross(1) => &[0, 2],
@@ -643,9 +670,9 @@ impl Viewer {
         let result = js_object([
             ("part", place.part.as_ref().map(ToString::to_string).into()),
             ("id", place.id.into()),
-            ("key", format!("{}.{key}", place.name).into()),
-            ("value", text(value)),
-            ("isChanged", (drag.transform != place.transform).into()),
+            ("keys", keys.into()),
+            ("values", values.into()),
+            ("isChanged", is_changed.into()),
             (
                 "axes",
                 js_sys::Array::from_iter(axes.iter().map(|axis| JsValue::from(*axis))).into(),
@@ -657,15 +684,27 @@ impl Viewer {
                 js_sys::Array::from_iter(amount.map(JsValue::from)).into(),
             )]),
             DragAmount::Turn(_, degrees) => {
-                let angles = rotation::angles(&std::array::from_fn(|i| drag.transform[i]));
+                let angles = match &drag.transforms[..] {
+                    [transform] => rotation::angles(&std::array::from_fn(|i| transform[i])),
+                    _ => None,
+                };
                 js_object([
                     ("degrees", degrees.into()),
                     ("angles", angles.map(|angles| text(&angles)).into()),
                 ])
             }
         };
+        let nodes = places.iter().map(|(node, _)| *node);
+        let previews = match has_previews(&drag) {
+            false => Vec::new(),
+            true if moves_as_one(&drag) => vec![(nodes.collect(), *drag.moved.first()?)],
+            true => nodes
+                .zip(&drag.moved)
+                .map(|(node, moved)| (vec![node], *moved))
+                .collect(),
+        };
         self.renderer
-            .set_preview(&self.tree, &self.selection, node, &drag.moved);
+            .set_previews(&self.tree, &self.selection, &previews);
         self.drag = Some(drag);
         Some(js_sys::Object::assign(&result, &amount))
     }
@@ -674,7 +713,7 @@ impl Viewer {
     #[wasm_bindgen(js_name = endDrag)]
     pub fn end_drag(&mut self) {
         self.drag = None;
-        self.renderer.clear_preview();
+        self.renderer.clear_previews();
     }
 
     /// Returns how much of the scene fits in the height of the canvas, in the unit of the file, or nothing without
@@ -1235,6 +1274,23 @@ impl Loader {
         Ok(())
     }
 
+    /// Changes several values of the same node together, like `set`.
+    #[wasm_bindgen(js_name = setAll)]
+    pub fn set_all(
+        &mut self,
+        part: Option<String>,
+        id: Option<u32>,
+        keys: Vec<String>,
+        values: Vec<String>,
+    ) -> Result<(), JsValue> {
+        let keys = keys
+            .into_iter()
+            .map(|key| field_key(part.clone(), id, key))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.apply(Change::SetAll(keys.into_iter().zip(values).collect()), "")?;
+        Ok(())
+    }
+
     /// Lets a node use another one, such as an assembly an object, or a mesh colors. Nodes are named by their `part`
     /// and `id`. `uuid` is for what is new, and only used in files that have them.
     pub fn connect(
@@ -1492,6 +1548,18 @@ const HANDLES: [(GizmoHandle, &str); 9] = [
     (GizmoHandle::Turn(2), "turn-z"),
 ];
 
+/// The most nodes that are drawn when each moves in its own way, as the whole scene is drawn for each of them.
+const MAX_PREVIEWS: usize = 12;
+
+fn moves_as_one(drag: &Drag) -> bool {
+    drag.moved.iter().all(|moved| *moved == drag.moved[0])
+}
+
+/// Returns whether dragged nodes are drawn where they would be. Otherwise, they have boxes.
+fn has_previews(drag: &Drag) -> bool {
+    drag.moved.len() <= MAX_PREVIEWS || moves_as_one(drag)
+}
+
 fn handle_name(handle: GizmoHandle) -> Option<&'static str> {
     HANDLES
         .iter()
@@ -1593,38 +1661,66 @@ impl Viewer {
         Ok(())
     }
 
-    /// Returns the selected node and where it is used, if there is only one.
-    fn selected_place(&self) -> Option<(usize, &NodePlace)> {
-        let mut selected = self.selection.selected.iter();
-        let (Some(node), None) = (selected.next(), selected.next()) else {
-            return None;
-        };
-        Some((*node, self.details.get(*node)?.place.as_ref()?))
+    /// Returns the selected nodes that can be moved together, see [`places_to_move`].
+    fn places_to_move(&self) -> Option<Vec<(usize, &NodePlace)>> {
+        places_to_move(&self.tree, &self.details, &self.selection.selected)
     }
 
-    /// Returns the ends of the edges of the box around a part of a boolean shape where it was dragged to, for `project`.
-    /// Everything else is drawn there instead.
-    fn dragged_box(&self, node: usize, drag: &Drag) -> Option<Vec<f32>> {
-        let mut around =
-            std::iter::successors(self.tree.parent(node), |node| self.tree.parent(*node));
-        let is_part = |node: usize| self.tree.nodes()[node].object.kind == ObjectKind::BooleanShape;
-        if self.shows_object || !around.any(is_part) {
-            return None;
+    /// Returns the transforms of places, and the center to turn them around. That of a single one is its origin.
+    fn to_move(&self, places: &[(usize, &NodePlace)]) -> Option<(Vec<[f64; 12]>, [f64; 3])> {
+        let transforms: Vec<_> = places.iter().map(|(_, place)| place.transform).collect();
+        let origin = |transform: &[f64; 12]| std::array::from_fn(|axis| transform[9 + axis]);
+        let first = transforms.first()?;
+        if places.len() == 1 {
+            return Some((transforms.clone(), origin(first)));
         }
-        let (min, max) = self.tree.bounds(&[node].into(), &self.boxes)?;
-        let center = self.bounds?.center();
-        let corner = |i: usize| {
-            let corner =
-                Vec3::from_array(std::array::from_fn(|axis| [min, max][i >> axis & 1][axis]));
-            drag.moved
-                .transform_point3((center + corner).as_dvec3())
-                .as_vec3()
+        let nodes = places.iter().map(|(node, _)| *node).collect();
+        let center = match (self.tree.bounds(&nodes, &self.boxes), self.bounds) {
+            (Some((min, max)), Some(bounds)) => {
+                let corners = (bounds.center() + min, bounds.center() + max);
+                center_to_move(corners, &places[0].1.around)
+            }
+            _ => origin(first),
         };
-        let edges = (0..3).flat_map(|axis| {
-            let starts = (0..8).filter(move |i| i >> axis & 1 == 0);
-            starts.flat_map(move |i| [i, i | 1 << axis])
-        });
-        Some(edges.flat_map(|i| corner(i).to_array()).collect())
+        Some((transforms, center))
+    }
+
+    /// Returns the ends of the edges of boxes where nodes were dragged to, for `project`. These are only those that have
+    /// no preview, such as parts of a boolean shape.
+    fn dragged_boxes(&self, places: &[(usize, &NodePlace)], drag: &Drag) -> Vec<f32> {
+        // All of them are used by the same object
+        let first = places.first().map(|(node, _)| *node);
+        let mut around = std::iter::successors(first, |node| self.tree.parent(*node)).skip(1);
+        let is_shape =
+            |node: usize| self.tree.nodes()[node].object.kind == ObjectKind::BooleanShape;
+        let is_drawn = self.shows_object || !around.any(is_shape);
+        let Some(bounds) = self.bounds else {
+            return Vec::new();
+        };
+        if is_drawn && has_previews(drag) {
+            return Vec::new();
+        }
+        let center = bounds.center();
+        let mut points = Vec::new();
+        for ((node, _), moved) in places.iter().zip(&drag.moved) {
+            let Some((min, max)) = self.tree.bounds(&[*node].into(), &self.boxes) else {
+                continue;
+            };
+            let corner = |i: usize| {
+                let corner =
+                    Vec3::from_array(std::array::from_fn(|axis| [min, max][i >> axis & 1][axis]));
+                moved
+                    .transform_point3((center + corner).as_dvec3())
+                    .as_vec3()
+            };
+            for axis in 0..3 {
+                for i in (0..8).filter(|i| i >> axis & 1 == 0) {
+                    points.extend(corner(i).to_array());
+                    points.extend(corner(i | 1 << axis).to_array());
+                }
+            }
+        }
+        points
     }
 
     /// Forgets what is shown, except for the angles of the camera.

@@ -2574,9 +2574,17 @@ fn test_preview() {
             let before = image(renderer);
             let moved = glam::DMat4::from_cols_array(&Transform(turned).to_column_major_matrix())
                 .transpose();
-            renderer.set_preview(plain.tree(), &Selection::default(), original, &moved);
-            let preview = image(renderer);
-            renderer.clear_preview();
+            let mut previews = |previews: &[(Vec<usize>, glam::DMat4)]| {
+                renderer.set_previews(plain.tree(), &Selection::default(), previews);
+                image(renderer)
+            };
+            let preview = previews(&[(vec![original], moved)]);
+            // Several at once, which are the beam lattice and the boolean shape in it
+            let split = previews(&[(vec![4], moved), (vec![5], moved)]);
+            let other = glam::DMat4::from_translation(glam::DVec3::new(0.0, -20.0, 5.0));
+            let apart = previews(&[(vec![4], moved), (vec![5], other)]);
+            let swapped = previews(&[(vec![5], other), (vec![4], moved)]);
+            renderer.clear_previews();
             assert!(image(renderer) == before, "the preview is still there");
 
             let differs = |one: &[u8], other: &[u8]| {
@@ -2586,6 +2594,9 @@ fn test_preview() {
                 };
                 pairs.filter(is_other).count()
             };
+            assert_eq!(differs(&preview, &split), 0);
+            assert_eq!(differs(&apart, &swapped), 0);
+            assert!(differs(&apart, &split) > 500);
             let count = differs(&before, &preview);
             assert!(count > 500, "{count} pixels show the preview");
             let count = differs(&expected, &preview);

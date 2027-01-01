@@ -117,8 +117,13 @@ those of the build, or of the assembly or boolean shape around it. To move a par
 clicks select parts. If they are used several times, this changes all copies. Parts of boolean shapes have a box as preview.
 Toolpaths do not move with the items of the build.
 
+**Several objects** move together if they are items of the build, or parts of the same assembly or boolean shape. The handles
+are in the middle of them then. They turn together around it, or each on its own, which leaves them where they are. This is
+a single step to undo as well. If more than 12 turn on their own, they have boxes as preview. Parts that are selected
+together with what they are in just move along.
+
 In JavaScript, use `gizmo(width, height)`, `dragGizmo(…)` and `endDrag()` of the `Viewer`. In Rust, use `NodeDetails::place`,
-`Gizmo` and `Renderer::set_preview`.
+`places_to_move`, `Gizmo` and `Renderer::set_previews`.
 
 ## Scale
 

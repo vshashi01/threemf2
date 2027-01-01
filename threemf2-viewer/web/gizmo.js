@@ -1,4 +1,4 @@
-// The handles that move and turn the selected object, drawn over the 3D view.
+// The handles that move and turn the selected objects, drawn over the 3D view.
 
 import { svg } from "./ruler.js";
 
@@ -26,7 +26,7 @@ export function describeDrag({ amount, axes, degrees }, unit) {
 
 /// Fills an element with the handles.
 ///
-/// `drag` is called with `{ handle, points, isRound }` while one moves, as `Viewer.dragGizmo` takes them. Then follows
+/// `drag` is called with `{ handle, points, isRound, turnsEach }` while one moves, as `Viewer.dragGizmo` takes them. Then follows
 /// either `drop` or `cancel`. Call `update` after the selection, the camera or what was dragged changed.
 export function createGizmo(element, { drag, drop, cancel }) {
   const drawing = svg("svg", "ruler-drawing");
@@ -37,7 +37,14 @@ export function createGizmo(element, { drag, drop, cancel }) {
   const notes = document.createElement("small");
   label.append(text, notes);
   const hint = document.createElement("p");
-  element.replaceChildren(drawing, label, hint);
+  // How several objects turn
+  const turning = document.createElement("label");
+  turning.className = "gizmo-turning";
+  turning.title = "Together, they turn like a single object. On its own, each one stays where it is.";
+  const ways = document.createElement("select");
+  ways.append(new Option("Together", "together"), new Option("Each on its own", "each"));
+  turning.append("Turn", ways);
+  element.replaceChildren(drawing, label, hint, turning);
 
   // `{ handle, from }` while one is dragged
   let grabbed;
@@ -73,7 +80,7 @@ export function createGizmo(element, { drag, drop, cancel }) {
     shape.addEventListener("pointermove", (event) => {
       if (grabbed?.shape !== shape) return;
       const points = [...grabbed.from, ...place(event)];
-      drag({ handle, points, isRound: event.ctrlKey || event.metaKey });
+      drag({ handle, points, isRound: event.ctrlKey || event.metaKey, turnsEach: ways.value === "each" });
     });
     shape.addEventListener("pointerup", () => grabbed?.shape === shape && release(drop));
     shape.addEventListener("pointercancel", () => grabbed?.shape === shape && release(cancel));
@@ -102,6 +109,7 @@ export function createGizmo(element, { drag, drop, cancel }) {
       hint.textContent = shown ? "" : hintText;
       drawing.style.display = shown ? "" : "none";
       label.hidden = !shown || !result;
+      turning.hidden = !shown || shown.count < 2 || !shown.handles.some(({ name }) => name.startsWith("turn"));
       if (!shown) return;
 
       const { width, height } = element.getBoundingClientRect();
@@ -126,9 +134,9 @@ export function createGizmo(element, { drag, drop, cancel }) {
         head.setAttribute("d", path(sides, true));
       }
       const corners = shown.box ? pixels(shown.box) : [];
-      const isVisible = corners.length > 0 && corners.flat().every(Number.isFinite);
-      const edges = corners.flatMap((corner, i) => (i % 2 ? [] : [path([corner, corners[i + 1]], false)]));
-      box.setAttribute("d", isVisible ? edges.join("") : "");
+      const edges = corners.flatMap((corner, i) => (i % 2 ? [] : [[corner, corners[i + 1]]]));
+      const visible = edges.filter((edge) => edge.flat().every(Number.isFinite));
+      box.setAttribute("d", visible.map((edge) => path(edge, false)).join(""));
 
       if (!result) return;
       text.textContent = describeDrag(result, unit);
