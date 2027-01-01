@@ -1886,6 +1886,36 @@ fn test_directions_on_surfaces() {
             let place = camera.project(point, 1.0).unwrap();
             assert!(place.abs_diff_eq(before, 1e-4), "{place}, {before}");
         }
+
+        // Then it stays where it is, also if the camera cannot turn any further
+        for (yaw, pitch) in [(35.0, -20.0), (-170.0, 90.0), (5.0, 90.0), (80.0, -140.0)] {
+            let angles = camera.angles();
+            camera.orbit_around(point, yaw, pitch);
+            assert_ne!(camera.angles(), angles);
+            let place = camera.project(point, 1.0).unwrap();
+            assert!(place.abs_diff_eq(before[0], 1e-4), "{place}, {before:?}");
+        }
+
+        // Turning to another side shows everything again, without a jump at the start
+        let mut camera = Camera::new(&mesh);
+        camera.set_perspective(perspective);
+        camera.fit(1.0);
+        camera.orbit_around(point, 140.0, 10.0);
+        let [yaw, pitch] = camera.angles();
+        let mut same = camera;
+        same.turn_to_fit(yaw, pitch, 0.0, 1.0);
+        for point in points {
+            let [a, b] = [camera, same].map(|camera| camera.project(point, 1.0).unwrap());
+            assert!(a.abs_diff_eq(b, 1e-4), "{a}, {b}");
+        }
+        let mut fitted = camera;
+        fitted.set_angles(90.0, 0.0);
+        fitted.fit(1.0);
+        camera.turn_to_fit(90.0, 0.0, 1.0, 1.0);
+        for point in points {
+            let [a, b] = [camera, fitted].map(|camera| camera.project(point, 1.0).unwrap());
+            assert!(a.abs_diff_eq(b, 1e-4), "{a}, {b}");
+        }
     }
 }
 
@@ -1921,6 +1951,9 @@ fn test_points_on_surfaces() {
                 for pixel in [[128, 128], [90, 120], [160, 140], [128, 170]] {
                     let point = pick(renderer, &camera, pixel, 0.0).unwrap();
                     assert!(!point.is_corner);
+                    let position = renderer.pick_position([SIZE; 2], &camera, &settings, pixel);
+                    let position = pollster::block_on(position).unwrap();
+                    assert_eq!(position, Some(point.position));
                     let offset = [0, 1, 2].map(|i| point.position[i] - center[i]);
                     let distance = if is_mesh {
                         offset.iter().fold(0.0_f32, |max, x| max.max(x.abs()))

@@ -507,6 +507,22 @@ impl Viewer {
         }))
     }
 
+    /// Returns the position of the surface at a point of the canvas in the coordinates of the file, or nothing for the
+    /// background. `x` and `y` are those of `pick`.
+    #[wasm_bindgen(js_name = pickPosition)]
+    pub async fn pick_position(&mut self, x: f32, y: f32) -> Result<Option<Vec<f32>>, JsValue> {
+        let Some(camera) = &self.camera else {
+            return Ok(None);
+        };
+        let size = [self.canvas.width(), self.canvas.height()];
+        let pixel = [x * size[0] as f32, y * size[1] as f32].map(|position| position as u32);
+        let position = self
+            .renderer
+            .pick_position(size, camera, &self.settings, pixel)
+            .await?;
+        Ok(position.map(|position| position.to_array().to_vec()))
+    }
+
     /// Returns the normal of the surface at a point of the canvas as `{ position, direction }`, or nothing for the
     /// background. That of an implicit surface is its gradient. The direction has a length of 1 and points to the
     /// side that the camera is on. `x` and `y` are those of `pick`.
@@ -859,6 +875,15 @@ impl Viewer {
         }
     }
 
+    /// Turns the camera around a point in the coordinates of the file, by angles in degrees. The point stays where it
+    /// is on the canvas.
+    #[wasm_bindgen(js_name = orbitAround)]
+    pub fn orbit_around(&mut self, x: f32, y: f32, z: f32, yaw: f32, pitch: f32) {
+        if let Some(camera) = &mut self.camera {
+            camera.orbit_around(Vec3::new(x, y, z), yaw, pitch);
+        }
+    }
+
     /// Moves the scene in the image, by fractions of the height of the canvas.
     pub fn pan(&mut self, right: f32, up: f32) {
         if let Some(camera) = &mut self.camera {
@@ -894,13 +919,16 @@ impl Viewer {
     }
 
     /// Turns the camera around the scene to the given angles in degrees, see `setView`. If the
-    /// whole scene was fitted into the view, it still is, unless the view was moved or zoomed since.
+    /// whole scene was fitted into the view, it is again, unless the view was moved or zoomed since.
+    /// Turning around a point can have moved it away from there. `part` is how much of that to undo.
     #[wasm_bindgen(js_name = setAngles)]
-    pub fn set_angles(&mut self, yaw: f32, pitch: f32) {
+    pub fn set_angles(&mut self, yaw: f32, pitch: f32, part: f32) {
+        let aspect_ratio = self.aspect_ratio();
         if let Some(camera) = &mut self.camera {
-            camera.set_angles(yaw, pitch);
             if self.is_fitted {
-                self.fit();
+                camera.turn_to_fit(yaw, pitch, part, aspect_ratio);
+            } else {
+                camera.set_angles(yaw, pitch);
             }
         }
     }

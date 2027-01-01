@@ -39,13 +39,16 @@ of the repository.
 
 | Control | Mouse | Touch | Keyboard |
 |---|---|---|---|
-| Turn | Drag | One finger | Arrow keys |
+| Turn around a point of the model | Drag from there | One finger | Arrow keys |
 | Move | Drag with the right or middle button, or with Shift | Two fingers | |
 | Zoom | Wheel | Two fingers | `+` and `-` |
 | Select | Click, or Ctrl and click for several | Tap | `Esc` for nothing |
 | Look at the selection, or everything | Double click | Double tap | `f` |
 | Turn the ruler on or off | "Ruler" in the toolbar | "Ruler" in the toolbar | `r` |
 | Indicate the view orientation | "Indicate view orientation" in the toolbar | The same | `v` |
+
+The point where a drag starts stays where it is while the view turns, and a small ring marks it. If there is nothing at
+that point, or with the arrow keys and the cube, the view turns around its middle, at the depth of the last such point.
 
 Point at a button or option to see what it does and its key. The keys for the ruler, the view orientation, looking at the
 selection and changing the layer also work right after a click in the toolbar.

@@ -887,6 +887,21 @@ impl Renderer {
         }))
     }
 
+    /// Returns where the surface is that is visible at a pixel, or `None` for the background. This is faster than
+    /// [`Self::pick_point`], which also looks for corners.
+    pub async fn pick_position(
+        &self,
+        size: [u32; 2],
+        camera: &Camera,
+        settings: &Settings,
+        pixel: [u32; 2],
+    ) -> Result<Option<Vec3>, Error> {
+        let values = self
+            .pick_values(size, camera, settings, pixel, 1.0, [OUTPUT_DEPTH])
+            .await?;
+        Ok(values.map(|[depth]| camera.point_at(size, pixel, f32::from_bits(depth))))
+    }
+
     /// Returns a direction at the surface that is visible at a pixel, or `None` for the background. Only meshes and
     /// boolean shapes of them have edges.
     pub async fn pick_direction(

@@ -2,6 +2,7 @@ import init, { Viewer, emptyFile, version } from "./pkg/threemf2_viewer.js";
 import { createGizmo, describeDrag } from "./gizmo.js";
 import { createGraphView } from "./graph-view.js";
 import { createIndicator } from "./indicator.js";
+import { createPivot } from "./pivot.js";
 import { FileLoader, STOPPED } from "./loader.js";
 import { createNodeFields, describeEdit, PAGE_SIZE } from "./node-fields.js";
 import { createResources, usesOf } from "./resources.js";
@@ -142,6 +143,7 @@ async function draw() {
       }
       ruler.update(viewer, unit);
       indicator.update(viewer);
+      pivot.update(viewer);
       updateGizmo();
       const isPerspective = element("perspective").checked;
       scaleRuler.update(viewer.visibleHeight() / unit.size, canvas.clientHeight, unit.symbol, isPerspective);
@@ -403,7 +405,7 @@ async function show(name, showContent, { summary, isNew = false, isUpdate = fals
     canvas.classList.remove("shown");
     viewer.clear();
     if (error.message === EMPTY && element("mode").value === "build") {
-      showMessage("The build is empty. Import objects of a 3MF file, or link some to the build in the Nodes view.", false, {
+      showMessage("The build is empty. Add objects from Resources, import them from a 3MF file, or link some to the build in the Nodes view.", false, {
         name: "Import",
         run: () => element("import-file").click(),
       });
@@ -2605,6 +2607,7 @@ function turnTo(yaw, pitch) {
   const time = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : TURN_TIME;
   const start = performance.now();
   let from;
+  let before = 0;
   const step = (viewer) => {
     if (turn !== current) return;
     from ??= viewer.angles();
@@ -2612,7 +2615,9 @@ function turnTo(yaw, pitch) {
     const done = time > 0 ? Math.min(1, (performance.now() - start) / time) : 1;
     // Slower at the start and the end
     const part = done * done * (3 - 2 * done);
-    viewer.setAngles(from[0] + (yaw - from[0]) * part, from[1] + (pitch - from[1]) * part);
+    viewer.setAngles(from[0] + (yaw - from[0]) * part, from[1] + (pitch - from[1]) * part,
+      part < 1 ? (part - before) / (1 - before) : 1);
+    before = part;
     if (done < 1) change(step);
     else turn = undefined;
   };
@@ -2967,6 +2972,53 @@ const pointers = new Map();
 // Where the pointer went down, until it moves too far for a click
 let click;
 
+const pivot = createPivot(element("pivot"));
+// The drag that turns the view, with what it is about to turn by until it is known around which point
+let dragging;
+
+/// Starts to turn the view around what is at a point of the window. Without anything there, the view turns around its
+/// middle.
+async function startTurning(x, y) {
+  const current = { yaw: 0, pitch: 0 };
+  dragging = current;
+  const box = canvas.getBoundingClientRect();
+  // The point has to be found in the image that is turned
+  while (busy || changes.length > 0) await new Promise(requestAnimationFrame);
+  if (hasScene()) {
+    busy = true;
+    try {
+      current.point = await viewer.pickPosition((x - box.left) / box.width, (y - box.top) / box.height);
+    } catch {
+      // It still turns around the middle, and drawing reports what is wrong
+    } finally {
+      busy = false;
+    }
+  }
+  current.isReady = true;
+  // It can be over already
+  if (dragging === current) pivot.show(current.point);
+  turnBy(current, 0, 0);
+}
+
+function turnBy(drag, yaw, pitch) {
+  drag.yaw += yaw;
+  drag.pitch += pitch;
+  if (!drag.isReady || (drag.yaw === 0 && drag.pitch === 0)) return;
+  const angles = [drag.yaw, drag.pitch];
+  drag.yaw = 0;
+  drag.pitch = 0;
+  change((viewer) => {
+    if (drag.point) viewer.orbitAround(...drag.point, ...angles);
+    else viewer.orbit(...angles);
+  });
+}
+
+function stopTurning() {
+  if (!dragging) return;
+  dragging = undefined;
+  pivot.show(undefined);
+}
+
 /// Returns the middle of all fingers and how far they are apart.
 function grip() {
   const points = [...pointers.values()];
@@ -2997,6 +3049,7 @@ canvas.addEventListener("pointerdown", (event) => {
 for (const type of ["pointerup", "pointercancel"]) {
   canvas.addEventListener(type, (event) => {
     pointers.delete(event.pointerId);
+    stopTurning();
     if (type === "pointerup" && click && tool) {
       useToolAt(click.x, click.y);
     } else if (type === "pointerup" && click && nodes.length > 0) {
@@ -3009,6 +3062,7 @@ canvas.addEventListener("pointermove", (event) => {
   if (tool && pointers.size === 0) hoverAt(event.clientX, event.clientY);
   if (!pointers.has(event.pointerId)) return;
   if (click && Math.hypot(event.clientX - click.x, event.clientY - click.y) < 4) return;
+  const start = click;
   click = undefined;
   const before = grip();
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -3017,9 +3071,11 @@ canvas.addEventListener("pointermove", (event) => {
 
   const moves = pointers.size > 1 || event.shiftKey || (event.buttons & 6) !== 0;
   if (!moves) {
-    change((viewer) => viewer.orbit(-dx * 0.4, dy * 0.4));
+    if (!dragging) startTurning(start?.x ?? before.x, start?.y ?? before.y);
+    turnBy(dragging, -dx * 0.4, dy * 0.4);
     return;
   }
+  stopTurning();
   const height = canvas.clientHeight;
   change((viewer) => viewer.pan(dx / height, -dy / height));
   if (before.spread > 0 && after.spread > 0) {

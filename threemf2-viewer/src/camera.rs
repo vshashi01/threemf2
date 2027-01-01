@@ -166,6 +166,34 @@ impl Camera {
         self.set_angles(self.yaw + yaw, self.pitch + pitch);
     }
 
+    /// Turns the camera around a point in the coordinates of the file, by angles in degrees. The point stays where it
+    /// is in the image.
+    pub fn orbit_around(&mut self, point: Vec3, yaw: f32, pitch: f32) {
+        // What comes next, such as moving the view, then also works at the depth of the point
+        self.turn_around(point);
+        let pivot = point - self.bounds.center();
+        let before = axes(self.yaw, self.pitch);
+        let offset = self.target - pivot;
+        self.orbit(yaw, pitch);
+        let after = axes(self.yaw, self.pitch);
+        self.target = pivot + turned(offset, before, after);
+    }
+
+    /// Turns the camera to the given angles and brings it closer to the view of [`Self::fit`] from there. With a
+    /// `part` of 1, it is that view. With 0, the scene is as far from it as before.
+    pub fn turn_to_fit(&mut self, yaw: f32, pitch: f32, part: f32, aspect_ratio: f32) {
+        let mut fitted = *self;
+        fitted.fit(aspect_ratio);
+        let before = axes(self.yaw, self.pitch);
+        let offset = (self.target - fitted.target) * (1.0 - part);
+        let larger = (self.height / fitted.height).powf(1.0 - part);
+
+        self.set_angles(yaw, pitch);
+        self.fit(aspect_ratio);
+        self.target += turned(offset, before, axes(self.yaw, self.pitch));
+        self.height *= larger;
+    }
+
     /// Switches between perspective and parallel projection. What is at the target keeps its size.
     pub fn set_perspective(&mut self, perspective: bool) {
         self.perspective = perspective;
@@ -369,6 +397,11 @@ impl Camera {
             light: light.extend(0.0),
         }
     }
+}
+
+/// Turns a vector with the camera, from its axes before to those after.
+fn turned(vector: Vec3, before: [Vec3; 3], after: [Vec3; 3]) -> Vec3 {
+    (0..3).map(|i| after[i] * vector.dot(before[i])).sum()
 }
 
 /// Returns the directions to the right of the image, to its top and to the camera.

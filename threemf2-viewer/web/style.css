@@ -478,11 +478,13 @@ canvas { position: absolute; width: 100%; height: 100%; touch-action: none; curs
 #scale-ruler path { stroke: currentColor; }
 #scale-ruler text { fill: currentColor; font-size: 12px; }
 canvas.measures { cursor: crosshair; }
-#ruler, #indicator, #gizmo { position: absolute; inset: 0; pointer-events: none; }
-.outdated ~ :is(#ruler, #indicator, #gizmo) { display: none; }
+#ruler, #indicator, #pivot, #gizmo { position: absolute; inset: 0; pointer-events: none; }
+.outdated ~ :is(#ruler, #indicator, #pivot, #gizmo) { display: none; }
 .ruler-drawing { position: absolute; width: 100%; height: 100%; }
 .ruler-casing { stroke: #fff; stroke-width: 5; }
 .ruler-line { stroke: #111; stroke-width: 2; }
+.pivot-ring { fill: none; stroke: #ff00aa; stroke-width: 2; }
+.pivot-ring.ruler-casing { stroke: #fff; stroke-width: 4; }
 .indicator-head { fill: #ff00aa; stroke: #fff; stroke-width: 1.5; }
 .indicator-line { stroke: #ff00aa; stroke-width: 3; }
 .ruler-mark { fill: #fff; stroke: #111; stroke-width: 2; }
