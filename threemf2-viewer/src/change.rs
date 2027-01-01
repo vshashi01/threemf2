@@ -589,20 +589,39 @@ impl Editor<'_> {
             })?;
         }
         // Without it, there were only links to something that is missing
-        let Some(kind) = kind else {
+        if kind.is_none() {
             if self.undo.is_empty() {
                 return problem("it is not there anymore");
             }
             return Ok(());
-        };
-        let part = &node.part;
-        if kind.is_object() {
+        }
+        self.take_node(&node.part, id)
+    }
+
+    /// Removes something that nothing uses, except for toolpaths.
+    pub(crate) fn take_node(
+        &mut self,
+        part: &Option<PathResource>,
+        id: ResourceId,
+    ) -> Result<(), Error> {
+        let resources = &self.model(part)?.resources;
+        if resources.object.iter().any(|object| object.id == id) {
             return self.take_resource(part, |r| &mut r.object, |object| object.id == id);
         }
-        if kind == Kind::Slices {
+        if resources.slicestack.iter().any(|stack| stack.id == id) {
             return self.take_resource(part, |r| &mut r.slicestack, |stack| stack.id == id);
         }
-        let resources = &self.model(part)?.resources;
+        if let Some(image) = resources.displacement2d.iter().find(|i| i.id == id) {
+            let path = image.path.clone();
+            self.take_resource(part, |r| &mut r.displacement2d, |image| image.id == id)?;
+            return self.remove_unused_image(part, &path);
+        }
+        if resources.disp2dgroup.iter().any(|group| group.id == id) {
+            return self.take_resource(part, |r| &mut r.disp2dgroup, |group| group.id == id);
+        }
+        if resources.normvectorgroup.iter().any(|group| group.id == id) {
+            return self.take_resource(part, |r| &mut r.normvectorgroup, |group| group.id == id);
+        }
         if let Some(texture) = resources.texture2d.iter().find(|t| t.id == id) {
             let path = texture.path.clone();
             self.take_resource(part, |r| &mut r.texture2d, |texture| texture.id == id)?;
@@ -885,6 +904,23 @@ impl Editor<'_> {
         Ok(())
     }
 
+    /// Sets the data of an object of the root model. Its id and UUID stay.
+    pub(crate) fn replace_object(&mut self, mut new: Object) -> Result<(), Error> {
+        let mut objects = self.package.root.resources.object.iter_mut();
+        let Some(object) = objects.find(|object| object.id == new.id) else {
+            return problem("an object is not there anymore");
+        };
+        new.uuid = object.uuid.clone();
+        let old = std::mem::replace(object, new);
+        self.undo.push(Box::new(move |package| {
+            let mut objects = package.root.resources.object.iter_mut();
+            if let Some(object) = objects.find(|object| object.id == old.id) {
+                *object = old;
+            }
+        }));
+        Ok(())
+    }
+
     pub(crate) fn push_resource<T: 'static>(
         &mut self,
         part: &Option<PathResource>,
@@ -1049,7 +1085,12 @@ impl Editor<'_> {
         Some(old)
     }
 
-    fn replace_image(&mut self, node: &NodeKey, name: &str, bytes: &[u8]) -> Result<(), Error> {
+    pub(crate) fn replace_image(
+        &mut self,
+        node: &NodeKey,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
         let resources = &self.model(&node.part)?.resources;
         let mut images = resources.displacement2d.iter();
         let mut textures = resources.texture2d.iter();
@@ -1078,14 +1119,7 @@ impl Editor<'_> {
         let Some(extension) = image_extension(bytes) else {
             return problem("the image has to be a PNG or JPEG file");
         };
-        let name = name.rsplit_once('.').map_or(name, |(name, _)| name);
-        let is_simple = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
-        let name: String = name
-            .chars()
-            .map(|c| if is_simple(c) { c } else { '_' })
-            .take(100)
-            .collect();
-        let name = if name.is_empty() { "image" } else { &name };
+        let name = simple_name(name);
         let path = PathResource::try_from(format!("/3D/Textures/{name}.{extension}"))
             .map_err(|error| Error::InvalidEdit(error.to_string()))?;
         let texture = new_texture(0, path.clone());
@@ -1490,6 +1524,19 @@ pub(crate) fn next_uuid(uuid: &UuidResource, number: u64) -> UuidResource {
     }
 }
 
+/// Returns the name of an image file without its extension, and without characters that are not allowed in a path.
+pub(crate) fn simple_name(name: &str) -> String {
+    let name = name.rsplit_once('.').map_or(name, |(name, _)| name);
+    let is_simple = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let name = name.chars().map(|c| if is_simple(c) { c } else { '_' });
+    let name: String = name.take(100).collect();
+    if name.is_empty() {
+        "image".into()
+    } else {
+        name
+    }
+}
+
 /// Returns the extension for the bytes of a PNG or JPEG file, or `None` for something else.
 pub(crate) fn image_extension(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
@@ -1506,7 +1553,7 @@ fn content_type(path: &PathResource) -> TextureContentType {
     }
 }
 
-fn new_texture(id: ResourceId, path: PathResource) -> Texture2D {
+pub(crate) fn new_texture(id: ResourceId, path: PathResource) -> Texture2D {
     Texture2D {
         id,
         contenttype: content_type(&path),

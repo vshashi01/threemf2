@@ -83,6 +83,9 @@
   <button id="export-file" type="button" title="Saves a 3MF file for slicers and other programs"><span>Export 3MF…</span><span>The finished file for slicers and other programs</span></button>
 </form>
 <form id="resource-menu" class="menu" popover aria-label="Resource">
+  <button type="button" value="use" title="Selects everything in the 3D view that uses it">Show where it is used</button>
+  <button type="button" value="replace" title="Takes a newer version of the file. Everything that you took from it is updated where it is used, and you are asked first if something does not match">Replace…</button>
+  <button type="button" value="unit" title="The file does not tell in which unit its sizes are">Change unit…</button>
   <button type="button" value="rename" title="Only changes the name in the list">Rename…</button>
   <button type="button" value="download" title="Saves the file unchanged">Download</button>
   <button type="button" value="remove" title="What you took from it stays">Remove</button>
@@ -147,8 +150,9 @@
     <section id="resource-panel" aria-label="Resources">
       <div>
         <button id="resources-toggle" aria-controls="resources" aria-expanded="true"><span aria-hidden="true"></span><b>Resources</b></button>
-        <button id="resource-add" title="Add&#10;Adds 3MF files to take objects from, or PNG and JPEG images for textures. Nothing uses them yet">+ Add</button>
-        <input id="resource-files" type="file" accept=".3mf,.png,.jpg,.jpeg" multiple hidden>
+        <button id="resource-add" title="Add&#10;Adds 3MF, STL or OBJ files to take objects from, or PNG and JPEG images for textures. Choose an OBJ file together with its materials and their images. Nothing uses them yet">+ Add</button>
+        <input id="resource-files" type="file" accept=".3mf,.stl,.obj,.mtl,.png,.jpg,.jpeg" multiple hidden>
+        <input id="replace-files" type="file" multiple hidden>
       </div>
       <ul id="resources"></ul>
     </section>
@@ -384,6 +388,29 @@
     <h2 id="rename-title">Rename resource</h2>
     <label>Name <input id="rename-name" type="text" required autocomplete="off" spellcheck="false"></label>
     <div class="actions"><button type="button" id="rename-cancel">Cancel</button><button value="save">Rename</button></div>
+  </form>
+</dialog>
+<dialog id="file-unit" class="question" aria-labelledby="file-unit-title">
+  <form method="dialog">
+    <h2 id="file-unit-title">Which unit do the sizes have?</h2>
+    <p>STL and OBJ files do not tell it: <span id="file-unit-names"></span></p>
+    <label>Unit <select id="file-unit-value">
+      <option value="micron">Micron (µm)</option>
+      <option value="millimeter">Millimeter (mm)</option>
+      <option value="centimeter">Centimeter (cm)</option>
+      <option value="inch">Inch (in)</option>
+      <option value="foot">Foot (ft)</option>
+      <option value="meter">Meter (m)</option>
+    </select></label>
+    <div class="actions"><button type="button" id="file-unit-cancel">Cancel</button><button value="save">OK</button></div>
+  </form>
+</dialog>
+<dialog id="replace-resource" class="question" aria-labelledby="replace-title">
+  <form method="dialog">
+    <h2 id="replace-title"></h2>
+    <p>Not everything matches:</p>
+    <ul id="replace-list"></ul>
+    <div class="actions"><button value="">Cancel</button><button value="save">Go on</button></div>
   </form>
 </dialog>
 <dialog id="keep-resources" class="question" aria-labelledby="keep-title">

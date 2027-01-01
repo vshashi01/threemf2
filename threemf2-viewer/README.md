@@ -297,7 +297,7 @@ What is used but missing is red, and so are links that lead in a circle. In Java
 
 ## Resources
 
-**Resources**, below the objects on the left, lists files to take something from. Add 3MF files and PNG or JPEG images with
+**Resources**, below the objects on the left, lists files to take something from. Add 3MF, STL and OBJ files and PNG or JPEG images with
 **+ Add**, or drop them on the panel, also several together. Nothing uses them until you do one of these:
 
 - **Look at it first**: click an object to see it on its own in the 3D view. The file does not change, and **Back** shows
@@ -312,10 +312,39 @@ What is used but missing is red, and so are links that lead in a circle. In Java
 An object that is "used" is in the file already. Adding it again makes another item of the same object, with the changes that
 were made to it. **Import** adds its file to the list as well.
 
-**⋯** renames a resource, downloads the unchanged file, or removes it. What was taken from it stays. All of this can be
-undone. Only projects keep the list, so saving as 3MF asks once whether to save a project instead.
+Pointing at **used** tells what uses an object, image or file, and a click selects it in the 3D view. An image counts as used
+wherever the same image is, also if it came with an object.
 
-In JavaScript, use `resources`, `addResource`, `renameResource`, `removeResource`, `resourceFile`, `resourceObjects`,
+**⋯** replaces or renames a resource, downloads the unchanged file, or removes it. What was taken from it stays. All of this
+can be undone.
+
+### STL and OBJ files
+
+These do not tell the unit of their sizes, so the page asks for it. **⋯** can change it later. Corners at the same position
+become one, and triangles without an area are left out.
+
+Choose an OBJ file together with its `.mtl` file and the images of that. Each `o` becomes an object, and if there are several,
+there is also an assembly with all of them in their places. Materials keep their name, color (`Kd`), opacity (`d` or `Tr`)
+and image (`map_Kd`, as PNG or JPEG). Groups, colors of corners, lines and everything else are not used. The page tells
+which files are missing.
+
+### Newer versions of a file
+
+**Replace** takes another version of a file. What was taken from it changes wherever it is used, and keeps its place. Objects
+are found by their name, or by their id if they have none. An assembly that is named after its OBJ file is found under the new
+file name as well. A file with a single object always replaces a single one. Objects
+that are the same in both files stay as they are, with all changes that were made to them. Others keep a name, part number or
+type that was changed, and a color that was given to an object without any.
+
+The page lists what does not match, and asks first:
+
+- Used objects that are missing in the new file. They stay as they are.
+- Objects that do not fit where they are used, such as an assembly that cuts a boolean shape. They stay as well.
+- Other changes that were made to an object, which its new version does not have.
+- Objects that are more than twice as large or small as before, which can mean another unit. Changing the unit does not ask this.
+- Images with other proportions. Only projects keep the list, so saving as 3MF asks once whether to save a project instead.
+
+In JavaScript, use `resources`, `addResource`, `companionsOf`, `checkReplacement`, `replaceResource`, `renameResource`, `removeResource`, `resourceFile`, `resourceObjects`,
 `useResource`, `useImage` and `resource` of the `Loader`. In Rust, use `Project` and `Content::from_import`.
 
 ## Save as 3MF
@@ -382,7 +411,8 @@ The history, the camera and what is hidden are not kept. In JavaScript, use `sav
 - `content.3mf`: the build and everything else that is worked on, as a normal 3MF file
 - `resources/`: the files to take something from, unchanged. The same file is only kept once
 
-Version 2 of the format added which objects were taken from a resource. Projects without that are still version 1, which older
+Version 2 of the format added which objects were taken from a resource, the unit of STL and OBJ files, and the other files
+that an OBJ file uses. Projects without that are still version 1, which older
 versions of the viewer can open.
 
 A project of a newer version, or with something unknown in `project.json`, is refused, because it would lose that when it is

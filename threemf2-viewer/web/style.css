@@ -222,7 +222,9 @@ label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 }
 .question { box-sizing: border-box; width: min(480px, calc(100vw - 32px)); padding: 18px 22px; color: inherit; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .question h2 { margin: 0; font-size: 17px; }
-#losses ul { margin: 10px 0 18px; padding-left: 20px; overflow-wrap: anywhere; }
+#file-unit label { display: grid; gap: 6px; margin: 14px 0 16px; }
+#file-unit span { overflow-wrap: anywhere; }
+:is(#losses, #replace-resource) ul { max-height: 50dvh; overflow: auto;  margin: 10px 0 18px; padding-left: 20px; overflow-wrap: anywhere; }
 #import-name { margin: 6px 0 12px; color: var(--muted); overflow-wrap: anywhere; }
 #import-list { max-height: min(340px, 45dvh); margin: 6px 0 12px; padding: 6px 10px; overflow: auto; list-style: none; border: 1px solid var(--line); border-radius: 5px; }
 #import-list label { display: block; padding: 3px 0; overflow-wrap: anywhere; }
@@ -364,6 +366,8 @@ body:not(.has-file) #tree-panel, .shows-layers #tree-panel { display: none; }
 #resources .name { padding: 4px; cursor: pointer; }
 #resources .row > button:last-child { min-width: 28px; }
 #resources img { display: block; max-width: 100%; max-height: 160px; margin: 2px 4px 6px; border-radius: 4px; }
+#resources .used { color: var(--muted); font-size: 12px; }
+#resources .used:hover { text-decoration: underline; }
 #resources .note { padding: 4px; color: var(--muted); }
 #tree-panel.receives-files #resource-panel, .drags-image #graph-area, .drags-resource :is(#graph-area, #view-area) { outline: 2px dashed var(--focus); outline-offset: -2px; }
 .row { display: flex; align-items: center; gap: 2px; border-radius: 6px; }

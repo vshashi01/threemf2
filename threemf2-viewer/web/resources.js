@@ -1,5 +1,7 @@
 // Lists the files to take objects from, next to the objects of the build.
 
+import { createUnit } from "./units.js";
+
 /// The type of what is dragged from the list, as browsers only drag something with data.
 const DRAG_TYPE = "application/x-threemf2-resource";
 
@@ -11,13 +13,17 @@ function formatSize(bytes) {
   return `${size.toLocaleString("en", { maximumFractionDigits: size < 10 ? 1 : 0 })} ${unit}`;
 }
 
+/// Returns the nodes `{ part, id }` in the opened file that come from a resource.
+export const usesOf = ({ copies, users }) => [...copies.map(({ copy }) => ({ part: undefined, id: copy })), ...users];
+
 const create = (tag, values) => Object.assign(document.createElement(tag), values);
 
 /// Shows resources as returned by the `Loader` in a list. `read` gets the id of one and returns a promise with its objects,
 /// and `readImage` with the bytes of an image. `use` and `preview` get `{ id, index, name, file, copy }` of an object, where
 /// `copy` is its id in the opened file if it was taken before. `use` also gets images as `{ id, name, isImage }`. `openMenu`
-/// gets a resource and the button of its menu.
-export function createResources(list, { read, readImage, use, preview, openMenu }) {
+/// gets a resource and the button of its menu. `showUse` gets the nodes `{ part, id }` of something that is used, and its
+/// name. `describeUse` returns a text about them.
+export function createResources(list, { read, readImage, use, preview, openMenu, showUse, describeUse }) {
   let resources = [];
   // The objects of those that were opened, or the address of the image. They never change
   let objects = new Map();
@@ -25,6 +31,17 @@ export function createResources(list, { read, readImage, use, preview, openMenu 
   // What is shown in the 3D view as `id:index`
   let marked;
   let dragged;
+
+  /// Returns a button that shows where nodes are used.
+  function createUsed(name, nodes) {
+    const button = create("button", { className: "used", textContent: "used", ariaLabel: `Show where ${name} is used` });
+    // Only when it is needed, as others can change what uses them
+    const describe = () => (button.title = `${describeUse(nodes)}\nClick to select it`);
+    button.addEventListener("pointerenter", describe);
+    button.addEventListener("focus", describe);
+    button.addEventListener("click", () => showUse(nodes, name));
+    return button;
+  }
 
   function makeDraggable(row, what) {
     row.draggable = true;
@@ -64,9 +81,7 @@ export function createResources(list, { read, readImage, use, preview, openMenu 
     title.addEventListener("dblclick", () => use(object));
     title.addEventListener("keydown", press);
     row.append(title);
-    if (copy !== undefined) {
-      row.append(create("small", { className: "used", textContent: "used", title: "It is in the file already" }));
-    }
+    if (copy !== undefined) row.append(createUsed(name, [{ part: undefined, id: copy }]));
     const add = create("button", {
       textContent: "+",
       ariaLabel: `Add ${name} to the build`,
@@ -84,7 +99,8 @@ export function createResources(list, { read, readImage, use, preview, openMenu 
   }
 
   function createResource(resource) {
-    const { id, name, size, isImage } = resource;
+    const { id, name, size, unit } = resource;
+    const isImage = resource.format === "image";
     const inside = isImage ? "the image" : "its objects";
     const isOpen = opened.has(id);
     const entry = document.createElement("li");
@@ -107,11 +123,14 @@ export function createResources(list, { read, readImage, use, preview, openMenu 
       title: `${name}\n${isOpen ? "Hides" : "Shows"} ${inside}${isImage ? ". Drag it into the Nodes view to use it" : ""}`,
     });
     title.addEventListener("click", toggle);
-    title.append(create("small", { textContent: ` ${formatSize(size)}` }));
-    const menu = create("button", { textContent: "⋯", ariaLabel: `More for ${name}`, title: "Rename, download or remove" });
+    const symbol = unit ? `, ${createUnit(unit).symbol}` : "";
+    title.append(create("small", { textContent: ` ${formatSize(size)}${symbol}` }));
+    const menu = create("button", { textContent: "⋯", ariaLabel: `More for ${name}`, title: "Replace, rename, download or remove" });
     menu.setAttribute("aria-haspopup", "menu");
     menu.addEventListener("click", () => openMenu(resource, menu));
     row.append(arrow, title, menu);
+    const nodes = usesOf(resource);
+    if (nodes.length > 0) menu.before(createUsed(name, nodes));
     if (isImage) {
       const image = { id, name, isImage };
       const add = create("button", { textContent: "+", ariaLabel: `Add ${name} as a texture`, title: "Adds it to the Nodes view as a texture" });
@@ -139,6 +158,8 @@ export function createResources(list, { read, readImage, use, preview, openMenu 
     if (reading.has(id)) return;
     reading.add(id);
     const current = objects;
+    const versionOf = () => resources.find((resource) => resource.id === id)?.version;
+    const version = versionOf();
     let result;
     try {
       result = isImage ? { url: URL.createObjectURL(new Blob([await readImage(id)])) } : await read(id);
@@ -146,8 +167,8 @@ export function createResources(list, { read, readImage, use, preview, openMenu 
       result = `It cannot be read: ${error.message ?? error}`;
     }
     reading.delete(id);
-    // Another file was opened in the meantime
-    if (objects !== current) {
+    // Another file was opened in the meantime, or this one was replaced
+    if (objects !== current || versionOf() !== version) {
       forget(result);
       return update();
     }
@@ -160,7 +181,7 @@ export function createResources(list, { read, readImage, use, preview, openMenu 
     const focused = [...list.querySelectorAll("button, [tabindex]")].indexOf(document.activeElement);
     list.replaceChildren(...resources.map(createResource));
     if (resources.length === 0) {
-      list.append(create("li", { className: "note", textContent: "Add 3MF files to take objects from, or images for textures. You can also drop them here." }));
+      list.append(create("li", { className: "note", textContent: "Add 3MF, STL or OBJ files to take objects from, or images for textures. You can also drop them here." }));
     }
     list.scrollTop = scrollTop;
     if (focused >= 0) list.querySelectorAll("button, [tabindex]")[focused]?.focus({ preventScroll: true });
@@ -169,7 +190,7 @@ export function createResources(list, { read, readImage, use, preview, openMenu 
   return {
     /// `isNew` is for those of another file. With `opensNew`, resources that were not there are opened.
     show(others, { isNew = false, opensNew = false } = {}) {
-      const before = new Set(resources.map(({ id }) => id));
+      const before = new Map(resources.map(({ id, version }) => [id, version]));
       resources = others;
       if (isNew) {
         objects.forEach(forget);
@@ -177,14 +198,14 @@ export function createResources(list, { read, readImage, use, preview, openMenu 
         opened = new Set();
         reading.clear();
       }
-      const ids = new Set(resources.map(({ id }) => id));
-      // An id can be used for another file after an undo
-      for (const id of before) {
-        if (ids.has(id)) continue;
+      const ids = new Map(resources.map(({ id, version }) => [id, version]));
+      // An id can be used for another file after an undo, or for another version
+      for (const [id, version] of before) {
+        if (ids.get(id) === version) continue;
         forget(objects.get(id));
         objects.delete(id);
       }
-      if (opensNew) for (const id of ids) if (!before.has(id)) opened.add(id);
+      if (opensNew) for (const id of ids.keys()) if (!before.has(id)) opened.add(id);
       update();
     },
     /// Marks what is shown in the 3D view, or nothing.

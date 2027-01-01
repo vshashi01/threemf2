@@ -72,7 +72,7 @@ pub fn import_objects(
         undo: Vec::new(),
         uuid,
     };
-    match import(&mut editor, source, objects, known, items) {
+    match import(&mut editor, source, objects, known, &[], items) {
         Ok((item_count, copies)) => Ok(Imported {
             undo: Undo(editor.undo),
             item_count,
@@ -82,14 +82,16 @@ pub fn import_objects(
     }
 }
 
-fn import(
+/// The same as [`import_objects`]. The copies in `replaced` get the data that they have now in the other package.
+pub(crate) fn import(
     editor: &mut Editor,
     source: &ThreemfPackage,
     objects: &[NodeKey],
     known: &[ObjectCopy],
+    replaced: &[ObjectCopy],
     new_items: ImportItems,
 ) -> Result<(usize, Vec<ObjectCopy>), Error> {
-    if objects.is_empty() {
+    if objects.is_empty() && replaced.is_empty() {
         return problem("nothing was chosen");
     }
     let unit = |package: &ThreemfPackage| millimeters(package.root.unit.as_ref());
@@ -108,7 +110,11 @@ fn import(
         images: HashMap::new(),
         has_uuids,
         uuid_count: 0,
+        replaced: replaced.iter().map(|object| object.copy).collect(),
     };
+    for ObjectCopy { part, id, copy } in replaced {
+        importer.open.push_back((part.clone(), *id, *copy));
+    }
     for NodeKey { part, id } in objects {
         importer.new_id(part.as_ref(), None, id.unwrap_or_default());
     }
@@ -176,6 +182,8 @@ struct Importer<'a, 'b> {
     target_unit: f64,
     has_uuids: bool,
     uuid_count: u64,
+    /// The ids of objects that are there already, and get other data.
+    replaced: HashSet<ResourceId>,
 }
 
 impl Importer<'_, '_> {
@@ -239,6 +247,9 @@ impl Importer<'_, '_> {
         }
         copy!(object, |object| {
             self.change_object(part, &mut object, scale)?;
+            if self.replaced.contains(&new_id) {
+                return self.editor.replace_object(object);
+            }
         });
         copy!(basematerials, |group| {});
         copy!(colorgroup, |group| {});
