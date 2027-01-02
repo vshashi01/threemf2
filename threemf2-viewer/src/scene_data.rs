@@ -20,9 +20,9 @@ use threemf2_thumbnail::parts::{
 use threemf2_thumbnail::{BeamLatticeSurface, ImplicitSurface, Rgba, Scene};
 
 use crate::Error;
+use crate::cache::SceneCache;
 use crate::camera::{Camera, axes};
 use crate::displacement::{Shell, Wall, height_map_words, mesh_shells, shells};
-use crate::open_edges::open_edges;
 use crate::surface::ShaderSurface;
 use crate::transfer::transfer_struct;
 use crate::tree::ObjectTree;
@@ -196,6 +196,14 @@ impl SceneBounds {
 impl SceneData {
     /// Prepares a scene, together with surfaces that run on the GPU.
     pub fn new(scene: &Scene, surfaces: &[ShaderSurface]) -> Result<Self, Error> {
+        Self::with_cache(scene, surfaces, &SceneCache::default())
+    }
+
+    pub(crate) fn with_cache(
+        scene: &Scene,
+        surfaces: &[ShaderSurface],
+        cache: &SceneCache,
+    ) -> Result<Self, Error> {
         if !scene.implicits().is_empty() {
             return Err(Error::RustSurface);
         }
@@ -210,7 +218,10 @@ impl SceneData {
             })
             .collect();
         let solid_shells = solid_shells(scene);
-        let (center, bounds) = measure(scene, surfaces, &shells, &solid_shells)?;
+        let prepared = meshes.iter().map(|(mesh, _)| cache.mesh(mesh));
+        let prepared = prepared.collect::<Result<Vec<_>, _>>()?;
+        let trees = Vec::from_iter(prepared.iter().map(|mesh| &*mesh.triangles));
+        let (center, bounds) = measure(scene, surfaces, &trees, &shells, &solid_shells)?;
         let mut packer = Packer {
             words: Vec::new(),
             world: DMat4::from_translation(-center.as_dvec3()),
@@ -260,19 +271,19 @@ impl SceneData {
             problems: Vec::new(),
         };
 
-        for ((mesh, entries), shells) in meshes.iter().zip(&shells) {
+        for (((_, entries), prepared), shells) in meshes.iter().zip(&prepared).zip(&shells) {
             // The section view needs the tree to find the inside
-            let tree = TriangleTree::new(mesh)?;
+            let tree = &*prepared.triangles;
             let count = tree.order().len();
             let draw = draw(entries.len(), count);
             let local = Local::new(tree.tree().bounds());
-            let [triangles, nodes] = packer.tree(&tree, &local);
+            let [triangles, nodes] = packer.tree(tree, &local);
             // Nothing is wrong with open edges of walls
-            let mut edges = Vec::new();
+            let mut edges: &[_] = &[];
             if entries.iter().any(|entry| !data.tree.is_open(entry.node)) {
-                edges = open_edges(mesh);
+                edges = prepared.open_edges();
             }
-            let edge_position = packer.edges(&edges, &local);
+            let edge_position = packer.edges(edges, &local);
             if !edges.is_empty() {
                 data.open_edges.push(Draw {
                     count: edges.len() as u32,
@@ -283,7 +294,7 @@ impl SceneData {
             if let Some(displacement) = entries.first().and_then(|e| e.displacement.as_deref())
                 && !shells.is_empty()
             {
-                displaced = packer.displaced(displacement, shells, &tree, &local);
+                displaced = packer.displaced(displacement, shells, tree, &local);
                 data.displaced.push(Draw {
                     count: shells.len() as u32,
                     ..draw
@@ -293,7 +304,7 @@ impl SceneData {
                 if !data.tree.is_open(entry.node) {
                     data.tree.set_open_edges(entry.node, edges.len());
                 }
-                let paint = packer.mesh_paint(entry.paint.as_deref(), &tree, count);
+                let paint = packer.mesh_paint(entry.paint.as_deref(), tree, count);
                 let mut record = packer.record(&entry.transform, &local, entry.color);
                 record.data = triangles;
                 record.nodes = nodes;
@@ -302,7 +313,7 @@ impl SceneData {
                 record.displaced = displaced;
                 record.node = entry.node as u32;
                 let transform = packer.world * entry.transform.as_dmat4();
-                packer.add_box(record.node, mesh_bounds(&tree, &transform));
+                packer.add_box(record.node, mesh_bounds(tree, &transform));
                 packer.write(object, &record);
             }
             data.meshes.push(draw);
@@ -510,6 +521,7 @@ fn solid_bounds(solid: &BooleanSolid, transform: &Mat4, shells: &SolidShells) ->
 fn measure(
     scene: &Scene,
     surfaces: &[ShaderSurface],
+    trees: &[&TriangleTree],
     shells: &[Vec<Shell>],
     solid_shells: &SolidShells,
 ) -> Result<(Vec3, SceneBounds), Error> {
@@ -521,7 +533,7 @@ fn measure(
         .map(|((_, entries), shells)| (entries, shells.iter().flat_map(Shell::reach).collect()))
         .collect();
     let along = |transform: &Mat4| -> Result<Aabb, Error> {
-        let bounds = scene.bounding_box(transform)?;
+        let bounds = scene.bounding_box(transform, trees)?;
         let mut bounds = Aabb {
             min: bounds.min,
             max: bounds.max,
@@ -1345,24 +1357,7 @@ impl Packer {
 /// Returns a box around an object or part, in the coordinates that it is placed in.
 /// Returns the exact box around a mesh.
 fn mesh_bounds(mesh: &TriangleTree, transform: &DMat4) -> Aabb {
-    let bounds = mesh.tree().bounds();
-    if !(bounds.min.is_finite() && bounds.max.is_finite()) {
-        return Aabb::EMPTY;
-    }
-    // A box stays exact unless it is turned or skewed
-    let columns = [transform.x_axis, transform.y_axis, transform.z_axis];
-    let is_along_axes = |column: &glam::DVec4| {
-        let values = column.truncate().to_array();
-        values.iter().filter(|value| **value != 0.0).count() <= 1
-    };
-    if columns.iter().all(is_along_axes) {
-        return outer_bounds(&Record::new(*transform, &bounds));
-    }
-    let mut placed = Aabb::EMPTY;
-    for corner in mesh.triangles().iter().flatten() {
-        placed.include(transform.transform_point3(corner.as_dvec3()).as_vec3());
-    }
-    placed
+    to_aabb(&mesh.bounding_box(transform))
 }
 
 /// Returns a box around a beam lattice. It is exact unless the lattice is cut or has flat ends.

@@ -29,6 +29,10 @@ use crate::triangles::{MeshDistance, TriangleTree};
 /// use up the stack.
 const MAX_NESTING: usize = 256;
 
+/// Returns the triangles of a mesh, which may be known from before.
+#[cfg(feature = "scene-parts")]
+pub type TreeSource<'a> = &'a dyn Fn(&Mesh) -> Result<Arc<TriangleTree>, Error>;
+
 /// The mesh of an object, or one that was made from it.
 #[derive(Debug, Clone)]
 pub enum SceneMesh<'a> {
@@ -156,7 +160,7 @@ impl<'a> Scene<'a> {
     /// Fails if they refer to an object in another model part (Production extension). Use
     /// [`Self::from_package`] for those.
     pub fn from_model(model: &'a Model) -> Result<Self, Error> {
-        Self::collect(model, None)
+        Self::collect(Collector::new(model, None))
     }
 
     /// Creates a scene with everything the build items of the package refer to, in all of its
@@ -164,7 +168,19 @@ impl<'a> Scene<'a> {
     ///
     /// The package has to be read with its sub models.
     pub fn from_package(package: &'a ThreemfPackage) -> Result<Self, Error> {
-        Self::collect(&package.root, Some(package))
+        Self::collect(Collector::new(&package.root, Some(package)))
+    }
+
+    /// Creates the same scene as [`Self::from_package`], with the triangles of boolean shapes and clipping meshes from
+    /// `trees`.
+    #[cfg(feature = "scene-parts")]
+    pub fn from_package_with(
+        package: &'a ThreemfPackage,
+        trees: TreeSource<'a>,
+    ) -> Result<Self, Error> {
+        let mut collector = Collector::new(&package.root, Some(package));
+        collector.tree_source = Some(trees);
+        Self::collect(collector)
     }
 
     /// Creates a scene with the data of a single object as it is stored, in its own coordinates.
@@ -195,11 +211,10 @@ impl<'a> Scene<'a> {
         Ok(scene)
     }
 
-    fn collect(root: &'a Model, package: Option<&'a ThreemfPackage>) -> Result<Self, Error> {
+    fn collect(mut collector: Collector<'a>) -> Result<Self, Error> {
         let mut scene = Self::new();
-        let mut collector = Collector::new(root, package);
 
-        for item in &root.build.item {
+        for item in &collector.root.build.item {
             let transform = to_mat4(item.transform.as_ref());
             let key = collector.resolve(None, item.path.as_ref(), item.objectid)?;
             collector.collect_object(&mut scene, key, NodeRole::Item, transform)?;
@@ -327,10 +342,22 @@ impl<'a> Scene<'a> {
         &self.nodes
     }
 
-    /// Returns a box around everything in the scene, after applying `transform`.
+    /// Returns a box around everything in the scene, after applying `transform`. `trees` are those of the
+    /// [`Self::meshes`], in the same order.
     #[cfg(feature = "scene-parts")]
-    pub fn bounding_box(&self, transform: &glam::Mat4) -> Result<crate::bbox::BoundingBox, Error> {
-        crate::ThumbnailGenerator::default().calculate_bounding_box(self, transform)
+    pub fn bounding_box(
+        &self,
+        transform: &glam::Mat4,
+        trees: &[&TriangleTree],
+    ) -> Result<crate::bbox::BoundingBox, Error> {
+        let mut bounds = crate::thumbnail_generator::bounding_box_without_meshes(self, transform)?;
+        for ((_, entries), tree) in self.mesh_copies().into_iter().zip(trees) {
+            for entry in entries {
+                let transform = *transform * entry.transform;
+                bounds.unite(&tree.bounding_box(&transform.as_dmat4()));
+            }
+        }
+        Ok(bounds)
     }
 
     /// Returns true if there is nothing in the scene.
@@ -397,6 +424,8 @@ struct Collector<'a> {
     lattices: HashMap<ObjectKey<'a>, Lattice>,
     /// The triangles by their object.
     trees: HashMap<ObjectKey<'a>, Arc<TriangleTree>>,
+    #[cfg(feature = "scene-parts")]
+    tree_source: Option<TreeSource<'a>>,
     /// The boolean shapes by their object.
     booleans: HashMap<ObjectKey<'a>, Arc<BooleanSolid>>,
     /// The meshes made from displacement meshes, by their object.
@@ -423,6 +452,8 @@ impl<'a> Collector<'a> {
             paints: HashMap::new(),
             lattices: HashMap::new(),
             trees: HashMap::new(),
+            #[cfg(feature = "scene-parts")]
+            tree_source: None,
             booleans: HashMap::new(),
             undisplaced: HashMap::new(),
             #[cfg(feature = "scene-parts")]
@@ -812,7 +843,14 @@ impl<'a> Collector<'a> {
         if let Some(tree) = self.trees.get(&key) {
             return Ok(tree.clone());
         }
-        let tree = Arc::new(TriangleTree::new(mesh)?);
+        #[cfg(feature = "scene-parts")]
+        let known = self.tree_source.map(|trees| trees(mesh)).transpose()?;
+        #[cfg(not(feature = "scene-parts"))]
+        let known = None;
+        let tree = match known {
+            Some(tree) => tree,
+            None => Arc::new(TriangleTree::new(mesh)?),
+        };
         self.trees.insert(key, tree.clone());
         Ok(tree)
     }

@@ -3,11 +3,12 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use glam::{DVec2, DVec3, Vec3};
+use glam::{DMat3, DMat4, DVec2, DVec3, Vec3};
 use threemf2::model::domain::mesh::Mesh;
 use threemf2::package::Error;
 
-use crate::bvh::{Aabb, Bvh};
+use crate::bbox::BoundingBox;
+use crate::bvh::{Aabb, Bvh, Node};
 use crate::implicit::{Bounds, ImplicitSurface};
 use crate::materials::MeshPaint;
 use crate::ray::Ray;
@@ -90,6 +91,69 @@ impl TriangleTree {
     /// Returns the position in the mesh of each of the [`Self::triangles`].
     pub fn order(&self) -> &[u32] {
         &self.order
+    }
+
+    /// Returns the box around the transformed triangles, without looking at all of them.
+    pub fn bounding_box(&self, transform: &DMat4) -> BoundingBox {
+        let nodes = self.tree.nodes();
+        let (mut min, mut max) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
+        if self.triangles.is_empty() {
+            return BoundingBox::default();
+        }
+
+        let matrix = DMat3::from_mat4(*transform);
+        let size = matrix.abs();
+        let reach = |node: &Node| {
+            let (min, max) = (node.bounds.min.as_dvec3(), node.bounds.max.as_dvec3());
+            let center = transform.transform_point3((min + max) * 0.5);
+            let half = size * ((max - min) * 0.5);
+            (center - half, center + half)
+        };
+        let include = |node: &Node, min: &mut DVec3, max: &mut DVec3| {
+            let first = node.first as usize;
+            for corner in self.triangles[first..first + node.count as usize].as_flattened() {
+                let corner = transform.transform_point3(corner.as_dvec3());
+                *min = min.min(corner);
+                *max = max.max(corner);
+            }
+        };
+
+        // Triangles that are far out in every direction, so that most others can be left out below
+        for axis in 0..3 {
+            for sign in [-1.0, 1.0] {
+                let mut node = &nodes[0];
+                while node.count == 0 {
+                    let [a, b] = [0, 1].map(|i| &nodes[node.first as usize + i]);
+                    let far = |node: &Node| {
+                        let (min, max) = reach(node);
+                        if sign < 0.0 { -min[axis] } else { max[axis] }
+                    };
+                    node = if far(a) > far(b) { a } else { b };
+                }
+                include(node, &mut min, &mut max);
+            }
+        }
+
+        // Less than the precision of the result
+        let (low, high) = reach(&nodes[0]);
+        let margin = low.abs().max(high.abs()) * 1e-9;
+        let mut open = vec![0];
+        while let Some(index) = open.pop() {
+            let node = &nodes[index];
+            let (low, high) = reach(node);
+            if !(low.cmplt(min - margin).any() || high.cmpgt(max + margin).any()) {
+                continue;
+            }
+            if node.count == 0 {
+                open.extend([node.first as usize, node.first as usize + 1]);
+            } else {
+                include(node, &mut min, &mut max);
+            }
+        }
+        BoundingBox {
+            min: min.as_vec3(),
+            max: max.as_vec3(),
+        }
     }
 
     /// Returns the outward normal of a triangle, not normalized.
@@ -343,6 +407,41 @@ mod tests {
             // Inside out, which encloses nothing according to the fill rule
             inverted(shell(-1.0, 1.0)),
         ]
+    }
+
+    #[test]
+    fn test_bounding_box_is_around_all_triangles() {
+        let mut random = Random::new();
+        let unit = Bounds::new([-1.0; 3], [1.0; 3]);
+        for polyhedron in surfaces() {
+            let tree = TriangleTree::new(&polyhedron.mesh()).unwrap();
+            for i in 0..200 {
+                let [x, y, z, offset] = std::array::from_fn(|_| random.point(&unit, 0.0));
+                // Also mirrored and skewed ones, and those that leave the sides along the axes
+                let matrix = match i {
+                    0 => DMat3::IDENTITY,
+                    1 => DMat3::from_rotation_z(std::f64::consts::FRAC_PI_2),
+                    _ => DMat3::from_cols(x, y, z),
+                };
+                let transform = DMat4::from_translation(offset * 50.0) * DMat4::from_mat3(matrix);
+                let mut expected = BoundingBox::default();
+                for corner in tree.triangles().iter().flatten() {
+                    let corner = transform.transform_point3(corner.as_dvec3());
+                    expected.expand_to_include(&corner.as_vec3());
+                }
+                let actual = tree.bounding_box(&transform);
+                assert!(
+                    actual.min.abs_diff_eq(expected.min, 1e-5),
+                    "{actual:?} {expected:?}"
+                );
+                assert!(
+                    actual.max.abs_diff_eq(expected.max, 1e-5),
+                    "{actual:?} {expected:?}"
+                );
+            }
+        }
+        let empty = TriangleTree::new(&joined(&[]).mesh()).unwrap();
+        assert!(empty.bounding_box(&DMat4::IDENTITY).is_empty());
     }
 
     #[test]

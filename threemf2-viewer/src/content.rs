@@ -1,5 +1,6 @@
 //! What to show of a file, prepared without a GPU.
 
+use threemf2::model::domain::mesh::Mesh;
 use threemf2::model::domain::model::Unit;
 use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::Scene;
@@ -8,8 +9,8 @@ use crate::gizmo::node_places;
 use crate::objects::metadata_entries;
 use crate::transfer::{Transfer, transfer_struct};
 use crate::{
-    Error, ImportItems, LayerData, NodeKey, NodePlace, NodeRole, ObjectInfo, ObjectTree, SceneData,
-    empty_package, import_objects, list_objects,
+    Error, ImportItems, LayerData, NodeKey, NodePlace, NodeRole, ObjectInfo, ObjectTree,
+    SceneCache, SceneData, empty_package, import_objects, list_objects,
 };
 
 /// Something to show of a file. It does not need the file anymore.
@@ -57,14 +58,32 @@ transfer_struct!(NodeDetails {
 impl Content {
     /// Prepares the final result: everything in the build, placed, clipped and with boolean operations done.
     pub fn from_build(package: &ThreemfPackage) -> Result<Self, Error> {
-        let data = SceneData::new(&Scene::from_package(package)?, &[])?;
+        Self::from_build_with(package, &SceneCache::default())
+    }
+
+    /// Does the same as [`Self::from_build`], but is much faster for meshes that are in the cache from before.
+    pub fn from_build_with(package: &ThreemfPackage, cache: &SceneCache) -> Result<Self, Error> {
+        let trees = |mesh: &Mesh| Ok(cache.mesh(mesh)?.triangles);
+        let scene = Scene::from_package_with(package, &trees)?;
+        let data = SceneData::with_cache(&scene, &[], cache)?;
+        cache.finish_scene();
         let details = node_details(package, data.tree(), true);
         Ok(Self::new(package, Shown::Scene(data), false, details))
     }
 
     /// Prepares the data of an object as it is stored, see [`ObjectInfo::scene`].
     pub fn from_object(package: &ThreemfPackage, object: &ObjectInfo) -> Result<Self, Error> {
-        let data = SceneData::new(&object.scene(package)?, &[])?;
+        Self::from_object_with(package, object, &SceneCache::default())
+    }
+
+    /// Does the same as [`Self::from_object`] with a cache, see [`Self::from_build_with`].
+    pub fn from_object_with(
+        package: &ThreemfPackage,
+        object: &ObjectInfo,
+        cache: &SceneCache,
+    ) -> Result<Self, Error> {
+        let data = SceneData::with_cache(&object.scene(package)?, &[], cache)?;
+        cache.finish_scene();
         let details = node_details(package, data.tree(), false);
         Ok(Self::new(package, Shown::Scene(data), true, details))
     }
@@ -75,6 +94,16 @@ impl Content {
         source: &ThreemfPackage,
         object: &ObjectInfo,
         unit: Unit,
+    ) -> Result<Self, Error> {
+        Self::from_import_with(source, object, unit, &SceneCache::default())
+    }
+
+    /// Does the same as [`Self::from_import`] with a cache, see [`Self::from_build_with`].
+    pub fn from_import_with(
+        source: &ThreemfPackage,
+        object: &ObjectInfo,
+        unit: Unit,
+        cache: &SceneCache,
     ) -> Result<Self, Error> {
         let key = NodeKey {
             part: object.part.clone(),
@@ -87,7 +116,7 @@ impl Content {
         let id = copy.map(|copy| copy.copy);
         let mut objects = list_objects(&package).into_iter();
         let object = objects.find(|object| Some(object.id) == id);
-        let mut content = Self::from_object(&package, &object.ok_or(Error::Empty)?)?;
+        let mut content = Self::from_object_with(&package, &object.ok_or(Error::Empty)?, cache)?;
         for details in &mut content.details {
             details.place = None;
         }

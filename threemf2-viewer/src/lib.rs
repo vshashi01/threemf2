@@ -6,6 +6,7 @@
 //!
 //! [`LayerData`] shows the slices or toolpaths of a file instead, layer by layer.
 
+mod cache;
 mod camera;
 mod change;
 mod content;
@@ -37,6 +38,7 @@ mod units;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
+pub use cache::SceneCache;
 pub use camera::Camera;
 pub use change::{Change, LinkKey, NewNode, NodeKey, Undo, apply_change};
 pub use content::{Content, NodeDetails, Shown};

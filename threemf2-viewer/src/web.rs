@@ -24,7 +24,7 @@ use crate::{
     ImportItems, LayerKind, LineColors, LinkKey, NewNode, NodeDetails, NodeKey, NodePlace,
     NodeRole, ObjectInfo, ObjectKind, ObjectTree, Platform, PlatformOrigin, PlatformShape, Project,
     ProjectResource, Renderer, Replacement, ResourceFile, ResourceFormat, SceneBounds, SceneBox,
-    SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface, Shown, Undo,
+    SceneCache, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface, Shown, Undo,
     apply_change, center_to_move, empty_package, has_slices, has_toolpaths, list_companions,
     list_losses, list_objects, list_problems, places_to_move, request_device, rotation,
     save_package,
@@ -1184,6 +1184,8 @@ pub struct Loader {
     undo: Vec<(Undo, Resources)>,
     /// The bytes and package of the resource that was read last, as it is often needed again.
     opened: Option<(FileState, Arc<ThreemfPackage>)>,
+    /// Makes preparing the scene again much faster after a change.
+    cache: SceneCache,
 }
 
 /// What the package of a resource depends on.
@@ -1304,6 +1306,7 @@ impl Loader {
             is_project,
             undo: Vec::new(),
             opened: None,
+            cache: SceneCache::default(),
         })
     }
 
@@ -1956,16 +1959,20 @@ impl Loader {
 
     /// Prepares the final result: everything in the build, placed, clipped and with boolean operations done.
     pub fn build(&self) -> Result<js_sys::Object, JsValue> {
-        Ok(content_object(Content::from_build(&self.project.content)?))
+        Ok(content_object(Content::from_build_with(
+            &self.project.content,
+            &self.cache,
+        )?))
     }
 
     /// Prepares the data of an object as it is stored: in its own coordinates, without clipping and with all
     /// parts of boolean shapes. `index` is its position in `objects`.
     pub fn object(&self, index: usize) -> Result<js_sys::Object, JsValue> {
         let object = self.objects.get(index).ok_or(Error::Empty)?;
-        Ok(content_object(Content::from_object(
+        Ok(content_object(Content::from_object_with(
             &self.project.content,
             object,
+            &self.cache,
         )?))
     }
 
@@ -1977,7 +1984,12 @@ impl Loader {
         let object = objects.get(index).ok_or(Error::Empty)?;
         let unit = self.project.content.root.unit.clone();
         let unit = unit.unwrap_or(Unit::Millimeter);
-        Ok(content_object(Content::from_import(&source, object, unit)?))
+        Ok(content_object(Content::from_import_with(
+            &source,
+            object,
+            unit,
+            &self.cache,
+        )?))
     }
 
     /// Prepares the slices of everything in the build. There is no tree for them, and nothing to select.
