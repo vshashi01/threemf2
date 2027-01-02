@@ -3,13 +3,15 @@
 use pretty_assertions::assert_eq;
 use threemf2::model::builder::ModelBuilder;
 use threemf2::model::domain::material::TextureContentType;
+use threemf2::model::domain::mesh::Vertex;
 use threemf2::model::domain::model::Unit;
+use threemf2::model::domain::object::ObjectKind;
 use threemf2::model::domain::types::{OptionalResourceId, OptionalResourceIndex};
 use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2::package::domain::relationship::{Relationship, RelationshipType, Relationships};
 use threemf2::threemf_namespaces::ThreemfNamespace;
-use threemf2_viewer::{Content, Error, Shown, list_objects, list_problems};
+use threemf2_viewer::{Content, Error, SceneCache, Shown, list_objects, list_problems};
 
 const BROKEN: &str = "/3D/Textures/broken.png";
 const MISSING: &str = "/3D/Textures/missing.png";
@@ -151,6 +153,49 @@ fn assert_same_after_transfer(content: impl Fn() -> Result<Content, Error>) {
 
     assert!(Content::from_parts(&bytes[..bytes.len() - 1], words.clone()).is_none());
     assert!(Content::from_parts(&[&bytes[..], &[0]].concat(), words).is_none());
+}
+
+#[test]
+fn test_cached_meshes_change_nothing() {
+    let cache = SceneCache::default();
+    for name in [
+        "mesh-composedpart-beamlattice",
+        "mesh-booleans-operations-material",
+        "mgx-core-prod-beamlattice-material-displacement-mesh",
+    ] {
+        let path = format!(
+            "{}/../threemf2/tests/data/{name}.3mf",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let file = std::fs::File::open(path).unwrap();
+        let mut package = ThreemfPackage::from_reader(file, true).unwrap();
+        let assert_same = |package: &ThreemfPackage| {
+            let expected = Content::from_build(package).unwrap().into_parts();
+            // The second time, everything is in the cache
+            for _ in 0..2 {
+                let content = Content::from_build_with(package, &cache).unwrap();
+                assert!(content.into_parts() == expected, "{name}");
+            }
+            for object in list_objects(package) {
+                let expected = Content::from_object(package, &object).unwrap();
+                let content = Content::from_object_with(package, &object, &cache).unwrap();
+                assert!(content.into_parts() == expected.into_parts(), "{object}");
+            }
+        };
+        assert_same(&package);
+
+        // The same mesh in memory, with another shape
+        let models = std::iter::once(&mut package.root).chain(package.sub_models.values_mut());
+        let objects = models.flat_map(|model| &mut model.resources.object);
+        for object in objects {
+            if let Some(ObjectKind::Mesh(mesh)) = &mut object.kind
+                && let Some(vertex) = mesh.vertices.vertex.first_mut()
+            {
+                *vertex = Vertex::new(vertex.x.value() + 0.5, vertex.y.value(), vertex.z.value());
+            }
+        }
+        assert_same(&package);
+    }
 }
 
 #[test]

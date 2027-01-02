@@ -20,9 +20,9 @@ use threemf2_thumbnail::parts::{
 use threemf2_thumbnail::{BeamLatticeSurface, ImplicitSurface, Rgba, Scene};
 
 use crate::Error;
+use crate::cache::SceneCache;
 use crate::camera::{Camera, axes};
 use crate::displacement::{Shell, Wall, height_map_words, mesh_shells, shells};
-use crate::open_edges::open_edges;
 use crate::surface::ShaderSurface;
 use crate::transfer::transfer_struct;
 use crate::tree::ObjectTree;
@@ -196,6 +196,14 @@ impl SceneBounds {
 impl SceneData {
     /// Prepares a scene, together with surfaces that run on the GPU.
     pub fn new(scene: &Scene, surfaces: &[ShaderSurface]) -> Result<Self, Error> {
+        Self::with_cache(scene, surfaces, &SceneCache::default())
+    }
+
+    pub(crate) fn with_cache(
+        scene: &Scene,
+        surfaces: &[ShaderSurface],
+        cache: &SceneCache,
+    ) -> Result<Self, Error> {
         if !scene.implicits().is_empty() {
             return Err(Error::RustSurface);
         }
@@ -262,17 +270,18 @@ impl SceneData {
 
         for ((mesh, entries), shells) in meshes.iter().zip(&shells) {
             // The section view needs the tree to find the inside
-            let tree = TriangleTree::new(mesh)?;
+            let prepared = cache.mesh(mesh)?;
+            let tree = &*prepared.triangles;
             let count = tree.order().len();
             let draw = draw(entries.len(), count);
             let local = Local::new(tree.tree().bounds());
-            let [triangles, nodes] = packer.tree(&tree, &local);
+            let [triangles, nodes] = packer.tree(tree, &local);
             // Nothing is wrong with open edges of walls
-            let mut edges = Vec::new();
+            let mut edges: &[_] = &[];
             if entries.iter().any(|entry| !data.tree.is_open(entry.node)) {
-                edges = open_edges(mesh);
+                edges = prepared.open_edges();
             }
-            let edge_position = packer.edges(&edges, &local);
+            let edge_position = packer.edges(edges, &local);
             if !edges.is_empty() {
                 data.open_edges.push(Draw {
                     count: edges.len() as u32,
@@ -283,7 +292,7 @@ impl SceneData {
             if let Some(displacement) = entries.first().and_then(|e| e.displacement.as_deref())
                 && !shells.is_empty()
             {
-                displaced = packer.displaced(displacement, shells, &tree, &local);
+                displaced = packer.displaced(displacement, shells, tree, &local);
                 data.displaced.push(Draw {
                     count: shells.len() as u32,
                     ..draw
@@ -293,7 +302,7 @@ impl SceneData {
                 if !data.tree.is_open(entry.node) {
                     data.tree.set_open_edges(entry.node, edges.len());
                 }
-                let paint = packer.mesh_paint(entry.paint.as_deref(), &tree, count);
+                let paint = packer.mesh_paint(entry.paint.as_deref(), tree, count);
                 let mut record = packer.record(&entry.transform, &local, entry.color);
                 record.data = triangles;
                 record.nodes = nodes;
@@ -302,7 +311,7 @@ impl SceneData {
                 record.displaced = displaced;
                 record.node = entry.node as u32;
                 let transform = packer.world * entry.transform.as_dmat4();
-                packer.add_box(record.node, mesh_bounds(&tree, &transform));
+                packer.add_box(record.node, mesh_bounds(tree, &transform));
                 packer.write(object, &record);
             }
             data.meshes.push(draw);

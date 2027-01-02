@@ -21,7 +21,7 @@ pub mod parts {
     pub use crate::materials::{ColorKind, Group, MeshPaint, Paint, Palette};
     pub use crate::scene::{
         BooleanEntry, ImplicitEntry, Lattice, LatticeClip, MeshEntry, NodeRole, SceneMesh,
-        SceneNode,
+        SceneNode, TreeSource,
     };
     pub use crate::scene::{is_root_part, to_mat4, vertex_position};
     pub use crate::texture::Texture;

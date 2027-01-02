@@ -169,6 +169,9 @@ The page is light or dark like the system, unless another theme is chosen in the
 In JavaScript, a `Loader` prepares these with `build()`, `objects()` and `object(index)`. In Rust, use
 `Content::from_build`, or `list_objects` and `Content::from_object`.
 
+Finding the open edges and sorting the triangles takes most of that time for large meshes. The `Loader` keeps both, so that
+only changed meshes need it again. In Rust, use a `SceneCache` with `Content::from_build_with`.
+
 ## Problems
 
 Files are shown as well as possible. If something in a file is ignored or shown differently than intended, a list in the
