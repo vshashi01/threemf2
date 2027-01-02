@@ -22,8 +22,8 @@ use crate::editor::{Editor, items, next_uuid, undo_failed};
 use crate::error::problem;
 use crate::images::TEXTURE_TYPE;
 use crate::layer_rules::LayerGuard;
-use crate::layers::millimeters;
 use crate::places::{BUILD, find_model, places, resolve};
+use crate::transforms::millimeters;
 use crate::{Error, NodeKey, Undo, list_objects};
 
 /// An object of another package that was copied into the root model of a package.

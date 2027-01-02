@@ -10,8 +10,8 @@ use threemf2::model::domain::types::Double;
 use threemf2::package::ThreemfPackage;
 
 use crate::NodeKey;
-use crate::layers::{millimeters, to_dmat4};
 use crate::places::{Place, find_model, used_places};
+use crate::transforms::{millimeters, to_dmat4};
 
 /// The free space between copies, in millimeters.
 const GAP: f64 = 5.0;

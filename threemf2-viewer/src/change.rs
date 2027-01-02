@@ -27,8 +27,8 @@ use crate::editor::{
 use crate::error::problem;
 use crate::images::{TEXTURE_TYPE, content_type, image_extension, new_texture, simple_name};
 use crate::layer_rules::LayerGuard;
-use crate::layers::{from_dmat4, to_dmat4};
 use crate::places::{BUILD, places, resolve, used_objects};
+use crate::transforms::{from_dmat4, to_dmat4};
 use crate::{Error, FieldKey, Graph, LinkKey, NodeKey, Undo};
 
 /// What [`Change::Create`] adds.

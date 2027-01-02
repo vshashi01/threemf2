@@ -2,18 +2,12 @@
 //!
 //! They belong to the coordinates that the position is stored in: those of the build, or of the object around it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use glam::{DMat3, DMat4, DVec2, DVec3, Vec2, Vec3};
-use threemf2::model::domain::transform::Transform;
-use threemf2::model::domain::types::PathResource;
-use threemf2::package::ThreemfPackage;
 
-use crate::layer_rules::LayeredObjects;
-use crate::layers::is_upright;
-use crate::places::{IDENTITY, places};
-use crate::transfer::transfer_struct;
-use crate::{Camera, NodeDetails, NodeRole, ObjectTree, rotation};
+use crate::transforms::matrix;
+use crate::{Camera, NodeDetails, NodePlace, ObjectTree, rotation};
 
 // Sizes in pixels of the page
 const ARROW_LENGTH: f64 = 110.0;
@@ -27,115 +21,6 @@ const ROUND_ANGLE: f64 = 15.0;
 const ANGLE: f64 = 0.1;
 
 const RING_POINTS: usize = 72;
-
-/// Where a node of the [`ObjectTree`] is used in the file.
-#[derive(Debug, Clone, PartialEq)]
-pub struct NodePlace {
-    /// The path of the model part of the user, or `None` for the root model.
-    pub part: Option<PathResource>,
-    /// The object that uses it, or `None` for the build.
-    pub id: Option<u32>,
-    /// What the names of its [fields](crate::FieldKey) start with, such as `item.0`.
-    pub name: String,
-    /// The numbers of its transform in the file.
-    pub transform: [f64; 12],
-    /// The transform of everything around it.
-    pub around: [f64; 12],
-    /// How many nodes change with it, including this one.
-    pub copies: usize,
-    /// The object around it whose slices keep it from changing.
-    pub locked_by: Option<String>,
-    /// The object in it, or itself, whose slices keep it from being tilted.
-    pub upright_for: Option<String>,
-    /// Whether the toolpaths of the build keep it from changing.
-    pub is_built: bool,
-}
-
-transfer_struct!(NodePlace {
-    part,
-    id,
-    name,
-    transform,
-    around,
-    copies,
-    locked_by,
-    upright_for,
-    is_built,
-});
-
-/// Returns the places of all nodes. An object that is shown on its own has none.
-pub(crate) fn node_places(
-    package: &ThreemfPackage,
-    tree: &ObjectTree,
-    is_build: bool,
-) -> Vec<Option<NodePlace>> {
-    let slices = LayeredObjects::new(package);
-    let mut used = HashMap::<_, Vec<_>>::new();
-    for place in places(package) {
-        let key = (place.part.clone(), place.owner);
-        used.entry(key).or_default().push(place);
-    }
-
-    /// An object around the next nodes, and how many of those inside of it came already.
-    struct Around {
-        user: (Option<PathResource>, Option<u32>),
-        transform: DMat4,
-        count: usize,
-    }
-    let mut around = vec![Around {
-        user: (None, None),
-        transform: DMat4::IDENTITY,
-        count: 0,
-    }];
-    let mut found = Vec::with_capacity(tree.nodes().len());
-    for node in tree.nodes() {
-        around.truncate(node.depth + 1);
-        let mut inside = DMat4::IDENTITY;
-        let place = around.last_mut().and_then(|user| {
-            inside = user.transform;
-            if node.role == NodeRole::Item && !is_build {
-                return None;
-            }
-            // They are in the same order
-            let place = used.get(&user.user)?.get(user.count)?;
-            user.count += 1;
-            let Transform(transform) = place.transform.unwrap_or(&IDENTITY);
-            inside = user.transform * matrix(transform);
-            Some(NodePlace {
-                part: place.part.clone(),
-                id: place.owner,
-                name: place.name.clone(),
-                transform: *transform,
-                around: numbers(&user.transform),
-                copies: 1,
-                locked_by: slices.locked_by(place).map(str::to_string),
-                // One that is tilted already can be turned back
-                upright_for: slices
-                    .upright_for(place)
-                    .filter(|_| is_upright(&matrix(transform)))
-                    .map(str::to_string),
-                is_built: slices.is_built(place),
-            })
-        });
-        found.push(place);
-        around.push(Around {
-            user: (node.object.part.clone(), Some(node.object.id)),
-            transform: inside,
-            count: 0,
-        });
-    }
-
-    let mut copies = HashMap::new();
-    for place in found.iter().flatten() {
-        *copies
-            .entry((place.part.clone(), place.id, place.name.clone()))
-            .or_insert(0) += 1;
-    }
-    for place in found.iter_mut().flatten() {
-        place.copies = copies[&(place.part.clone(), place.id, place.name.clone())];
-    }
-    found
-}
 
 /// Something to drag. The numbers are axes: 0 for X, 1 for Y and 2 for Z.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -579,23 +464,10 @@ fn clean(value: f64) -> f64 {
     format!("{value:.11e}").parse().unwrap_or(value) + 0.0
 }
 
-pub(crate) fn matrix(values: &[f64; 12]) -> DMat4 {
-    let [x, y, z, position] = std::array::from_fn(|i| DVec3::from_slice(&values[3 * i..3 * i + 3]));
-    DMat4::from_cols(
-        x.extend(0.0),
-        y.extend(0.0),
-        z.extend(0.0),
-        position.extend(1.0),
-    )
-}
-
-fn numbers(matrix: &DMat4) -> [f64; 12] {
-    std::array::from_fn(|i| matrix.col(i / 3)[i % 3])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::places::IDENTITY;
     use crate::{SceneData, ShaderSurface};
     use threemf2_thumbnail::Scene;
 

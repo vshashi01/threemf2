@@ -546,3 +546,10 @@ Chromium can be set with `BROWSER`. After `--`, these options are possible:
 - **Changes of a file:** `places.rs` names what is in a package, and `editor.rs` changes it step by step and remembers how to
   undo that. `edit.rs`, `copies.rs` and `layer_rules.rs` build on them, and `change.rs` on all of these. `import.rs` and
   `replace.rs` bring in other files.
+- **What to draw:** `settings.rs` and `section.rs` say how a scene looks, `camera.rs` where it is seen from, and `bounds.rs`
+  how large it is. They do not use the GPU themselves.
+- **Preparing:** the modules in `scene_data` turn a scene into the numbers that the shaders read, each for one kind of
+  shape. `layers.rs` does that for slices and toolpaths.
+- **Drawing:** the modules in `renderer` are the only ones that use the GPU, next to `src/web/viewer.rs`. `mod.rs` puts an
+  image together, `pipelines.rs` compiles the shaders, `target.rs` holds the images, `draw.rs` draws the shapes, and
+  `pick.rs` finds out what is at a pixel.

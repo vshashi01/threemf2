@@ -1,7 +1,8 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{DMat4, DVec3, Mat4, Vec2, Vec3, Vec4};
 
-use crate::scene_data::{SceneBounds, SceneData};
+use crate::bounds::{DEFAULT_VIEW, SceneBounds, view_axes};
+use crate::scene_data::SceneData;
 
 /// How far to the right the light is, as in the thumbnails.
 const LIGHT_OFFSET: f32 = 0.025;
@@ -85,8 +86,8 @@ impl CameraUniform {
 }
 
 impl Camera {
-    pub const DEFAULT_YAW: f32 = 120.0;
-    pub const DEFAULT_PITCH: f32 = 30.0;
+    pub const DEFAULT_YAW: f32 = DEFAULT_VIEW[0];
+    pub const DEFAULT_PITCH: f32 = DEFAULT_VIEW[1];
 
     /// Creates a camera for a scene, with the view that thumbnails have by default. Call
     /// [`Self::fit`] to show all of the scene.
@@ -127,7 +128,7 @@ impl Camera {
 
     /// Returns the direction from the scene to the camera.
     pub fn toward(&self) -> Vec3 {
-        axes(self.yaw, self.pitch)[2]
+        view_axes(self.yaw, self.pitch)[2]
     }
 
     /// Returns the angles from which the camera looks at the scene against a direction, so that the direction points
@@ -172,10 +173,10 @@ impl Camera {
         // What comes next, such as moving the view, then also works at the depth of the point
         self.turn_around(point);
         let pivot = point - self.bounds.center();
-        let before = axes(self.yaw, self.pitch);
+        let before = view_axes(self.yaw, self.pitch);
         let offset = self.target - pivot;
         self.orbit(yaw, pitch);
-        let after = axes(self.yaw, self.pitch);
+        let after = view_axes(self.yaw, self.pitch);
         self.target = pivot + turned(offset, before, after);
     }
 
@@ -184,13 +185,13 @@ impl Camera {
     pub fn turn_to_fit(&mut self, yaw: f32, pitch: f32, part: f32, aspect_ratio: f32) {
         let mut fitted = *self;
         fitted.fit(aspect_ratio);
-        let before = axes(self.yaw, self.pitch);
+        let before = view_axes(self.yaw, self.pitch);
         let offset = (self.target - fitted.target) * (1.0 - part);
         let larger = (self.height / fitted.height).powf(1.0 - part);
 
         self.set_angles(yaw, pitch);
         self.fit(aspect_ratio);
-        self.target += turned(offset, before, axes(self.yaw, self.pitch));
+        self.target += turned(offset, before, view_axes(self.yaw, self.pitch));
         self.height *= larger;
     }
 
@@ -201,7 +202,7 @@ impl Camera {
 
     /// Moves the scene in the image, by fractions of the height of the image.
     pub fn pan(&mut self, right: f32, up: f32) {
-        let [x, y, _] = axes(self.yaw, self.pitch);
+        let [x, y, _] = view_axes(self.yaw, self.pitch);
         let limit = Vec3::splat(4.0 * self.reach);
         self.target = (self.target - (x * right + y * up) * self.height).clamp(-limit, limit);
     }
@@ -217,7 +218,7 @@ impl Camera {
 
     /// Shows the whole scene from the current angles, with some space around it.
     pub fn fit(&mut self, aspect_ratio: f32) {
-        let axes = axes(self.yaw, self.pitch);
+        let axes = view_axes(self.yaw, self.pitch);
         let (min, max) = self.bounds.along(self.yaw, self.pitch, axes);
         let center = 0.5 * (min + max);
         self.target = axes[0] * center.x + axes[1] * center.y + axes[2] * center.z;
@@ -243,7 +244,7 @@ impl Camera {
     /// Shows a box from the current angles, given by its corners relative to the center of the scene. It can be
     /// larger than the scene.
     pub fn fit_box(&mut self, min: Vec3, max: Vec3, aspect_ratio: f32) {
-        let axes = axes(self.yaw, self.pitch);
+        let axes = view_axes(self.yaw, self.pitch);
         let size = axes.map(|axis| axis.abs().dot(max - min));
         self.target = 0.5 * (min + max);
         self.reach = self.reach.max(min.abs().max(max.abs()).length());
@@ -264,7 +265,7 @@ impl Camera {
     /// Returns where a point in the coordinates of the file is in an image, as fractions of its size from the top
     /// left corner. Points behind the camera are not in the image.
     pub fn project(&self, point: Vec3, aspect_ratio: f32) -> Option<Vec2> {
-        let [right, up, back] = axes(self.yaw, self.pitch);
+        let [right, up, back] = view_axes(self.yaw, self.pitch);
         let offset = point - self.bounds.center() - self.target;
         let mut place = Vec2::new(offset.dot(right), offset.dot(up)) / self.height;
         if self.perspective {
@@ -281,7 +282,7 @@ impl Camera {
     /// Returns where the ray through a point of an image starts and where it goes, in the coordinates of the file. The
     /// point is one of [`Self::project`].
     pub(crate) fn ray(&self, place: Vec2, aspect_ratio: f32) -> (DVec3, DVec3) {
-        let [right, up, back] = axes(self.yaw, self.pitch).map(Vec3::as_dvec3);
+        let [right, up, back] = view_axes(self.yaw, self.pitch).map(Vec3::as_dvec3);
         let height = f64::from(self.height);
         let x = (f64::from(place.x) - 0.5) * f64::from(aspect_ratio) * height;
         let y = (0.5 - f64::from(place.y)) * height;
@@ -349,7 +350,7 @@ impl Camera {
     }
 
     pub(crate) fn uniform(&self, [width, height]: [u32; 2]) -> CameraUniform {
-        let [right, up, back] = axes(self.yaw, self.pitch);
+        let [right, up, back] = view_axes(self.yaw, self.pitch);
         let forward = -back;
         let half = Vec2::new(width as f32 / height as f32, 1.0) * 0.5 * self.height;
         let reach = (self.bounds.radius() + self.room + self.target.length()) * 1.01;
@@ -402,13 +403,4 @@ impl Camera {
 /// Turns a vector with the camera, from its axes before to those after.
 fn turned(vector: Vec3, before: [Vec3; 3], after: [Vec3; 3]) -> Vec3 {
     (0..3).map(|i| after[i] * vector.dot(before[i])).sum()
-}
-
-/// Returns the directions to the right of the image, to its top and to the camera.
-pub(crate) fn axes(yaw: f32, pitch: f32) -> [Vec3; 3] {
-    let (yaw_sin, yaw_cos) = yaw.to_radians().sin_cos();
-    let (pitch_sin, pitch_cos) = pitch.to_radians().sin_cos();
-    let right = Vec3::new(yaw_sin, -yaw_cos, 0.0);
-    let back = Vec3::new(-yaw_cos * pitch_cos, -yaw_sin * pitch_cos, pitch_sin);
-    [right, back.cross(right), back]
 }

@@ -11,8 +11,9 @@ use threemf2::model::domain::types::{PathResource, ResourceId};
 use threemf2::package::ThreemfPackage;
 
 use crate::error::problem;
-use crate::layers::{has_slices, is_upright, to_dmat4};
+use crate::layers::has_slices;
 use crate::places::{IDENTITY, Place, find_model, places};
+use crate::transforms::{is_upright, to_dmat4};
 use crate::{Error, FieldKey, Graph};
 
 /// The model part and id of a resource.
