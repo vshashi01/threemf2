@@ -42,10 +42,10 @@ of the repository.
 | Turn around a point of the model | Drag from there with the middle button, or with Alt | One finger | Arrow keys |
 | Move | Drag with the right button, or with Shift | Two fingers | |
 | Zoom | Wheel | Two fingers | `+` and `-` |
-| Select | Click, or Ctrl and click for several | Tap | `Esc` for nothing |
+| Select | Click, or Ctrl and click for several | Tap. "Select several" in the toolbar lets each tap add to it | `Esc` for nothing |
 | Select the part of a boolean shape, or what is inside of an item | Click it again | Tap it again | |
 | Select with a frame | Drag, or with Ctrl to add to the selection | One finger, after "Select with a frame" in the toolbar | |
-| Menu for the selection | Right click | Long touch | Menu key |
+| Menu for the selection | Right click | Hold a finger on it, or "⋯" next to its name | Menu key |
 | Look at the selection, or everything | Double click in the tree, or the menu | The menu | `f` |
 | Select everything | | | `Ctrl+A` |
 | Hide the selection, or show everything | The menu | The menu | `h`, `Shift+H` |

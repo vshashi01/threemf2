@@ -443,6 +443,7 @@ canvas { position: absolute; width: 100%; height: 100%; touch-action: none; }
 }
 .outdated ~ #details, .shows-layers #details { display: none; }
 #details summary { padding: 6px 10px; font-weight: 600; cursor: pointer; overflow-wrap: anywhere; }
+#selection-actions { float: right; margin: -3px -4px -3px 8px; padding: 2px 12px; }
 #details summary:focus-visible { outline-offset: -2px; }
 #details dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; padding: 0 10px 8px; }
 #item-actions { display: flex; gap: 6px; padding: 0 10px 10px; }
@@ -495,10 +496,13 @@ canvas.measures { cursor: crosshair; }
 #frame { position: absolute; border: 1px dashed var(--focus); background: color-mix(in srgb, var(--focus) 15%, transparent); pointer-events: none; }
 #frame[hidden] { display: none; }
 @media not (any-pointer: coarse) {
-  #frame-select { display: none; }
+  #frame-select, #select-several, #selection-actions { display: none; }
 }
 :is(#scene-menu, #view-menu) button { display: flex; justify-content: space-between; gap: 12px; }
 #scene-menu button[hidden] { display: none; }
+#scene-menu.held { pointer-events: none; }
+/* A long touch opens the menu instead */
+canvas, #tree { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 #scene-menu b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :is(#scene-menu, #view-menu) kbd { color: var(--muted); font: inherit; font-size: 12px; }
 .pivot-ring { fill: none; stroke: #ff00aa; stroke-width: 2; }

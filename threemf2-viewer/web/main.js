@@ -4,6 +4,7 @@ import { createGraphView } from "./graph-view.js";
 import { createIndicator } from "./indicator.js";
 import { createPivot } from "./pivot.js";
 import { FileLoader, STOPPED } from "./loader.js";
+import { onLongTouch, TOUCH_SLOP } from "./long-touch.js";
 import { createNodeFields, describeEdit, PAGE_SIZE } from "./node-fields.js";
 import { createResources, usesOf } from "./resources.js";
 import { createRuler } from "./ruler.js";
@@ -324,6 +325,7 @@ async function clear() {
   canvas.classList.remove("shown");
 
   setTool(undefined);
+  setAddsAlways(false);
   resetSection();
   element("only-selected").checked = false;
   setFileUnit(NO_FILE.unit);
@@ -1354,7 +1356,7 @@ function createRow(node) {
     name.append(mark);
     name.title += ", not manifold";
   }
-  name.addEventListener("click", (event) => select(node.index, event.ctrlKey || event.metaKey));
+  name.addEventListener("click", (event) => select(node.index, isAdding(event)));
   name.addEventListener("dblclick", () => change((viewer) => viewer.fitSelection()));
   row.addEventListener("contextmenu", async (event) => {
     event.preventDefault();
@@ -1605,6 +1607,16 @@ for (const [id, method] of [["copy-items", "copyItems"], ["remove-items", "remov
 
 /// Selects a node, or nothing for `undefined`. With `adds`, the others stay selected, and a node that is
 /// selected already is not anymore.
+/// Whether a click or frame adds to the selection. The switch is for devices without a keyboard.
+const isAdding = (event) => event.ctrlKey || event.metaKey || addsAlways;
+let addsAlways = false;
+
+function setAddsAlways(adds) {
+  addsAlways = adds;
+  element("select-several").setAttribute("aria-pressed", adds);
+}
+element("select-several").addEventListener("click", () => setAddsAlways(!addsAlways));
+
 function select(index, adds) {
   const wasSelected = selected.has(index);
   if (!adds) selected.clear();
@@ -1618,9 +1630,9 @@ function select(index, adds) {
 
 function updateSelection() {
   updateRows();
-  const list = [...selected];
   change((viewer) => {
-    viewer.select(list);
+    // It may have changed again until then
+    viewer.select([...selected]);
     showDetails(viewer);
   });
 }
@@ -1655,7 +1667,7 @@ function showDetails(viewer) {
     ["UUID", details.uuid],
     ...(details.metadata ?? []),
   ];
-  element("details").querySelector("summary").textContent = isSingle ? node.name : `${selected.size} selected`;
+  element("details").querySelector("summary span").textContent = isSingle ? node.name : `${selected.size} selected`;
   const list = element("details").querySelector("dl");
   list.replaceChildren();
   for (const [name, value] of entries) {
@@ -1827,11 +1839,31 @@ function showEverything() {
 // The item that the others are cut from
 let menuBase;
 
+// Whether a finger or button is down. It may be released before the menu is there
+let isTouched = false;
+addEventListener("pointerdown", () => { isTouched = true; }, { capture: true });
+for (const type of ["pointerup", "pointercancel"]) {
+  addEventListener(type, () => {
+    isTouched = false;
+    dispatchEvent(new Event("touchrelease"));
+  }, { capture: true });
+}
+
 /// Shows what can be done with the selection, or with everything if nothing is selected, at a point of the window. The
-/// menu is for the node with the `index` if there is one.
-function openSceneMenu(x, y, index) {
+/// menu is for the node with the `index` if there is one. With `isHeld`, a finger is still there.
+function openSceneMenu(x, y, index, isHeld = false) {
   if (!hasScene()) return;
   const menu = element("scene-menu");
+  if (menu.matches(":popover-open")) menu.hidePopover();
+  // The browser would close it when the finger is released
+  menu.popover = isHeld ? "manual" : "auto";
+  menu.classList.toggle("held", isHeld);
+  if (isHeld) {
+    // Releasing the finger must not choose what is under it
+    const release = () => setTimeout(() => menu.classList.remove("held"), 100);
+    if (isTouched) addEventListener("touchrelease", release, { once: true });
+    else release();
+  }
   const chosen = [...selected].map((index) => nodes[index]);
   const has = chosen.length > 0;
   const isSolid = !(has ? chosen : nodes.filter((node) => !node.parent)).every((node) => isInside(seeThrough, node));
@@ -1867,19 +1899,45 @@ function openSceneMenu(x, y, index) {
 }
 
 /// Opens the menu for what is at a point of the window. It becomes the selection if it is not in it yet.
-async function openSceneMenuAt(x, y) {
+async function openSceneMenuAt(x, y, isHeld = false) {
   const all = nodes;
   const part = nodes.length > 0 ? await pick(() => viewer.pick(...toPlace(x, y), "part")) : undefined;
   if (nodes !== all) return;
   if (part === undefined) {
-    if (selected.size > 0) select(undefined, false);
+    if (selected.size > 0 && !addsAlways) select(undefined, false);
   } else if (!isInside(selected, nodes[part])) {
     const index = chooseLevel(part, false);
-    select(index, false);
+    select(index, addsAlways);
     showRow(index);
   }
-  openSceneMenu(x, y, part);
+  openSceneMenu(x, y, part, isHeld);
 }
+
+// What the browser does for other menus
+addEventListener("pointerdown", ({ target }) => {
+  const menu = element("scene-menu");
+  if (menu.popover === "manual" && menu.matches(":popover-open") && !menu.contains(target)) menu.hidePopover();
+}, { capture: true });
+addEventListener("keydown", (event) => {
+  const menu = element("scene-menu");
+  if (event.key !== "Escape" || menu.popover !== "manual" || !menu.matches(":popover-open")) return;
+  event.stopPropagation();
+  menu.hidePopover();
+}, { capture: true });
+
+onLongTouch(element("tree"), (x, y, target) => {
+  const row = target.closest(".row");
+  const node = row && nodes.find((node) => node.row === row);
+  if (!node) return;
+  if (!isInside(selected, node)) select(node.index, addsAlways);
+  openSceneMenu(x, y, node.index, true);
+});
+element("selection-actions").addEventListener("click", (event) => {
+  // It would also open or close the details
+  event.preventDefault();
+  const { left, top } = event.currentTarget.getBoundingClientRect();
+  openSceneMenu(left, top);
+});
 
 element("scene-menu").addEventListener("submit", (event) => event.preventDefault());
 element("scene-menu").addEventListener("contextmenu", (event) => event.preventDefault());
@@ -3353,14 +3411,14 @@ for (const type of ["pointerup", "pointercancel"]) {
     pointers.delete(event.pointerId);
     canvas.classList.remove("dragged");
     stopTurning();
-    if (type === "pointerup" && frame) selectFrame(frame.from, frame.to, event.ctrlKey || event.metaKey);
+    if (type === "pointerup" && frame) selectFrame(frame.from, frame.to, isAdding(event));
     stopFrame();
     if (type === "pointerup" && click?.button === 2) {
       openSceneMenuAt(click.x, click.y);
     } else if (type === "pointerup" && click && needsPoints()) {
       useToolAt(click.x, click.y);
     } else if (type === "pointerup" && click && nodes.length > 0) {
-      selectAt(click.x, click.y, event.ctrlKey || event.metaKey);
+      selectAt(click.x, click.y, isAdding(event));
     }
     click = undefined;
   });
@@ -3368,7 +3426,8 @@ for (const type of ["pointerup", "pointercancel"]) {
 canvas.addEventListener("pointermove", (event) => {
   if (needsPoints() && pointers.size === 0) hoverAt(event.clientX, event.clientY);
   if (!pointers.has(event.pointerId)) return;
-  if (click && Math.hypot(event.clientX - click.x, event.clientY - click.y) < 4) return;
+  const slop = event.pointerType === "mouse" ? 4 : TOUCH_SLOP;
+  if (click && Math.hypot(event.clientX - click.x, event.clientY - click.y) < slop) return;
   const start = click;
   click = undefined;
   const before = grip();
@@ -3401,14 +3460,17 @@ canvas.addEventListener("pointermove", (event) => {
 });
 canvas.addEventListener("contextmenu", (event) => {
   event.preventDefault();
-  // The mouse opens the menu when its button is released. This is for a long touch and the keyboard
-  if (event.pointerType === "touch") {
-    click = undefined;
-    openSceneMenuAt(event.clientX, event.clientY);
-  } else if (event.button !== 2 && event.pointerType !== "mouse") {
+  // The mouse opens the menu when its button is released. This is for the keyboard
+  if (event.button !== 2 && event.pointerType !== "mouse") {
     const box = canvas.getBoundingClientRect();
     openSceneMenu(box.left + box.width / 2, box.top + box.height / 2);
   }
+});
+onLongTouch(canvas, (x, y) => {
+  // Nothing else happens until the finger is released
+  click = undefined;
+  pointers.clear();
+  openSceneMenuAt(x, y, true);
 });
 canvas.addEventListener("wheel", (event) => {
   event.preventDefault();
