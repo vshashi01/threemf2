@@ -1361,7 +1361,7 @@ function createRow(node) {
     if (!isInside(selected, node)) select(node.index, false);
     // Releasing the button would close it
     if (event.buttons !== 0) await new Promise((resolve) => addEventListener("pointerup", resolve, { once: true }));
-    setTimeout(() => openSceneMenu(event.clientX, event.clientY));
+    setTimeout(() => openSceneMenu(event.clientX, event.clientY, node.index));
   });
   row.append(open, name);
 
@@ -1420,7 +1420,7 @@ function updateRows() {
   nodes.filter((node) => node.row).forEach(updateRow);
 }
 
-// What the next update does to the items: `{ removed }` with their old positions, or `{ added }` with a number
+// What the next update does to the items: `removed` has their old positions, and `added` is the number of new ones
 let itemChange;
 
 /// Returns a function that finds nodes from before a change. Items of the same object are told apart by their order.
@@ -1481,6 +1481,24 @@ async function changeItems(method) {
   itemChange = isCopy ? { added: positions.length } : { removed: positions };
   const count = changeCount;
   await edit((source) => source.edit({ method, values, note }));
+  // It was refused
+  if (changeCount === count) itemChange = undefined;
+}
+
+/// Replaces the selected items with a boolean shape. `base` is what the others are cut from.
+async function combineItems(operation, base) {
+  if (!canChangeItems() || itemChange || changeCount !== shownCount) return;
+  const items = nodes.filter((node) => !node.parent);
+  const positions = [...selected].map((index) => items.indexOf(nodes[index])).sort((a, b) => a - b);
+  const first = items.indexOf(base);
+  const operands = positions.filter((position) => position !== first);
+  const names = { union: "Join", difference: "Cut from", intersection: "Overlap of" };
+  const what = operation === "difference" ? base.name : `${positions.length} items`;
+  const note = { text: `${names[operation]} ${what}`, place: "Build" };
+  itemChange = { removed: positions, added: 1 };
+  const count = changeCount;
+  const values = [first, operands, operation, crypto.randomUUID()];
+  await edit((source) => source.edit({ method: "combineItems", values, note }));
   // It was refused
   if (changeCount === count) itemChange = undefined;
 }
@@ -1806,8 +1824,12 @@ function showEverything() {
 
 // ---- The menu of the right button
 
-/// Shows what can be done with the selection, or with everything if nothing is selected, at a point of the window.
-function openSceneMenu(x, y) {
+// The item that the others are cut from
+let menuBase;
+
+/// Shows what can be done with the selection, or with everything if nothing is selected, at a point of the window. The
+/// menu is for the node with the `index` if there is one.
+function openSceneMenu(x, y, index) {
   if (!hasScene()) return;
   const menu = element("scene-menu");
   const chosen = [...selected].map((index) => nodes[index]);
@@ -1831,6 +1853,11 @@ function openSceneMenu(x, y) {
   show("move", has && !(isMoving && !tool));
   show("copy", areItems && canChangeItems());
   show("remove", areItems && canChangeItems());
+  menuBase = chosen.findLast((node) => index >= node.index && index < node.end) ?? chosen.at(-1);
+  const canCombine = areItems && !isSingle && canChangeItems();
+  show("union", canCombine);
+  show("difference", canCombine, `Cut the other${chosen.length > 2 ? "s" : ""} from ${menuBase?.name}`);
+  show("intersection", canCombine);
   menu.querySelector("hr").hidden = !(areItems && canChangeItems());
   menu.showPopover();
   const { width, height } = menu.getBoundingClientRect();
@@ -1851,7 +1878,7 @@ async function openSceneMenuAt(x, y) {
     select(index, false);
     showRow(index);
   }
-  openSceneMenu(x, y);
+  openSceneMenu(x, y, part);
 }
 
 element("scene-menu").addEventListener("submit", (event) => event.preventDefault());
@@ -1874,6 +1901,9 @@ element("scene-menu").addEventListener("click", ({ target }) => {
     show: showEverything,
     "see-through": toggleSeeThrough,
     move: toggleMoving,
+    union: () => combineItems("union", menuBase),
+    difference: () => combineItems("difference", menuBase),
+    intersection: () => combineItems("intersection", menuBase),
     copy: () => changeItems("copyItems"),
     remove: () => changeItems("removeItems"),
   };

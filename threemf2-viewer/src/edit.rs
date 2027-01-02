@@ -592,7 +592,7 @@ fn operation_text(operation: &BooleanOperation) -> &'static str {
     }
 }
 
-fn operation_from_text(text: &str) -> Option<BooleanOperation> {
+pub(crate) fn operation_from_text(text: &str) -> Option<BooleanOperation> {
     let all = [
         BooleanOperation::Union,
         BooleanOperation::Difference,

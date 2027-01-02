@@ -40,8 +40,8 @@ function countText({ kind, details: [detail] }) {
 }
 
 /// Returns what to write on a link, or nothing if it is clear.
-function linkText({ role, count, isCircular }) {
-  const text = ["item", "component", "operand", "colors", "image", "texture"].includes(role) ? "" : role;
+function linkText({ role, count, isCircular }, isBesideOther) {
+  const text = !isBesideOther && ["item", "component", "operand", "colors", "image", "texture"].includes(role) ? "" : role;
   const times = count > 1 ? `× ${count.toLocaleString("en")}` : "";
   return [isCircular ? "leads in a circle" : "", text, times].filter(Boolean).join(" ");
 }
@@ -143,9 +143,12 @@ export function createGraphView(area, { choose, open, chooseLink, connect: addLi
     const [x2, y2] = [to.x, to.y + NODE_HEIGHT / 2];
     let route = `M${x1} ${y1}`;
     let [x, y] = [x1, y1];
+    // Links between the same nodes would hide each other
+    const same = inputs[link.user].filter((other) => other.source === link.source);
+    const shift = (same.indexOf(link) - (same.length - 1) / 2) * 40;
     const goTo = (nextX, nextY) => {
       const bend = Math.max(45, Math.abs(nextX - x) / 2);
-      route += `C${x + bend} ${y} ${nextX - bend} ${nextY} ${nextX} ${nextY}`;
+      route += `C${x + bend} ${y + shift} ${nextX - bend} ${nextY + shift} ${nextX} ${nextY}`;
       [x, y] = [nextX, nextY];
     };
     for (const lane of lanes.get(`${link.source}>${link.user}`) ?? []) {
@@ -154,7 +157,7 @@ export function createGraphView(area, { choose, open, chooseLink, connect: addLi
       x += NODE_WIDTH;
     }
     // The text is on the last part, next to what the link is for
-    const [textX, textY] = [(x + x2) / 2, (y + y2) / 2];
+    const [textX, textY] = [(x + x2) / 2, (y + y2) / 2 + shift * 0.75];
     goTo(x2, y2);
     const path = svg("path", "");
     path.setAttribute("d", route);
@@ -170,7 +173,7 @@ export function createGraphView(area, { choose, open, chooseLink, connect: addLi
     grip.setAttribute("class", "graph-grip");
     grip.addEventListener("pointerdown", (event) => startWire({ link: index }, event));
     group.append(path, grip, title);
-    const text = linkText(link);
+    const text = linkText(link, same.length > 1);
     if (text) {
       const label = svg("text", "");
       label.textContent = text;

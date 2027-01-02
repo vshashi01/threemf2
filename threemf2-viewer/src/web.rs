@@ -14,7 +14,7 @@ use threemf2_thumbnail::Scene;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-use crate::edit::places;
+use crate::edit::{operation_from_text, places};
 use crate::layers::millimeters;
 use crate::replace::image_users;
 use crate::units::{unit_name, unit_with_name};
@@ -1565,6 +1565,28 @@ impl Loader {
     #[wasm_bindgen(js_name = copyItems)]
     pub fn copy_items(&mut self, items: Vec<usize>, uuid: &str) -> Result<(), JsValue> {
         self.apply(Change::CopyItems(items), uuid)?;
+        Ok(())
+    }
+
+    /// Replaces items of the build, by their positions there, with a boolean shape of their objects, which is the last
+    /// item then. The `operation` is `union`, `difference` or `intersection`. Only the base can be a boolean shape or have
+    /// a displacement.
+    #[wasm_bindgen(js_name = combineItems)]
+    pub fn combine_items(
+        &mut self,
+        base: usize,
+        operands: Vec<usize>,
+        operation: &str,
+        uuid: &str,
+    ) -> Result<(), JsValue> {
+        let operation = operation_from_text(operation)
+            .ok_or_else(|| JsValue::from_str("there is no such operation"))?;
+        let change = Change::Combine {
+            base,
+            operands,
+            operation,
+        };
+        self.apply(change, uuid)?;
         Ok(())
     }
 

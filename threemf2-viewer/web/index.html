@@ -136,6 +136,9 @@
   <button value="see-through" title="Lets you look through it, or not anymore"><span></span></button>
   <button value="move" title="Shows handles to change its position and rotation (T)"><span>Move and turn</span><kbd>T</kbd></button>
   <hr>
+  <button value="union" title="Replaces the selected items with a boolean shape of all of them"><span>Join</span></button>
+  <button value="difference" title="Replaces the selected items with a boolean shape: this one without what the others cover"><span>Cut</span></button>
+  <button value="intersection" title="Replaces the selected items with a boolean shape of what all of them cover"><span>Keep only the overlap</span></button>
   <button value="copy" title="Adds a copy to the build, next to everything else (Ctrl+D)"><span>Duplicate</span><kbd>Ctrl+D</kbd></button>
   <button value="remove" title="Removes it from the build. The object stays in the file (Del)"><span>Delete</span><kbd>Del</kbd></button>
 </form>
@@ -324,6 +327,7 @@
           <dt>Edit</dt><dd>Click a node, and use its fields for names, positions, rotations and colors</dd>
           <dt>Displace</dt><dd>Click a displacement group for its height, or a displacement for its image and how it is used</dd>
           <dt>Add</dt><dd>“New” adds a material or color, or an assembly or boolean shape with the chosen object</dd>
+          <dt>Combine</dt><dd>Select several items in the 3D view or the tree, and right-click the one to cut from</dd>
           <dt>Import</dt><dd>“Import” adds objects of another 3MF file, with everything that they use</dd>
           <dt>Resource</dt><dd>Drag an object from the list of resources here to link it yourself. An image becomes a texture, or replaces that of the texture or displacement that you drop it on</dd>
           <dt>Delete</dt><dd>Click a node and press <kbd>Del</kbd></dd>

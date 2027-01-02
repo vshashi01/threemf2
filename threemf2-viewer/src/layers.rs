@@ -658,6 +658,16 @@ pub(crate) fn to_dmat4(transform: Option<&Transform>) -> DMat4 {
     ])
 }
 
+pub(crate) fn from_dmat4(transform: &DMat4) -> Transform {
+    let axes = [
+        transform.x_axis,
+        transform.y_axis,
+        transform.z_axis,
+        transform.w_axis,
+    ];
+    Transform(std::array::from_fn(|i| axes[i / 3][i % 3]))
+}
+
 pub(crate) fn millimeters(unit: Option<&Unit>) -> f64 {
     match unit.unwrap_or(&Unit::Millimeter) {
         Unit::Micron => 0.001,
