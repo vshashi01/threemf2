@@ -52,10 +52,14 @@ impl Browser {
                 .arg("--disable-renderer-backgrounding")
                 .arg(format!("--user-data-dir={}", profile.display()));
             if is_software {
+                // On Linux, WebGPU and the rest of the page can only share images if both use Vulkan
                 command.args([
                     "--use-webgpu-adapter=swiftshader",
                     "--use-angle=swiftshader",
                     "--enable-unsafe-swiftshader",
+                    "--use-vulkan=swiftshader",
+                    "--enable-features=Vulkan",
+                    "--disable-vulkan-surface",
                 ]);
             }
             command

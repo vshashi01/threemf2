@@ -22,40 +22,6 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
-      # Temporary
-      - name: Find the options for WebGPU
-        timeout-minutes: 12
-        run: |
-          for folder in pkg pkg-fast; do
-            mkdir -p threemf2-viewer/web/$folder
-            for file in threemf2_viewer.js threemf2_viewer_bg.wasm; do
-              curl -sfL -o threemf2-viewer/web/$folder/$file https://vshashi01.github.io/threemf2/$folder/$file
-            done
-          done
-          cp threemf2/tests/data/mesh-composedpart.3mf threemf2-viewer/web/probe.3mf
-          python3 -m http.server 8000 --directory threemf2-viewer/web > /dev/null 2>&1 &
-          sleep 2
-          export software="--use-webgpu-adapter=swiftshader --use-angle=swiftshader --enable-unsafe-swiftshader"
-          bash .github/probe-webgpu.sh <<O
-          --headless=new $software
-          --headless=new $software --disable-gpu-compositing
-          --headless=new $software --ignore-gpu-blocklist --enable-gpu-rasterization
-          --headless=new $software --disable-gpu-sandbox --disable-dev-shm-usage
-          --headless=new $software --use-vulkan=swiftshader --enable-features=Vulkan --disable-vulkan-surface
-          O
-          echo "==== with a screen"
-          RUNNER_PREFIX="xvfb-run -a" bash .github/probe-webgpu.sh <<O
-          $software
-          O
-          echo "==== with Mesa"
-          sudo apt-get update -q > /dev/null
-          sudo apt-get install -yq mesa-vulkan-drivers > /dev/null 2>&1
-          bash .github/probe-webgpu.sh <<O
-          --headless=new --use-angle=vulkan --enable-features=Vulkan --disable-vulkan-surface
-          --headless=new --use-angle=vulkan --enable-features=Vulkan --disable-vulkan-surface --ignore-gpu-blocklist
-          --headless=new --use-vulkan=native --use-angle=swiftshader --enable-unsafe-swiftshader --enable-features=Vulkan --disable-vulkan-surface
-          O
-          exit 1
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable

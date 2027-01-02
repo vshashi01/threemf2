@@ -341,6 +341,16 @@ const options = new URLSearchParams(location.search);
 const only = options.get("only") ?? "";
 // Drawing without a graphics card takes much longer
 if (options.has("small")) document.body.classList.add("small");
+/// Waits until the browser offers a graphics card. Right after its start, it can say that there is none.
+async function waitForGpu() {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    if (await navigator.gpu?.requestAdapter().catch(() => null)) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  await report("The browser has no WebGPU, so most tests will fail");
+}
+
+await waitForGpu();
 const names = Object.keys(TESTS).filter((name) => name.includes(only));
 let failures = 0;
 for (const name of names) {
