@@ -600,13 +600,7 @@ impl Viewer {
             Some(drag) => (drag.transforms.clone(), drag.center),
             None => self.to_move(&places)?,
         };
-        let gizmo = Gizmo::around_center(
-            self.camera.as_ref()?,
-            [width, height],
-            transforms,
-            place.around,
-            center,
-        )?;
+        let gizmo = self.gizmo_at([width, height], &places, transforms, center)?;
         let numbers = |points: &[Vec2]| {
             let numbers: Vec<f32> = points.iter().flat_map(|point| point.to_array()).collect();
             JsValue::from(js_sys::Float32Array::from(&numbers[..]))
@@ -671,14 +665,9 @@ impl Viewer {
         let places = self.places_to_move()?;
         let (_, place) = places.first()?;
         let (transforms, center) = self.to_move(&places)?;
-        let gizmo = Gizmo::around_center(
-            self.camera.as_ref()?,
-            [width, height],
-            transforms,
-            place.around,
-            center,
-        )?
-        .with_turns_each(turns_each);
+        let gizmo = self
+            .gizmo_at([width, height], &places, transforms, center)?
+            .with_turns_each(turns_each);
         let steps = DragSteps { unit, is_round };
         let drag = gizmo.drag(handle, Vec2::new(x, y), Vec2::new(to_x, to_y), steps)?;
 
@@ -1224,6 +1213,18 @@ impl Viewer {
     /// Returns the selected nodes that can be moved together, see [`places_to_move`].
     fn places_to_move(&self) -> Option<Vec<(usize, &NodePlace)>> {
         places_to_move(&self.tree, &self.details, &self.selection.selected)
+    }
+
+    /// Returns the handles for places with these transforms, on a canvas of this size.
+    fn gizmo_at(
+        &self,
+        size: [f32; 2],
+        places: &[(usize, &NodePlace)],
+        transforms: Vec<[f64; 12]>,
+        center: [f64; 3],
+    ) -> Option<Gizmo<'_>> {
+        let around = places.first()?.1.around;
+        Gizmo::around_center(self.camera.as_ref()?, size, transforms, around, center)
     }
 
     /// Returns the transforms of places, and the center to turn them around. That of a single one is its origin.

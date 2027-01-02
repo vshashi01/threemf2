@@ -7,11 +7,12 @@ use std::task::{Poll, Waker};
 use glam::Vec3;
 
 use super::Renderer;
+use super::draw::GpuScene;
 use super::globals::{
     Globals, LAYER_OPAQUE, LAYER_SEE_THROUGH, MAIN, OUTPUT_CORNER, OUTPUT_DEPTH, OUTPUT_EDGE,
     OUTPUT_NODES, OUTPUT_NORMAL,
 };
-use super::target::{COLOR_FORMAT, DEPTH_FORMAT, OwnedBuffer, scene_pass};
+use super::target::{COLOR_FORMAT, DEPTH_FORMAT, OwnedView, read_buffer, read_image, scene_pass};
 use crate::Error;
 use crate::camera::Camera;
 use crate::settings::Settings;
@@ -43,6 +44,34 @@ pub struct SurfaceDirection {
     pub direction: Vec3,
     /// The ends of the edge, if it is one.
     pub edge: Option<[Vec3; 2]>,
+}
+
+/// The images that values are drawn into.
+struct PickImages {
+    color: OwnedView,
+    depth: OwnedView,
+}
+
+impl PickImages {
+    fn new(renderer: &Renderer, size: [u32; 2]) -> Self {
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let color_usage = usage | wgpu::TextureUsages::COPY_SRC;
+        Self {
+            color: renderer.owned_view(size, COLOR_FORMAT, color_usage),
+            depth: renderer.owned_view(size, DEPTH_FORMAT, usage),
+        }
+    }
+}
+
+impl GpuScene {
+    /// Returns the layers to look at one after the other. What is visible through others comes first.
+    fn pick_layers(&self, settings: &Settings) -> &'static [u32] {
+        if self.is_see_through(settings) {
+            &[LAYER_OPAQUE, LAYER_SEE_THROUGH]
+        } else {
+            &[0]
+        }
+    }
 }
 
 impl Renderer {
@@ -77,26 +106,9 @@ impl Renderer {
         let Some(scene) = &self.scene else {
             return Ok(nodes);
         };
-        let [width, height] = size;
+        let images = PickImages::new(self, size);
         let settings = settings.only_surfaces();
-        let layers: &[u32] = if scene.is_see_through(&settings) {
-            &[LAYER_OPAQUE, LAYER_SEE_THROUGH]
-        } else {
-            &[0]
-        };
-
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let color_usage = usage | wgpu::TextureUsages::COPY_SRC;
-        let color = self.owned_view(size, COLOR_FORMAT, color_usage);
-        let depth = self.owned_view(size, DEPTH_FORMAT, usage);
-        let row = (4 * width).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        for layer in layers {
-            let buffer = OwnedBuffer(self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("picked area"),
-                size: u64::from(row) * u64::from(height),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            }));
+        for layer in scene.pick_layers(&settings) {
             let globals = Globals {
                 output: OUTPUT_NODES,
                 line_width: 1.0,
@@ -104,39 +116,16 @@ impl Renderer {
                 transparency: scene.transparency(&settings),
                 ..Globals::new(camera, size, &settings)
             };
-            self.queue
-                .write_buffer(&self.globals[MAIN], 0, bytemuck::bytes_of(&globals));
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            let mut pass = scene_pass(&mut encoder, &color, &depth, wgpu::Color::TRANSPARENT);
-            scene.draw(&mut pass, MAIN, &self.pipelines, &settings);
-            drop(pass);
-            encoder.copy_texture_to_buffer(
-                color.texture().as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(row),
-                        rows_per_image: None,
-                    },
-                },
-                wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-            );
+            let mut encoder = self.draw_to_pick(scene, &images, globals, &settings, None);
+            let buffer = self.copy_image(&mut encoder, images.color.texture());
             self.queue.submit([encoder.finish()]);
             self.wait_for(&buffer).await?;
-            let bytes = buffer
-                .get_mapped_range(..)
-                .map_err(|error| Error::NoGpu(error.to_string()))?;
-            let values: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
+            let values: Vec<u32> = bytemuck::pod_collect_to_vec(&read_image(&buffer, size[0])?);
             // Neighbors mostly show the same
             let mut last = (0, false);
-            for (y, row) in (0..).zip(values.chunks(row as usize / 4)) {
+            for (y, row) in (0..).zip(values.chunks(size[0] as usize)) {
                 let is_row = (start[1]..end[1]).contains(&y);
-                for (x, value) in (0..width).zip(row) {
+                for (x, value) in (0..).zip(row) {
                     let now = (*value, is_row && (start[0]..end[0]).contains(&x));
                     if now != last && *value != 0 {
                         nodes[usize::from(!now.1)].insert(*value as usize - 1);
@@ -271,23 +260,9 @@ impl Renderer {
         }
         // Lines are hard to hit, so what is between them counts
         let settings = settings.only_surfaces();
-        let layers: &[u32] = if scene.is_see_through(&settings) {
-            &[LAYER_OPAQUE, LAYER_SEE_THROUGH]
-        } else {
-            &[0]
-        };
-
-        let owned_view = |format, usage| self.owned_view(size, format, usage);
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let color = owned_view(COLOR_FORMAT, usage | wgpu::TextureUsages::COPY_SRC);
-        let depth = owned_view(DEPTH_FORMAT, usage);
-        for layer in layers {
-            let buffer = OwnedBuffer(self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("picked"),
-                size: size_of::<[u32; N]>() as u64,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            }));
+        let images = PickImages::new(self, size);
+        for layer in scene.pick_layers(&settings) {
+            let buffer = self.readable_buffer(size_of::<[u32; N]>() as u64);
             for (i, output) in outputs.into_iter().enumerate() {
                 let globals = Globals {
                     output,
@@ -296,17 +271,12 @@ impl Renderer {
                     transparency: scene.transparency(&settings),
                     ..Globals::new(camera, size, &settings)
                 };
-                self.queue
-                    .write_buffer(&self.globals[MAIN], 0, bytemuck::bytes_of(&globals));
-                let mut encoder = self.device.create_command_encoder(&Default::default());
-                let mut pass = scene_pass(&mut encoder, &color, &depth, wgpu::Color::TRANSPARENT);
-                pass.set_scissor_rect(x, y, 1, 1);
-                scene.draw(&mut pass, MAIN, &self.pipelines, &settings);
-                drop(pass);
+                let mut encoder =
+                    self.draw_to_pick(scene, &images, globals, &settings, Some([x, y]));
                 encoder.copy_texture_to_buffer(
                     wgpu::TexelCopyTextureInfo {
                         origin: wgpu::Origin3d { x, y, z: 0 },
-                        ..color.texture().as_image_copy()
+                        ..images.color.texture().as_image_copy()
                     },
                     wgpu::TexelCopyBufferInfo {
                         buffer: &buffer,
@@ -321,16 +291,35 @@ impl Renderer {
                 self.queue.submit([encoder.finish()]);
             }
             self.wait_for(&buffer).await?;
-            let bytes = buffer
-                .get_mapped_range(..)
-                .map_err(|error| Error::NoGpu(error.to_string()))?;
-            let values: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
+            let values: Vec<u32> = bytemuck::pod_collect_to_vec(&read_buffer(&buffer)?);
             let values = std::array::from_fn(|i| values[i]);
             if values[0] != 0 {
                 return Ok(Some(values));
             }
         }
         Ok(None)
+    }
+
+    /// Draws values instead of colors, for a single pixel or all of them.
+    fn draw_to_pick(
+        &self,
+        scene: &GpuScene,
+        images: &PickImages,
+        globals: Globals,
+        settings: &Settings,
+        pixel: Option<[u32; 2]>,
+    ) -> wgpu::CommandEncoder {
+        self.queue
+            .write_buffer(&self.globals[MAIN], 0, bytemuck::bytes_of(&globals));
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let nothing = wgpu::Color::TRANSPARENT;
+        let mut pass = scene_pass(&mut encoder, &images.color, &images.depth, nothing);
+        if let Some([x, y]) = pixel {
+            pass.set_scissor_rect(x, y, 1, 1);
+        }
+        scene.draw(&mut pass, MAIN, &self.pipelines, settings);
+        drop(pass);
+        encoder
     }
 
     /// Waits until a buffer can be read.

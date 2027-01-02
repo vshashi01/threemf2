@@ -7,8 +7,10 @@ use super::globals::ResolveSettings;
 use super::target::{COLOR_FORMAT, DEPTH_FORMAT, LAYER_FORMATS, SUM_FORMAT};
 use crate::surface::ShaderSurface;
 
+const SRGB: &str = include_str!("../shaders/srgb.wgsl");
 const COMMON: &[&str] = &[
     include_str!("../shaders/common.wgsl"),
+    SRGB,
     include_str!("../shaders/paint.wgsl"),
 ];
 const SCENE: &[&str] = &[
@@ -323,7 +325,7 @@ pub(super) fn see_through_pipeline(device: &wgpu::Device) -> wgpu::RenderPipelin
 
 impl Resolve {
     pub(super) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let module = shader(device, "resolve", &[RESOLVE]);
+        let module = shader(device, "resolve", &[SRGB, RESOLVE]);
         let pipeline = |label, entry_point, target: wgpu::ColorTargetState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),

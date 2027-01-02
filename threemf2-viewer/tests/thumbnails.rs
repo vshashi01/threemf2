@@ -6,7 +6,7 @@
 
 use std::f32::consts::TAU;
 use std::io::Cursor;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use glam::Vec3;
 use pretty_assertions::assert_eq;
@@ -25,8 +25,12 @@ use threemf2_thumbnail::{Bounds, Scene, ThumbnailConfig, ThumbnailGenerator, fro
 use threemf2_viewer::{
     Camera, DirectionKind, DisplacementView, Error, Platform, PlatformOrigin, PlatformShape,
     Renderer, SceneData, Section, Selection, SelectionMode, Settings, ShaderSurface,
-    request_device,
 };
+
+mod common {
+    pub mod renderer;
+}
+use common::renderer::with_renderer;
 
 const SIZE: u32 = 256;
 
@@ -37,28 +41,6 @@ type Triangles = Vec<[usize; 3]>;
 const DISTORTION: [f64; 12] = [
     -2.0, 0.3, 0.0, 0.2, 0.7, 0.1, 0.0, -0.4, 1.3, 3.0, -2.0, 5.0,
 ];
-
-/// Runs a test with the renderer that all tests share, one at a time. Returns `None` without a GPU.
-fn with_renderer<R>(test: impl FnOnce(&mut Renderer) -> R) -> Option<R> {
-    static RENDERER: OnceLock<Option<Mutex<Renderer>>> = OnceLock::new();
-    let renderer = RENDERER.get_or_init(|| {
-        pollster::block_on(async {
-            let instance =
-                wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-            let adapter = instance.request_adapter(&Default::default()).await.ok()?;
-            let (device, queue) = request_device(&adapter).await.ok()?;
-            let format = wgpu::TextureFormat::Rgba8Unorm;
-            Some(Mutex::new(Renderer::new(device, queue, format)))
-        })
-    });
-    let Some(renderer) = renderer else {
-        eprintln!("skipped: there is no GPU");
-        return None;
-    };
-    // A failed test does not break the renderer
-    let mut renderer = renderer.lock().unwrap_or_else(|error| error.into_inner());
-    Some(test(&mut renderer))
-}
 
 /// Draws a scene with the viewer.
 fn draw(

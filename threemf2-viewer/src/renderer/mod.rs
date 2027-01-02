@@ -27,9 +27,9 @@ use globals::{
 };
 pub use pick::{DirectionKind, SurfaceDirection, SurfacePoint};
 use pipelines::{LayerPipelines, Pipelines, Resolve, see_through_pipeline};
-#[cfg(not(target_arch = "wasm32"))]
-use target::texture_descriptor;
 use target::{OwnedBuffer, Target, attachment, depth_attachment, scene_pass};
+#[cfg(not(target_arch = "wasm32"))]
+use target::{read_image, texture_descriptor};
 
 const MAX_OUTLINE_WIDTH: f32 = 16.0;
 
@@ -563,8 +563,6 @@ impl Renderer {
         camera: &Camera,
         settings: &Settings,
     ) -> Result<Vec<u8>, Error> {
-        let [width, height] = size;
-        let gpu_error = |error: &dyn std::fmt::Display| Error::NoGpu(error.to_string());
         let texture = self.device.create_texture(&texture_descriptor(
             size,
             wgpu::TextureFormat::Rgba8Unorm,
@@ -577,39 +575,14 @@ impl Renderer {
             settings,
         );
 
-        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("pixels"),
-            size: u64::from(row) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row),
-                    rows_per_image: None,
-                },
-            },
-            texture.size(),
-        );
+        let buffer = self.copy_image(&mut encoder, &texture);
         self.queue.submit([encoder.finish()]);
         // Reading below reports any problem
         buffer.map_async(wgpu::MapMode::Read, .., |_| {});
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|error| gpu_error(&error))?;
-        let bytes = buffer
-            .get_mapped_range(..)
-            .map_err(|error| gpu_error(&error))?;
-        Ok(bytes
-            .chunks_exact(row as usize)
-            .flat_map(|row| &row[..width as usize * 4])
-            .copied()
-            .collect())
+            .map_err(|error| Error::NoGpu(error.to_string()))?;
+        read_image(&buffer, size[0])
     }
 }

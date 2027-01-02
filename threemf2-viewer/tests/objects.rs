@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 use glam::{Mat4, Vec3};
 use pretty_assertions::assert_eq;
 use threemf2::model::builder::{ModelBuilder, ObjectId};
-use threemf2::model::domain::beamlattice::ClippingMode;
 use threemf2::model::domain::boolean::BooleanOperation;
 use threemf2::model::domain::model::Unit;
 use threemf2::model::domain::object::ObjectType;
@@ -16,6 +15,11 @@ use threemf2_thumbnail::Scene;
 use threemf2_viewer::{
     Counts, Error, NodeRole, ObjectInfo, SceneData, SelectionMode, list_objects,
 };
+
+mod common {
+    pub mod models;
+}
+use common::models::add_clipped_beam;
 
 fn shift(x: f64) -> [f64; 16] {
     Transform([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, x, 0.0, 0.0]).to_column_major_matrix()
@@ -44,15 +48,7 @@ fn package() -> ThreemfPackage {
     let mesh = add_tetrahedron(&mut model, "Corner");
     let lattice = model
         .add_mesh_object(|object| {
-            object
-                .add_vertices(&[[0.0; 3], [20.0, 0.0, 0.0]])
-                .add_beam_lattice(|lattice| {
-                    lattice
-                        .radius(1.0)
-                        .add_beams(&[(0, 1)])
-                        .clippingmode(ClippingMode::Inside)
-                        .clippingmesh(mesh);
-                });
+            add_clipped_beam(object, mesh);
             Ok(())
         })
         .unwrap();

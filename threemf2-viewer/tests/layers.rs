@@ -2,8 +2,6 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::sync::{Mutex, OnceLock};
-
 use pretty_assertions::assert_eq;
 use threemf2::model::builder::{LayerBuilder, ModelBuilder, ObjectId, SliceBuilder};
 use threemf2::model::domain::model::Unit;
@@ -13,9 +11,13 @@ use threemf2::model::domain::transform::Transform;
 use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2_viewer::{
-    Camera, Error, LayerData, LayerKind, LayerView, LineColors, Renderer, Settings, has_slices,
-    has_toolpaths, request_device,
+    Camera, Error, LayerData, LayerKind, LayerView, LineColors, Settings, has_slices, has_toolpaths,
 };
+
+mod common {
+    pub mod renderer;
+}
+use common::renderer::with_renderer;
 
 const SIZE: u32 = 200;
 const TOP: [f32; 2] = [90.0, 90.0];
@@ -31,34 +33,20 @@ const UUIDS: [&str; 6] = [
     "66666666-6666-6666-6666-666666666666",
 ];
 
-/// Draws layers with a renderer that all tests share. Returns `None` without a GPU.
+/// Draws layers with the shared renderer. Returns `None` without a GPU.
 fn draw(data: &LayerData, [yaw, pitch]: [f32; 2], layers: LayerView) -> Option<Vec<u8>> {
-    static RENDERER: OnceLock<Option<Mutex<Renderer>>> = OnceLock::new();
-    let renderer = RENDERER.get_or_init(|| {
-        pollster::block_on(async {
-            let instance =
-                wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-            let adapter = instance.request_adapter(&Default::default()).await.ok()?;
-            let (device, queue) = request_device(&adapter).await.ok()?;
-            let format = wgpu::TextureFormat::Rgba8Unorm;
-            Some(Mutex::new(Renderer::new(device, queue, format)))
-        })
-    });
-    let Some(renderer) = renderer else {
-        eprintln!("skipped: there is no GPU");
-        return None;
-    };
-    let mut renderer = renderer.lock().unwrap_or_else(|error| error.into_inner());
-    pollster::block_on(renderer.set_layers(data)).unwrap();
-    let mut camera = Camera::around(data.bounds());
-    camera.set_angles(yaw, pitch);
-    camera.fit(1.0);
-    let settings = Settings {
-        layers,
-        ..Default::default()
-    };
-    let pixels = renderer.render_to_pixels([SIZE; 2], &camera, &settings);
-    Some(pixels.unwrap())
+    with_renderer(|renderer| {
+        pollster::block_on(renderer.set_layers(data)).unwrap();
+        let mut camera = Camera::around(data.bounds());
+        camera.set_angles(yaw, pitch);
+        camera.fit(1.0);
+        let settings = Settings {
+            layers,
+            ..Default::default()
+        };
+        let pixels = renderer.render_to_pixels([SIZE; 2], &camera, &settings);
+        pixels.unwrap()
+    })
 }
 
 fn only(layer: usize) -> LayerView {

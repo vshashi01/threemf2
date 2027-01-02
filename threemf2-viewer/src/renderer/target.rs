@@ -3,6 +3,7 @@
 use std::ops::Deref;
 
 use super::Renderer;
+use crate::Error;
 
 /// The format that a pass over the scene is drawn in. The colors are sRGB,
 /// also while they are lit and averaged, as in the thumbnails.
@@ -82,6 +83,39 @@ impl Renderer {
         OwnedView(texture.create_view(&Default::default()))
     }
 
+    /// Creates a buffer to read values from.
+    pub(super) fn readable_buffer(&self, size: u64) -> OwnedBuffer {
+        OwnedBuffer(self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("values to read"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        }))
+    }
+
+    /// Copies an image with 4 bytes per pixel to a new buffer, for [`read_image`].
+    pub(super) fn copy_image(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+    ) -> OwnedBuffer {
+        let row = padded_row(texture.width());
+        let buffer = self.readable_buffer(u64::from(row) * u64::from(texture.height()));
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            texture.size(),
+        );
+        buffer
+    }
+
     pub(super) fn create_target(
         &self,
         size: [u32; 2],
@@ -152,6 +186,27 @@ impl Renderer {
             resolve,
         }
     }
+}
+
+/// The bytes of a row of an image with 4 bytes per pixel in a buffer. Its end can be unused.
+fn padded_row(width: u32) -> u32 {
+    (4 * width).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+}
+
+/// Returns the bytes in a buffer, which has to be mapped.
+pub(super) fn read_buffer(buffer: &wgpu::Buffer) -> Result<wgpu::BufferView, Error> {
+    let bytes = buffer.get_mapped_range(..);
+    bytes.map_err(|error| Error::NoGpu(error.to_string()))
+}
+
+/// Returns the pixels of an image from [`Renderer::copy_image`], whose buffer has to be mapped.
+pub(super) fn read_image(buffer: &wgpu::Buffer, width: u32) -> Result<Vec<u8>, Error> {
+    let bytes = read_buffer(buffer)?;
+    Ok(bytes
+        .chunks_exact(padded_row(width) as usize)
+        .flat_map(|row| &row[..4 * width as usize])
+        .copied()
+        .collect())
 }
 
 pub(super) fn scene_pass<'e>(

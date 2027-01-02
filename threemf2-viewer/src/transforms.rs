@@ -13,26 +13,11 @@ pub(crate) fn is_upright(transform: &DMat4) -> bool {
 }
 
 pub(crate) fn to_dmat4(transform: Option<&Transform>) -> DMat4 {
-    let Some(Transform(t)) = transform else {
-        return DMat4::IDENTITY;
-    };
-    let column = |i: usize, w: f64| [t[i], t[i + 1], t[i + 2], w];
-    DMat4::from_cols_array_2d(&[
-        column(0, 0.0),
-        column(3, 0.0),
-        column(6, 0.0),
-        column(9, 1.0),
-    ])
+    transform.map_or(DMat4::IDENTITY, |Transform(values)| matrix(values))
 }
 
 pub(crate) fn from_dmat4(transform: &DMat4) -> Transform {
-    let axes = [
-        transform.x_axis,
-        transform.y_axis,
-        transform.z_axis,
-        transform.w_axis,
-    ];
-    Transform(std::array::from_fn(|i| axes[i / 3][i % 3]))
+    Transform(numbers(transform))
 }
 
 pub(crate) fn millimeters(unit: Option<&Unit>) -> f64 {
@@ -46,6 +31,7 @@ pub(crate) fn millimeters(unit: Option<&Unit>) -> f64 {
     }
 }
 
+/// Returns the matrix for the numbers of a transform in a file.
 pub(crate) fn matrix(values: &[f64; 12]) -> DMat4 {
     let [x, y, z, position] = std::array::from_fn(|i| DVec3::from_slice(&values[3 * i..3 * i + 3]));
     DMat4::from_cols(
@@ -56,6 +42,7 @@ pub(crate) fn matrix(values: &[f64; 12]) -> DMat4 {
     )
 }
 
+/// Returns the numbers that a file has for a matrix.
 pub(crate) fn numbers(matrix: &DMat4) -> [f64; 12] {
     std::array::from_fn(|i| matrix.col(i / 3)[i % 3])
 }
