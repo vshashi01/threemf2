@@ -342,10 +342,22 @@ impl<'a> Scene<'a> {
         &self.nodes
     }
 
-    /// Returns a box around everything in the scene, after applying `transform`.
+    /// Returns a box around everything in the scene, after applying `transform`. `trees` are those of the
+    /// [`Self::meshes`], in the same order.
     #[cfg(feature = "scene-parts")]
-    pub fn bounding_box(&self, transform: &glam::Mat4) -> Result<crate::bbox::BoundingBox, Error> {
-        crate::ThumbnailGenerator::default().calculate_bounding_box(self, transform)
+    pub fn bounding_box(
+        &self,
+        transform: &glam::Mat4,
+        trees: &[&TriangleTree],
+    ) -> Result<crate::bbox::BoundingBox, Error> {
+        let mut bounds = crate::thumbnail_generator::bounding_box_without_meshes(self, transform)?;
+        for ((_, entries), tree) in self.mesh_copies().into_iter().zip(trees) {
+            for entry in entries {
+                let transform = *transform * entry.transform;
+                bounds.unite(&tree.bounding_box(&transform.as_dmat4()));
+            }
+        }
+        Ok(bounds)
     }
 
     /// Returns true if there is nothing in the scene.

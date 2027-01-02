@@ -218,7 +218,10 @@ impl SceneData {
             })
             .collect();
         let solid_shells = solid_shells(scene);
-        let (center, bounds) = measure(scene, surfaces, &shells, &solid_shells)?;
+        let prepared = meshes.iter().map(|(mesh, _)| cache.mesh(mesh));
+        let prepared = prepared.collect::<Result<Vec<_>, _>>()?;
+        let trees = Vec::from_iter(prepared.iter().map(|mesh| &*mesh.triangles));
+        let (center, bounds) = measure(scene, surfaces, &trees, &shells, &solid_shells)?;
         let mut packer = Packer {
             words: Vec::new(),
             world: DMat4::from_translation(-center.as_dvec3()),
@@ -268,9 +271,8 @@ impl SceneData {
             problems: Vec::new(),
         };
 
-        for ((mesh, entries), shells) in meshes.iter().zip(&shells) {
+        for (((_, entries), prepared), shells) in meshes.iter().zip(&prepared).zip(&shells) {
             // The section view needs the tree to find the inside
-            let prepared = cache.mesh(mesh)?;
             let tree = &*prepared.triangles;
             let count = tree.order().len();
             let draw = draw(entries.len(), count);
@@ -519,6 +521,7 @@ fn solid_bounds(solid: &BooleanSolid, transform: &Mat4, shells: &SolidShells) ->
 fn measure(
     scene: &Scene,
     surfaces: &[ShaderSurface],
+    trees: &[&TriangleTree],
     shells: &[Vec<Shell>],
     solid_shells: &SolidShells,
 ) -> Result<(Vec3, SceneBounds), Error> {
@@ -530,7 +533,7 @@ fn measure(
         .map(|((_, entries), shells)| (entries, shells.iter().flat_map(Shell::reach).collect()))
         .collect();
     let along = |transform: &Mat4| -> Result<Aabb, Error> {
-        let bounds = scene.bounding_box(transform)?;
+        let bounds = scene.bounding_box(transform, trees)?;
         let mut bounds = Aabb {
             min: bounds.min,
             max: bounds.max,
@@ -1354,24 +1357,7 @@ impl Packer {
 /// Returns a box around an object or part, in the coordinates that it is placed in.
 /// Returns the exact box around a mesh.
 fn mesh_bounds(mesh: &TriangleTree, transform: &DMat4) -> Aabb {
-    let bounds = mesh.tree().bounds();
-    if !(bounds.min.is_finite() && bounds.max.is_finite()) {
-        return Aabb::EMPTY;
-    }
-    // A box stays exact unless it is turned or skewed
-    let columns = [transform.x_axis, transform.y_axis, transform.z_axis];
-    let is_along_axes = |column: &glam::DVec4| {
-        let values = column.truncate().to_array();
-        values.iter().filter(|value| **value != 0.0).count() <= 1
-    };
-    if columns.iter().all(is_along_axes) {
-        return outer_bounds(&Record::new(*transform, &bounds));
-    }
-    let mut placed = Aabb::EMPTY;
-    for corner in mesh.triangles().iter().flatten() {
-        placed.include(transform.transform_point3(corner.as_dvec3()).as_vec3());
-    }
-    placed
+    to_aabb(&mesh.bounding_box(transform))
 }
 
 /// Returns a box around a beam lattice. It is exact unless the lattice is cut or has flat ends.

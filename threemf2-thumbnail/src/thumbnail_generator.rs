@@ -471,31 +471,7 @@ impl ThumbnailGenerator {
             }
         }
 
-        for entry in &scene.booleans {
-            total_bbox.unite(&entry.solid.bounding_box(&(*transform * entry.transform)));
-        }
-
-        for entry in scene.lattices.iter().chain(&scene.implicits) {
-            let bounds = entry.surface.bounds();
-            if bounds.is_empty() {
-                continue;
-            }
-            if !bounds.is_finite() {
-                return Err(Error::ThumbnailError(format!(
-                    "The bounds of an implicit surface are not finite: {bounds:?}"
-                )));
-            }
-            let transform = *transform * entry.transform;
-            let mut bbox = BoundingBox::default();
-            bbox.expand_to_include_bounds(&bounds, &transform);
-            if let Some(lattice) = &entry.lattice {
-                bbox.intersect(&lattice.beams.bounding_box(&transform));
-            }
-            if !bbox.is_empty() {
-                total_bbox.unite(&bbox);
-            }
-        }
-
+        total_bbox.unite(&bounding_box_without_meshes(scene, transform)?);
         Ok(total_bbox)
     }
 
@@ -585,6 +561,41 @@ impl Default for ThumbnailGenerator {
     fn default() -> Self {
         Self::new(ThumbnailConfig::default())
     }
+}
+
+/// Returns a box around everything in the scene but its meshes, after applying `transform`.
+pub(crate) fn bounding_box_without_meshes(
+    scene: &Scene,
+    transform: &glam::Mat4,
+) -> Result<BoundingBox, Error> {
+    let mut total_bbox = BoundingBox::default();
+
+    for entry in &scene.booleans {
+        total_bbox.unite(&entry.solid.bounding_box(&(*transform * entry.transform)));
+    }
+
+    for entry in scene.lattices.iter().chain(&scene.implicits) {
+        let bounds = entry.surface.bounds();
+        if bounds.is_empty() {
+            continue;
+        }
+        if !bounds.is_finite() {
+            return Err(Error::ThumbnailError(format!(
+                "The bounds of an implicit surface are not finite: {bounds:?}"
+            )));
+        }
+        let transform = *transform * entry.transform;
+        let mut bbox = BoundingBox::default();
+        bbox.expand_to_include_bounds(&bounds, &transform);
+        if let Some(lattice) = &entry.lattice {
+            bbox.intersect(&lattice.beams.bounding_box(&transform));
+        }
+        if !bbox.is_empty() {
+            total_bbox.unite(&bbox);
+        }
+    }
+
+    Ok(total_bbox)
 }
 
 #[cfg(test)]

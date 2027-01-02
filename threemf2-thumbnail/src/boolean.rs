@@ -99,11 +99,7 @@ impl BooleanSolid {
 }
 
 fn mesh_bounds(triangles: &TriangleTree, transform: &Mat4) -> BoundingBox {
-    let mut bounds = BoundingBox::default();
-    for corner in triangles.triangles().iter().flatten() {
-        bounds.expand_to_include(&transform.transform_point3(*corner));
-    }
-    bounds
+    triangles.bounding_box(&transform.as_dmat4())
 }
 
 /// A stretch of a ray inside a solid.
