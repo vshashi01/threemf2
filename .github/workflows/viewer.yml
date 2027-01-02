@@ -1,0 +1,43 @@
+name: Viewer
+
+# Checks the browser build of threemf2-viewer and its page. CI.yml only covers what runs without a browser.
+
+on:
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "threemf2-viewer/**"
+      - "threemf2-thumbnail/**"
+      - "threemf2/src/**"
+      - "Cargo.lock"
+      - ".github/workflows/viewer.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # It has to be the version that the viewer is built with
+      - name: Install wasm-bindgen
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"' Cargo.lock | sed -n 's/^version = "\(.*\)".*/\1/p')
+          if [ "$(wasm-bindgen --version 2>/dev/null)" != "wasm-bindgen $version" ]; then
+            cargo install wasm-bindgen-cli --version "$version" --locked --force
+          fi
+      # Like in CI.yml, warnings do not fail it, as every new version of Rust can bring some
+      - name: Check the code for browsers
+        run: cargo clippy --locked --no-deps -p threemf2-viewer --lib --target wasm32-unknown-unknown -- -W warnings
+      # The computers of GitHub have Chrome, but no graphics card
+      - name: Build the viewer and test its page
+        run: cargo run --release --locked -p threemf2-viewer --example test_page -- --software

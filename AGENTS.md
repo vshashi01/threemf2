@@ -11,6 +11,7 @@
 - **Run benchmarks**: `cargo bench --package threemf2-benches` (add `--features any` to measure with foreign content kept, and `--features experimental-fast-read` to measure the fast list reading; data files are on Git LFS)
 - **Fuzz**: `cargo +nightly fuzz run --fuzz-dir threemf2-fuzz <target> threemf2-fuzz/corpus/<target> threemf2-fuzz/seeds/<seeds>` (requires `cargo-fuzz`; targets `model`, `layer`, `package`, and `fast_read` with `--features experimental-fast-read`; see the README)
 - **Run examples**: `cargo run --example write --features package-write`
+- **Test the page of the viewer**: `cargo run --release -p threemf2-viewer --example test_page` (needs Chrome or Edge; add `-- --no-build` if only files in `threemf2-viewer/web` changed)
 - **Lint/Format check**: `cargo fmt --all -- --check && cargo clippy --all-targets --all-features -- -D warnings`
 - **Format code**: `cargo fmt --all`
 - **MSRV**: 1.89.0 (Rust 2024 edition)

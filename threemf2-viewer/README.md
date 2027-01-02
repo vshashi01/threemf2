@@ -465,7 +465,8 @@ the outline of the selection, the axes, the grid and a finished ruler. The view 
 
 ## Use it in a page
 
-`examples/serve.rs` builds the module into `web/pkg`. [`web/main.js`](web/main.js) is a complete example.
+`examples/serve.rs` builds the module into `web/pkg`. [`web/main.js`](web/main.js) and the modules in
+`web/page` are a complete example.
 
 ```js
 import init, { Loader, Viewer } from "./pkg/threemf2_viewer.js";
@@ -522,3 +523,33 @@ Rust functions cannot run on the GPU, and `SceneData::new` returns an error for 
 
 `cargo test -p threemf2-viewer` compares images with those of `threemf2-thumbnail`. Without a GPU, these tests are
 skipped. To look at the images, set `VIEWER_TEST_IMAGES` to a folder. `examples/compare.rs` does the same for files.
+
+The page has tests of its own in `page-tests`, which use it like a person would:
+
+```
+cargo run --release -p threemf2-viewer --example test_page
+```
+
+This builds the page and runs the tests in Chrome or Edge, without opening a window. The path of another browser based on
+Chromium can be set with `BROWSER`. After `--`, these options are possible:
+
+- `--no-build` uses the last build, for changes that are only in `web`.
+- `--software` draws without the graphics card, as the workflow for pull requests does.
+- Part of a name only runs the tests that have it in theirs.
+
+## Structure
+
+- **Page:** each module in `web/page` has one topic, and only imports those below it. What several of them need is changed
+  in one place: the image in `view.js`, the open file in `file.js`, and the selection in `selection.js`. They tell others
+  about it with the events of `events.js`. The parts directly in `web` know nothing about the page.
+- **Bindings:** `src/web/viewer.rs` draws and runs on the page. `src/web/loader.rs` reads and changes files in a worker.
+- **Changes of a file:** `places.rs` names what is in a package, and `editor.rs` changes it step by step and remembers how to
+  undo that. `edit.rs`, `copies.rs` and `layer_rules.rs` build on them, and `change.rs` on all of these. `import.rs` and
+  `replace.rs` bring in other files.
+- **What to draw:** `settings.rs` and `section.rs` say how a scene looks, `camera.rs` where it is seen from, and `bounds.rs`
+  how large it is. They do not use the GPU themselves.
+- **Preparing:** the modules in `scene_data` turn a scene into the numbers that the shaders read, each for one kind of
+  shape. `layers.rs` does that for slices and toolpaths.
+- **Drawing:** the modules in `renderer` are the only ones that use the GPU, next to `src/web/viewer.rs`. `mod.rs` puts an
+  image together, `pipelines.rs` compiles the shaders, `target.rs` holds the images, `draw.rs` draws the shapes, and
+  `pick.rs` finds out what is at a pixel.

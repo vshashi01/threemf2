@@ -1,7 +1,7 @@
 // Boolean shapes. The ray collects where it enters and leaves every part, and follows them from front to
 // back to the first point inside the whole shape. See `boolean.rs` of the thumbnails.
 
-// Most levels of boolean shapes in each other, see `MAX_LEVELS` in `scene_data.rs`.
+// Most levels of boolean shapes in each other, see `MAX_LEVELS` in `scene_data/boolean.rs`.
 const MAX_LEVELS: u32 = 16u;
 
 // Most events that are looked at together. If there are more, the ray continues in another round.

@@ -10,7 +10,8 @@ use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 
 use crate::Error;
-use crate::change::{image_extension, problem, simple_name};
+use crate::error::problem;
+use crate::images::{image_extension, simple_name};
 
 /// What kind of file a resource is, judged by its content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

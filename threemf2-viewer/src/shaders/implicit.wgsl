@@ -1,6 +1,6 @@
 // Implicit surfaces, found by stepping along the ray. See `march.rs` of the thumbnails.
 //
-// This comes after the code of the surface, and after three functions made by `renderer.rs`:
+// This comes after the code of the surface, and after three functions made by `renderer/pipelines.rs`:
 // `value_at`, `gradient_at` and `color_at`.
 
 // Most steps along a ray for surfaces with a known slope. They only take many where the ray follows

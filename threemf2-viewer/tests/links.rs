@@ -4,7 +4,6 @@ use std::io::Cursor;
 
 use pretty_assertions::assert_eq;
 use threemf2::model::builder::{ModelBuilder, ObjectId};
-use threemf2::model::domain::beamlattice::ClippingMode;
 use threemf2::model::domain::boolean::BooleanOperation;
 use threemf2::model::domain::model::Unit;
 use threemf2::model::domain::slice::SliceStack;
@@ -17,6 +16,11 @@ use threemf2_viewer::{
     Change, Content, FieldKey, FieldPage, Graph, ImportItems, LinkKey, NewNode, NodeKey, Undo,
     apply_change, import_objects, save_package,
 };
+
+mod common {
+    pub mod models;
+}
+use common::models::add_clipped_beam;
 
 const PART: &str = "/3D/part.model";
 const UUID: &str = "11111111-2222-4333-8444-555555555550";
@@ -61,16 +65,8 @@ fn package() -> ThreemfPackage {
     let mesh = add_mesh(&mut model, "Mesh", &[]);
     add_mesh(&mut model, "Painted", &[(red, 0), (two, 1), (red, 0)]);
     let lattice = model.add_mesh_object(|object| {
-        object
-            .name("Lattice")
-            .add_vertices(&[[0.0; 3], [20.0, 0.0, 0.0]])
-            .add_beam_lattice(|lattice| {
-                lattice
-                    .radius(1.0)
-                    .add_beams(&[(0, 1)])
-                    .clippingmode(ClippingMode::Inside)
-                    .clippingmesh(mesh);
-            });
+        object.name("Lattice");
+        add_clipped_beam(object, mesh);
         Ok(())
     });
     lattice.unwrap();

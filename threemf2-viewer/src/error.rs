@@ -42,3 +42,8 @@ pub enum Error {
     #[error("no usable GPU was found: {0}")]
     NoGpu(String),
 }
+
+/// Refuses a change.
+pub(crate) fn problem<T>(text: impl Into<String>) -> Result<T, Error> {
+    Err(Error::InvalidEdit(text.into()))
+}

@@ -5,7 +5,7 @@ use threemf2::model::domain::model::Unit;
 use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::Scene;
 
-use crate::gizmo::node_places;
+use crate::node_places::node_places;
 use crate::objects::metadata_entries;
 use crate::transfer::{Transfer, transfer_struct};
 use crate::{

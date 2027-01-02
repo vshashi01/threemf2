@@ -204,27 +204,45 @@ fn solve(columns: mat3x3f, v: vec3f) -> vec3f {
     return vec3f(dot(bc, v), dot(ca, v), dot(ab, v)) / volume;
 }
 
-fn to_shell(s: u32, p: vec3f) -> vec3f {
+// The triangle of a shell: a corner with the edges from there, and the direction there with its changes along them.
+struct ShellCorners {
+    a: vec3f,
+    ab: vec3f,
+    ac: vec3f,
+    d: vec3f,
+    along_b: vec3f,
+    along_c: vec3f,
+}
+
+fn read_shell(s: u32) -> ShellCorners {
     let a = read_vec3(s);
-    let ab = read_vec3(s + 3u) - a;
-    let ac = read_vec3(s + 6u) - a;
     let d = read_vec3(s + 9u);
-    let along_b = read_vec3(s + 12u) - d;
-    let along_c = read_vec3(s + 15u) - d;
-    let middle = normalize(d + (along_b + along_c) / 3.0);
-    var q = solve(mat3x3f(ab, ac, middle), p - a);
+    return ShellCorners(
+        a,
+        read_vec3(s + 3u) - a,
+        read_vec3(s + 6u) - a,
+        d,
+        read_vec3(s + 12u) - d,
+        read_vec3(s + 15u) - d,
+    );
+}
+
+fn to_shell(s: u32, p: vec3f) -> vec3f {
+    let shell = read_shell(s);
+    let middle = normalize(shell.d + (shell.along_b + shell.along_c) / 3.0);
+    var q = solve(mat3x3f(shell.ab, shell.ac, middle), p - shell.a);
     if words[s + 36u] == 1u {
         return q;
     }
     for (var i = 0u; i < 5u; i++) {
-        let direction = d + along_b * q.x + along_c * q.y;
+        let direction = shell.d + shell.along_b * q.x + shell.along_c * q.y;
         let size = max(length(direction), 1e-3);
         let n = direction / size;
-        let missing = p - (a + ab * q.x + ac * q.y + n * q.z);
+        let missing = p - (shell.a + shell.ab * q.x + shell.ac * q.y + n * q.z);
         // How the direction turns, which always has a length of 1
-        let turn_b = (along_b - n * dot(n, along_b)) / size;
-        let turn_c = (along_c - n * dot(n, along_c)) / size;
-        q += solve(mat3x3f(ab + turn_b * q.z, ac + turn_c * q.z, n), missing);
+        let turn_b = (shell.along_b - n * dot(n, shell.along_b)) / size;
+        let turn_c = (shell.along_c - n * dot(n, shell.along_c)) / size;
+        q += solve(mat3x3f(shell.ab + turn_b * q.z, shell.ac + turn_c * q.z, n), missing);
     }
     return q;
 }
@@ -531,13 +549,8 @@ fn trace_shell(s: u32, ray: LocalRay, kept: Span) -> ShellHit {
 
 // Returns the normal out of the solid.
 fn shell_hit_normal(s: u32, hit: ShellHit) -> vec3f {
-    let a = read_vec3(s);
-    let ab = read_vec3(s + 3u) - a;
-    let ac = read_vec3(s + 6u) - a;
-    let d = read_vec3(s + 9u);
-    let along_b = read_vec3(s + 12u) - d;
-    let along_c = read_vec3(s + 15u) - d;
-    let direction = d + along_b * hit.weights.y + along_c * hit.weights.z;
+    let shell = read_shell(s);
+    let direction = shell.d + shell.along_b * hit.weights.y + shell.along_c * hit.weights.z;
     if hit.part != TOP {
         let from_corner = (hit.part + 1u) % 3u;
         let to_corner = (hit.part + 2u) % 3u;
@@ -567,9 +580,9 @@ fn shell_hit_normal(s: u32, hit: ShellHit) -> vec3f {
     let height = factor * values[0];
     let rise_b = (factors.y - factors.x) * values[0] + factor * dot(slope, uv_b);
     let rise_c = (factors.z - factors.x) * values[0] + factor * dot(slope, uv_c);
-    let turn_b = (along_b - n * dot(n, along_b)) / size;
-    let turn_c = (along_c - n * dot(n, along_c)) / size;
-    return cross(ab + turn_b * height + n * rise_b, ac + turn_c * height + n * rise_c);
+    let turn_b = (shell.along_b - n * dot(n, shell.along_b)) / size;
+    let turn_c = (shell.along_c - n * dot(n, shell.along_c)) / size;
+    return cross(shell.ab + turn_b * height + n * rise_b, shell.ac + turn_c * height + n * rise_c);
 }
 
 @fragment

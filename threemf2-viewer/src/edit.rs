@@ -1,19 +1,17 @@
 //! What can be changed about the nodes of a [`Graph`](crate::Graph), as fields with a text for their value.
 
-use threemf2::model::domain::boolean::{BooleanOperation, BooleanShape};
-use threemf2::model::domain::component::Components;
+use threemf2::model::domain::boolean::BooleanOperation;
 use threemf2::model::domain::displacement::{ChannelName, Filter, TileStyle};
-use threemf2::model::domain::model::Model;
 use threemf2::model::domain::object::{Object, ObjectKind, ObjectType};
 use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::{
     Color, Double, OptionalResourceIndex, PathResource, ResourceId, StrResource,
 };
 use threemf2::package::ThreemfPackage;
-use threemf2_thumbnail::parts::is_root_part;
 
-use crate::change::color_count;
-use crate::{Error, rotation};
+use crate::colors::color_count;
+use crate::places::{IDENTITY, Place, find_model, places};
+use crate::{Error, FieldKey, rotation};
 
 /// How the value of a [`Field`] is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,17 +37,6 @@ pub enum FieldKind {
     TileStyle,
     /// `auto`, `linear` or `nearest`.
     Filter,
-}
-
-/// Names a value in a package that can be changed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FieldKey {
-    /// The path of the model part, or `None` for the root model.
-    pub part: Option<PathResource>,
-    /// The resource that has the value, or `None` for the build.
-    pub id: Option<ResourceId>,
-    /// Which value it is, such as `name` or `component.2.position`.
-    pub name: String,
 }
 
 /// A value that can be changed.
@@ -555,9 +542,6 @@ fn linear(Transform(values): &Transform) -> [f64; 9] {
     std::array::from_fn(|i| values[i])
 }
 
-pub(crate) const IDENTITY: Transform =
-    Transform([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
-
 fn position_text(Transform(values): &Transform) -> String {
     format!("{} {} {}", values[9], values[10], values[11])
 }
@@ -648,132 +632,6 @@ fn filter_text(filter: &Filter) -> &'static str {
 fn number_text(index: OptionalResourceIndex) -> String {
     let number = index.get().map(|index| (index + 1).to_string());
     number.unwrap_or_default()
-}
-
-pub(crate) fn find_model<'a>(
-    package: &'a ThreemfPackage,
-    part: Option<&PathResource>,
-) -> Option<&'a Model> {
-    match part {
-        None => Some(&package.root),
-        Some(path) => package.sub_models.get(path),
-    }
-}
-
-/// Where an object is used.
-pub(crate) struct Place<'a> {
-    /// The model part of the user.
-    pub(crate) part: Option<PathResource>,
-    /// The object that uses it, or `None` for the build.
-    pub(crate) owner: Option<ResourceId>,
-    /// The model part and id of what is used.
-    pub(crate) used: (Option<PathResource>, ResourceId),
-    /// What the names of its fields start with.
-    pub(crate) name: String,
-    title: String,
-    pub(crate) transform: Option<&'a Transform>,
-    /// Only items of the build have one.
-    part_number: Option<String>,
-}
-
-/// Returns all places of a package: first the build, and then those in objects.
-pub(crate) fn places(package: &ThreemfPackage) -> impl Iterator<Item = Place<'_>> {
-    let items = package.root.build.item.iter().enumerate();
-    let items = items.map(|(i, item)| Place {
-        part: None,
-        owner: None,
-        used: resolve(package, None, item.path.as_ref(), item.objectid),
-        name: format!("item.{i}"),
-        title: format!("Item {}", i + 1),
-        transform: item.transform.as_ref(),
-        part_number: Some(
-            item.partnumber
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_default(),
-        ),
-    });
-    let mut parts: Vec<_> = package.sub_models.iter().collect();
-    parts.sort_by_key(|(path, _)| path.to_string());
-    let models = std::iter::once((None, &package.root))
-        .chain(parts.into_iter().map(|(path, model)| (Some(path), model)));
-    let inside = models.flat_map(move |(part, model)| {
-        let objects = model.resources.object.iter();
-        objects.flat_map(move |object| match &object.kind {
-            Some(ObjectKind::Components(components)) => {
-                component_places(package, part, object.id, components)
-            }
-            Some(ObjectKind::BooleanShape(shape)) => {
-                boolean_places(package, part, object.id, shape)
-            }
-            _ => Vec::new(),
-        })
-    });
-    items.chain(inside)
-}
-
-fn component_places<'a>(
-    package: &'a ThreemfPackage,
-    part: Option<&'a PathResource>,
-    owner: ResourceId,
-    components: &'a Components,
-) -> Vec<Place<'a>> {
-    let components = components.component.iter().enumerate();
-    components
-        .map(|(i, component)| Place {
-            part: part.cloned(),
-            owner: Some(owner),
-            used: resolve(package, part, component.path.as_ref(), component.objectid),
-            name: format!("component.{i}"),
-            title: format!("Component {}", i + 1),
-            transform: component.transform.as_ref(),
-            part_number: None,
-        })
-        .collect()
-}
-
-fn boolean_places<'a>(
-    package: &'a ThreemfPackage,
-    part: Option<&'a PathResource>,
-    owner: ResourceId,
-    shape: &'a BooleanShape,
-) -> Vec<Place<'a>> {
-    let base = Place {
-        part: part.cloned(),
-        owner: Some(owner),
-        used: resolve(package, part, shape.path.as_ref(), shape.objectid),
-        name: "base".into(),
-        title: "Base".into(),
-        transform: shape.transform.as_ref(),
-        part_number: None,
-    };
-    let operands = shape.booleans.iter().enumerate();
-    let operands = operands.map(|(i, operand)| Place {
-        part: part.cloned(),
-        owner: Some(owner),
-        used: resolve(package, part, operand.path.as_ref(), operand.objectid),
-        name: format!("operand.{i}"),
-        title: format!("Operand {}", i + 1),
-        transform: operand.transform.as_ref(),
-        part_number: None,
-    });
-    std::iter::once(base).chain(operands).collect()
-}
-
-/// Returns the model part and id of an object that is used from a model part.
-pub(crate) fn resolve(
-    package: &ThreemfPackage,
-    from: Option<&PathResource>,
-    path: Option<&PathResource>,
-    id: ResourceId,
-) -> (Option<PathResource>, ResourceId) {
-    match path {
-        None => (from.cloned(), id),
-        Some(path) if !package.sub_models.contains_key(path) && is_root_part(package, path) => {
-            (None, id)
-        }
-        Some(path) => (Some(path.clone()), id),
-    }
 }
 
 /// Returns the fields of a place. The title names who uses it, or else what is used.

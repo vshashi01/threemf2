@@ -2,7 +2,6 @@
 
 use pretty_assertions::assert_eq;
 use threemf2::model::builder::{ModelBuilder, ObjectId};
-use threemf2::model::domain::beamlattice::ClippingMode;
 use threemf2::model::domain::boolean::BooleanOperation;
 use threemf2::model::domain::model::Unit;
 use threemf2::model::domain::object::ObjectKind;
@@ -11,6 +10,11 @@ use threemf2::model::domain::types::{OptionalResourceId, OptionalResourceIndex, 
 use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2_viewer::{Graph, GraphNodeKind, LinkPlace, list_objects};
+
+mod common {
+    pub mod models;
+}
+use common::models::add_clipped_beam;
 
 const PART: &str = "/3D/part.model";
 
@@ -43,16 +47,8 @@ fn package() -> ThreemfPackage {
     let mesh = add_triangle(&mut model, "Mesh", &[materials, 77, materials]);
     let lattice = model
         .add_mesh_object(|object| {
-            object
-                .name("Lattice")
-                .add_vertices(&[[0.0; 3], [20.0, 0.0, 0.0]])
-                .add_beam_lattice(|lattice| {
-                    lattice
-                        .radius(1.0)
-                        .add_beams(&[(0, 1)])
-                        .clippingmode(ClippingMode::Inside)
-                        .clippingmesh(mesh);
-                });
+            object.name("Lattice");
+            add_clipped_beam(object, mesh);
             Ok(())
         })
         .unwrap();

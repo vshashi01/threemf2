@@ -12,9 +12,9 @@ use threemf2::package::ThreemfPackage;
 use threemf2::package::builder::ThreemfPackageBuilder;
 use threemf2::package::domain::content_types::{DefaultContentTypeEnum, DefaultContentTypes};
 
-use crate::change::used_objects;
 use crate::edit::set_field;
 use crate::layer_rules::exact_rotations;
+use crate::places::used_objects;
 use crate::{Error, NodeKey};
 
 /// Returns a package without objects and with an empty build.

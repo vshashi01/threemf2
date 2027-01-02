@@ -27,18 +27,6 @@ const NOT_PAINTED: PaintPoint = PaintPoint(0u, 0u, vec3f(1.0, 0.0, 0.0), 1.0);
 // A negative alpha stands for no color.
 const NO_COLOR: vec4f = vec4f(0.0, 0.0, 0.0, -1.0);
 
-fn to_linear(c: vec3f) -> vec3f {
-    let low = c / 12.92;
-    let high = pow((max(c, vec3f(0.0)) + 0.055) / 1.055, vec3f(2.4));
-    return select(high, low, c <= vec3f(0.04045));
-}
-
-fn to_srgb(c: vec3f) -> vec3f {
-    let low = c * 12.92;
-    let high = 1.055 * pow(max(c, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055;
-    return select(high, low, c <= vec3f(0.0031308));
-}
-
 // Returns the texel of the image to use for any texel, also outside of it.
 fn tile(style: u32, texel: i32, size: i32) -> i32 {
     if style == 0u {

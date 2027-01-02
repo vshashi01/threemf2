@@ -1,6 +1,6 @@
 // What all shaders share: the camera, the scene, colors and light.
 //
-// The scene is one buffer of words, packed by `scene_data.rs`. Position 0 stands for data that is
+// The scene is one buffer of words, packed by the modules in `scene_data`. Position 0 stands for data that is
 // left out.
 
 struct Camera {

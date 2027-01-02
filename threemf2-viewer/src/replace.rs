@@ -8,12 +8,14 @@ use threemf2::model::domain::types::{PathResource, ResourceId};
 use threemf2::package::ThreemfPackage;
 use threemf2_thumbnail::parts::Texture;
 
-use crate::change::{Editor, new_texture, problem, undo_failed};
 use crate::copies::object_size;
-use crate::edit::find_model;
+use crate::editor::{Editor, undo_failed};
+use crate::error::problem;
+use crate::images::new_texture;
 use crate::import::import;
 use crate::layer_rules::{LayerGuard, LayeredObjects};
 use crate::mesh_file::file_stem;
+use crate::places::find_model;
 use crate::{
     Error, Graph, ImportItems, NodeKey, ObjectCopy, ObjectInfo, Undo, empty_package,
     import_objects, list_objects,
