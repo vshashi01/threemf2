@@ -22,17 +22,6 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
-      # Temporary
-      - name: Find the options for WebGPU
-        run: |
-          ls /usr/share/vulkan/icd.d || true
-          bash .github/probe-webgpu.sh
-          echo "==== with Mesa"
-          sudo apt-get update -q > /dev/null
-          sudo apt-get install -yq mesa-vulkan-drivers > /dev/null
-          ls /usr/share/vulkan/icd.d
-          bash .github/probe-webgpu.sh
-          exit 1
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable

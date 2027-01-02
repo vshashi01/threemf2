@@ -54,7 +54,8 @@ impl Browser {
             if is_software {
                 command.args([
                     "--use-webgpu-adapter=swiftshader",
-                    "--enable-features=Vulkan",
+                    "--use-angle=swiftshader",
+                    "--enable-unsafe-swiftshader",
                 ]);
             }
             command
