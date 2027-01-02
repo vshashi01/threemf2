@@ -7,12 +7,9 @@ use threemf2::model::domain::beamlattice::BeamLattice;
 use threemf2::model::domain::boolean::{Boolean, BooleanOperation, BooleanShape};
 use threemf2::model::domain::build::Item;
 use threemf2::model::domain::component::{Component, Components};
-use threemf2::model::domain::material::{ColorElement, ColorGroup, Texture2D, TextureContentType};
-use threemf2::model::domain::model::{Model, ThreemfExtensions};
+use threemf2::model::domain::material::{ColorElement, ColorGroup};
 use threemf2::model::domain::object::{Object, ObjectKind, ObjectType};
-use threemf2::model::domain::resources::Resources;
 use threemf2::model::domain::resources::{Base, BaseMaterials};
-use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::{
     OptionalResourceId, OptionalResourceIndex, PathResource, ResourceId, UuidResource,
 };
@@ -21,32 +18,18 @@ use threemf2::package::domain::relationship::RelationshipType;
 use threemf2::threemf_namespaces::ThreemfNamespace;
 use threemf2_thumbnail::parts::Texture;
 
+use crate::colors::{Colors, color_count, visit_colors};
 use crate::copies::{moved, place_copies};
-use crate::edit::{FieldKey, places, resolve, restore_field, set_field};
-use crate::import::TEXTURE_TYPE;
+use crate::edit::{restore_field, set_field};
+use crate::editor::{
+    Editor, Entries, components, items, model_mut, next_uuid, object_mut, operands, undo_failed,
+};
+use crate::error::problem;
+use crate::images::{TEXTURE_TYPE, content_type, image_extension, new_texture, simple_name};
 use crate::layer_rules::LayerGuard;
 use crate::layers::{from_dmat4, to_dmat4};
-use crate::{Error, Graph};
-
-/// Names a node of a [`Graph`](crate::Graph), except for files.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NodeKey {
-    /// The path of the model part, or `None` for the root model.
-    pub part: Option<PathResource>,
-    /// The id of the resource, or `None` for the build.
-    pub id: Option<ResourceId>,
-}
-
-/// Names a [`GraphLink`](crate::GraphLink), which stands for all places where a node uses another one the same way.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinkKey {
-    /// The node that is used.
-    pub source: NodeKey,
-    /// The node that uses it.
-    pub user: NodeKey,
-    /// See [`GraphLink::role`](crate::GraphLink::role).
-    pub role: String,
-}
+use crate::places::{BUILD, places, resolve, used_objects};
+use crate::{Error, FieldKey, Graph, LinkKey, NodeKey, Undo};
 
 /// What [`Change::Create`] adds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,20 +91,6 @@ pub enum Change {
     Delete(NodeKey),
 }
 
-pub(crate) type Step = Box<dyn FnOnce(&mut ThreemfPackage) + Send>;
-
-/// Takes a [`Change`] back. The package has to be as it was right after it.
-#[derive(Default)]
-pub struct Undo(pub(crate) Vec<Step>);
-
-impl Undo {
-    pub fn apply(self, package: &mut ThreemfPackage) {
-        for step in self.0.into_iter().rev() {
-            step(package);
-        }
-    }
-}
-
 /// Applies a change, and returns how to undo it and the node that it has added. Nothing changes if it is not possible.
 ///
 /// Slices show an object as a whole. While it has some, what it is made of cannot be changed, and it can only be turned
@@ -147,16 +116,6 @@ pub fn apply_change(
     }
 }
 
-/// Takes back what a change has done before it failed.
-pub(crate) fn undo_failed<T>(editor: Editor, error: Error) -> Result<T, Error> {
-    Undo(editor.undo).apply(editor.package);
-    Err(error)
-}
-
-pub(crate) fn problem<T>(text: impl Into<String>) -> Result<T, Error> {
-    Err(Error::InvalidEdit(text.into()))
-}
-
 /// What a node is, as far as it matters for links.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -179,12 +138,6 @@ impl Kind {
         use Kind::*;
         matches!(self, Mesh | Assembly | BooleanShape | UnknownObject)
     }
-}
-
-pub(crate) struct Editor<'a> {
-    pub(crate) package: &'a mut ThreemfPackage,
-    pub(crate) undo: Vec<Step>,
-    pub(crate) uuid: &'a str,
 }
 
 impl Editor<'_> {
@@ -780,20 +733,6 @@ impl Editor<'_> {
 
     // ---- What is there
 
-    fn model(&self, part: &Option<PathResource>) -> Result<&Model, Error> {
-        let model = match part {
-            None => Some(&self.package.root),
-            Some(path) => self.package.sub_models.get(path),
-        };
-        model.map_or_else(|| problem("its model file is missing"), Ok)
-    }
-
-    fn object(&self, node: &NodeKey) -> Option<&Object> {
-        let model = self.model(&node.part).ok()?;
-        let mut objects = model.resources.object.iter();
-        objects.find(|object| Some(object.id) == node.id)
-    }
-
     fn kind(&self, node: &NodeKey) -> Result<Kind, Error> {
         let Some(id) = node.id else {
             return Ok(Kind::Build);
@@ -929,28 +868,6 @@ impl Editor<'_> {
 
     // ---- New content
 
-    /// Returns an id that nothing has or refers to.
-    pub(crate) fn new_id(&self, part: &Option<PathResource>) -> Result<ResourceId, Error> {
-        self.model(part)?;
-        let nodes = Graph::new(self.package).nodes;
-        let ids = nodes.iter().filter(|node| node.part == *part);
-        let last = ids.filter_map(|node| node.id).max().unwrap_or(0);
-        if last >= i32::MAX as u32 {
-            return problem("the file has no ids left");
-        }
-        Ok(last + 1)
-    }
-
-    /// Returns the given UUID if others in the model part have one.
-    pub(crate) fn new_uuid(&self, user: &NodeKey) -> Option<UuidResource> {
-        let model = self.model(&user.part).ok()?;
-        let extensions = model.requiredextensions.get();
-        let has_uuids = extensions.contains(&ThreemfNamespace::Prod)
-            || model.build.uuid.is_some()
-            || (model.resources.object.iter()).any(|object| object.uuid.is_some());
-        has_uuids.then(|| self.uuid.into())
-    }
-
     fn new_component(&mut self, source: &NodeKey, user: &NodeKey) -> Result<Component, Error> {
         Ok(Component {
             objectid: source.id.unwrap_or_default(),
@@ -959,149 +876,6 @@ impl Editor<'_> {
             uuid: self.new_uuid(user),
             any_extensions: Default::default(),
         })
-    }
-
-    /// Lists an extension as required.
-    pub(crate) fn require(
-        &mut self,
-        part: &Option<PathResource>,
-        extension: ThreemfNamespace,
-    ) -> Result<(), Error> {
-        let old = self.model(part)?.requiredextensions.clone();
-        if old.get().contains(&extension) {
-            return Ok(());
-        }
-        let new = ThreemfExtensions::new_from_iter(old.get().iter().chain(once(&extension)));
-        let part = part.clone();
-        if let Some(model) = model_mut(self.package, &part) {
-            model.requiredextensions = new;
-        }
-        self.undo.push(Box::new(move |package| {
-            if let Some(model) = model_mut(package, &part) {
-                model.requiredextensions = old;
-            }
-        }));
-        Ok(())
-    }
-
-    pub(crate) fn push<T: 'static>(
-        &mut self,
-        user: &NodeKey,
-        list: Entries<T>,
-        new: T,
-    ) -> Result<(), Error> {
-        let Some(entries) = list(self.package, user) else {
-            return problem("this cannot contain anything");
-        };
-        entries.push(new);
-        let user = user.clone();
-        self.undo.push(Box::new(move |package| {
-            list(package, &user).and_then(Vec::pop);
-        }));
-        Ok(())
-    }
-
-    /// Removes entries by their ascending indices. `needed` tells why there has to be one left.
-    fn remove<T: Send + 'static>(
-        &mut self,
-        user: &NodeKey,
-        list: Entries<T>,
-        indices: &[usize],
-        needed: Option<&str>,
-    ) -> Result<(), Error> {
-        let missing = || Error::InvalidEdit("this link is not there anymore".to_string());
-        let entries = list(self.package, user).ok_or_else(missing)?;
-        if indices.last().is_none_or(|last| *last >= entries.len()) {
-            return Err(missing());
-        }
-        if let Some(needed) = needed.filter(|_| indices.len() == entries.len()) {
-            return problem(needed);
-        }
-        let mut removed = Vec::with_capacity(indices.len());
-        let mut wanted = indices.iter().peekable();
-        let mut kept = Vec::with_capacity(entries.len() - indices.len());
-        for (i, entry) in std::mem::take(entries).into_iter().enumerate() {
-            if wanted.next_if_eq(&&i).is_some() {
-                removed.push((i, entry));
-            } else {
-                kept.push(entry);
-            }
-        }
-        *entries = kept;
-        let user = user.clone();
-        self.undo.push(Box::new(move |package| {
-            let Some(entries) = list(package, &user) else {
-                return;
-            };
-            let mut kept = std::mem::take(entries).into_iter();
-            for (i, entry) in removed {
-                let missing = i - entries.len();
-                entries.extend(kept.by_ref().take(missing));
-                entries.push(entry);
-            }
-            entries.extend(kept);
-        }));
-        Ok(())
-    }
-
-    /// Sets the data of an object of the root model. Its id and UUID stay.
-    pub(crate) fn replace_object(&mut self, mut new: Object) -> Result<(), Error> {
-        let mut objects = self.package.root.resources.object.iter_mut();
-        let Some(object) = objects.find(|object| object.id == new.id) else {
-            return problem("an object is not there anymore");
-        };
-        new.uuid = object.uuid.clone();
-        let old = std::mem::replace(object, new);
-        self.undo.push(Box::new(move |package| {
-            let mut objects = package.root.resources.object.iter_mut();
-            if let Some(object) = objects.find(|object| object.id == old.id) {
-                *object = old;
-            }
-        }));
-        Ok(())
-    }
-
-    pub(crate) fn push_resource<T: 'static>(
-        &mut self,
-        part: &Option<PathResource>,
-        list: fn(&mut Resources) -> &mut Vec<T>,
-        new: T,
-    ) -> Result<(), Error> {
-        self.model(part)?;
-        let part = part.clone();
-        if let Some(model) = model_mut(self.package, &part) {
-            list(&mut model.resources).push(new);
-        }
-        self.undo.push(Box::new(move |package| {
-            if let Some(model) = model_mut(package, &part) {
-                list(&mut model.resources).pop();
-            }
-        }));
-        Ok(())
-    }
-
-    fn take_resource<T: Send + 'static>(
-        &mut self,
-        part: &Option<PathResource>,
-        list: fn(&mut Resources) -> &mut Vec<T>,
-        is_it: impl Fn(&T) -> bool,
-    ) -> Result<(), Error> {
-        let part = part.clone();
-        let model = model_mut(self.package, &part);
-        let entries = model.map(|model| list(&mut model.resources));
-        let index = entries.and_then(|entries| {
-            let index = entries.iter().position(is_it)?;
-            Some((index, entries.remove(index)))
-        });
-        let Some((index, resource)) = index else {
-            return problem("it is not there anymore");
-        };
-        self.undo.push(Box::new(move |package| {
-            if let Some(model) = model_mut(package, &part) {
-                list(&mut model.resources).insert(index, resource);
-            }
-        }));
-        Ok(())
     }
 
     // ---- Single references
@@ -1417,11 +1191,6 @@ impl Editor<'_> {
     }
 }
 
-pub(crate) const BUILD: NodeKey = NodeKey {
-    part: None,
-    id: None,
-};
-
 fn sorted(indices: &[usize]) -> Vec<usize> {
     let mut indices = indices.to_vec();
     indices.sort_unstable();
@@ -1434,188 +1203,10 @@ const MAX_COUNT: usize = 10_000;
 
 const TOO_FEW_COLORS: &str = "the object uses more colors than there are in this group";
 
-/// A reference to a group of colors, and to some in it.
-#[derive(Clone, Copy, PartialEq, Default)]
-pub(crate) struct Colors {
-    pub(crate) pid: OptionalResourceId,
-    indices: [OptionalResourceIndex; 3],
-}
-
-impl Colors {
-    fn exceeds(&self, count: usize) -> bool {
-        let mut indices = self.indices.iter().filter_map(|index| index.get());
-        indices.any(|index| index as usize >= count)
-    }
-}
-
-/// Lets a function change the colors of an object, its lattice, triangles, beams and balls. It gets a number for each,
-/// which is 0 for the object itself, and the group that it used before anything changed.
-pub(crate) fn visit_colors(
-    object: &mut Object,
-    mut visit: impl FnMut(usize, Option<ResourceId>, &mut Colors),
-) {
-    let mut slot = 0;
-    let mut visit = |inherited: Option<ResourceId>,
-                     pid: &mut OptionalResourceId,
-                     indices: &mut [&mut OptionalResourceIndex]| {
-        let mut colors = Colors {
-            pid: *pid,
-            ..Colors::default()
-        };
-        for (copy, index) in colors.indices.iter_mut().zip(indices.iter()) {
-            *copy = **index;
-        }
-        visit(slot, pid.get().or(inherited), &mut colors);
-        slot += 1;
-        *pid = colors.pid;
-        for (index, copy) in indices.iter_mut().zip(colors.indices) {
-            **index = copy;
-        }
-    };
-    let own = object.pid.get();
-    visit(None, &mut object.pid, &mut [&mut object.pindex]);
-    let lattice = match &mut object.kind {
-        Some(ObjectKind::Mesh(mesh)) => {
-            for t in &mut mesh.triangles.triangle {
-                visit(own, &mut t.pid, &mut [&mut t.p1, &mut t.p2, &mut t.p3]);
-            }
-            &mut mesh.beamlattice
-        }
-        Some(ObjectKind::DisplacementMesh(mesh)) => {
-            for t in &mut mesh.triangles.triangle {
-                visit(own, &mut t.pid, &mut [&mut t.p1, &mut t.p2, &mut t.p3]);
-            }
-            &mut mesh.beamlattice
-        }
-        _ => return,
-    };
-    if let Some(lattice) = lattice {
-        let inherited = lattice.pid.get().or(own);
-        visit(own, &mut lattice.pid, &mut [&mut lattice.pindex]);
-        for beam in &mut lattice.beams.beam {
-            visit(inherited, &mut beam.pid, &mut [&mut beam.p1, &mut beam.p2]);
-        }
-        for ball in lattice.balls.iter_mut().flat_map(|balls| &mut balls.ball) {
-            visit(inherited, &mut ball.pid, &mut [&mut ball.p]);
-        }
-    }
-}
-
-/// Returns how many colors a group has, or `None` if there is no group of colors with this id.
-pub(crate) fn color_count(resources: &Resources, id: ResourceId) -> Option<usize> {
-    let materials = resources.basematerials.iter().map(|g| (g.id, g.base.len()));
-    let colors = resources.colorgroup.iter().map(|g| (g.id, g.color.len()));
-    let textures = resources.texture2dgroup.iter();
-    let textures = textures.map(|g| (g.id, g.tex2coord.len()));
-    let mixtures = resources.compositematerials.iter();
-    let mixtures = mixtures.map(|g| (g.id, g.composite.len()));
-    let layers = resources.multiproperties.iter();
-    let layers = layers.map(|g| (g.id, g.multi.len()));
-    let mut groups = materials
-        .chain(colors)
-        .chain(textures)
-        .chain(mixtures)
-        .chain(layers);
-    groups.find(|group| group.0 == id).map(|group| group.1)
-}
-
-/// Returns the objects that another one in a model part uses.
-pub(crate) fn used_objects(
-    package: &ThreemfPackage,
-    part: &Option<PathResource>,
-    object: &Object,
-) -> Vec<NodeKey> {
-    let places = used_places(package, part, object).into_iter();
-    let mut nodes: Vec<_> = places.map(|(node, _)| node).collect();
-    let lattice = match &object.kind {
-        Some(ObjectKind::Mesh(mesh)) => &mesh.beamlattice,
-        Some(ObjectKind::DisplacementMesh(mesh)) => &mesh.beamlattice,
-        _ => return nodes,
-    };
-    let meshes = lattice
-        .iter()
-        .flat_map(|lattice| [lattice.clippingmesh.get(), lattice.representationmesh.get()]);
-    nodes.extend(meshes.flatten().map(|id| {
-        let (part, id) = resolve(package, part.as_ref(), None, id);
-        NodeKey { part, id: Some(id) }
-    }));
-    nodes
-}
-
-/// Returns the objects that are in an assembly or boolean shape, and where they are.
-pub(crate) fn used_places<'a>(
-    package: &ThreemfPackage,
-    part: &Option<PathResource>,
-    object: &'a Object,
-) -> Vec<(NodeKey, Option<&'a Transform>)> {
-    let node = |path: &Option<PathResource>, id| {
-        let (part, id) = resolve(package, part.as_ref(), path.as_ref(), id);
-        NodeKey { part, id: Some(id) }
-    };
-    match &object.kind {
-        Some(ObjectKind::Components(components)) => {
-            let components = components.component.iter();
-            components
-                .map(|c| (node(&c.path, c.objectid), c.transform.as_ref()))
-                .collect()
-        }
-        Some(ObjectKind::BooleanShape(shape)) => {
-            let operands = shape.booleans.iter();
-            let operands = operands.map(|o| (node(&o.path, o.objectid), o.transform.as_ref()));
-            let base = (node(&shape.path, shape.objectid), shape.transform.as_ref());
-            once(base).chain(operands).collect()
-        }
-        _ => Vec::new(),
-    }
-}
-
-fn model_mut<'a>(
-    package: &'a mut ThreemfPackage,
-    part: &Option<PathResource>,
-) -> Option<&'a mut Model> {
-    match part {
-        None => Some(&mut package.root),
-        Some(path) => package.sub_models.get_mut(path),
-    }
-}
-
-fn object_mut<'a>(package: &'a mut ThreemfPackage, node: &NodeKey) -> Option<&'a mut Object> {
-    let mut objects = model_mut(package, &node.part)?.resources.object.iter_mut();
-    objects.find(|object| Some(object.id) == node.id)
-}
-
 fn lattice_mut(object: &mut Object) -> Option<&mut BeamLattice> {
     match object.kind.as_mut()? {
         ObjectKind::Mesh(mesh) => mesh.beamlattice.as_mut(),
         ObjectKind::DisplacementMesh(mesh) => mesh.beamlattice.as_mut(),
-        _ => None,
-    }
-}
-
-/// Finds the places of one kind in a node.
-pub(crate) type Entries<T> = for<'a> fn(&'a mut ThreemfPackage, &NodeKey) -> Option<&'a mut Vec<T>>;
-
-pub(crate) fn items<'a>(
-    package: &'a mut ThreemfPackage,
-    user: &NodeKey,
-) -> Option<&'a mut Vec<Item>> {
-    let is_build = user.id.is_none() && user.part.is_none();
-    is_build.then_some(&mut package.root.build.item)
-}
-
-fn components<'a>(
-    package: &'a mut ThreemfPackage,
-    user: &NodeKey,
-) -> Option<&'a mut Vec<Component>> {
-    match object_mut(package, user)?.kind.as_mut()? {
-        ObjectKind::Components(components) => Some(&mut components.component),
-        _ => None,
-    }
-}
-
-fn operands<'a>(package: &'a mut ThreemfPackage, user: &NodeKey) -> Option<&'a mut Vec<Boolean>> {
-    match object_mut(package, user)?.kind.as_mut()? {
-        ObjectKind::BooleanShape(shape) => Some(&mut shape.booleans),
         _ => None,
     }
 }
@@ -1655,62 +1246,4 @@ fn write_targets(
         }
     }
     old
-}
-
-/// Returns another UUID for each number, for things that are created together.
-pub(crate) fn next_uuid(uuid: &UuidResource, number: u64) -> UuidResource {
-    const DIGITS: usize = 12;
-    let text = uuid.to_string().unwrap_or_default();
-    let split = text.len().saturating_sub(DIGITS);
-    let end = text
-        .get(split..)
-        .and_then(|end| u64::from_str_radix(end, 16).ok());
-    match (text.get(..split), end) {
-        (Some(start), Some(end)) => {
-            let end = (end + number) % (1 << (4 * DIGITS));
-            format!("{start}{end:012x}").into()
-        }
-        _ => uuid.clone(),
-    }
-}
-
-/// Returns the name of an image file without its extension, and without characters that are not allowed in a path.
-pub(crate) fn simple_name(name: &str) -> String {
-    let name = name.rsplit_once('.').map_or(name, |(name, _)| name);
-    let is_simple = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
-    let name = name.chars().map(|c| if is_simple(c) { c } else { '_' });
-    let name: String = name.take(100).collect();
-    if name.is_empty() {
-        "image".into()
-    } else {
-        name
-    }
-}
-
-/// Returns the extension for the bytes of a PNG or JPEG file, or `None` for something else.
-pub(crate) fn image_extension(bytes: &[u8]) -> Option<&'static str> {
-    match bytes {
-        [0x89, b'P', b'N', b'G', ..] => Some("png"),
-        [0xFF, 0xD8, 0xFF, ..] => Some("jpg"),
-        _ => None,
-    }
-}
-
-fn content_type(path: &PathResource) -> TextureContentType {
-    match path.as_str().to_ascii_lowercase().ends_with(".png") {
-        true => TextureContentType::Png,
-        false => TextureContentType::Jpeg,
-    }
-}
-
-pub(crate) fn new_texture(id: ResourceId, path: PathResource) -> Texture2D {
-    Texture2D {
-        id,
-        contenttype: content_type(&path),
-        path,
-        tilestyleu: None,
-        tilestylev: None,
-        filter: None,
-        any_extensions: Default::default(),
-    }
 }

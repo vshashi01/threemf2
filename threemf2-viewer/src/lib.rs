@@ -9,20 +9,24 @@
 mod cache;
 mod camera;
 mod change;
+mod colors;
 mod content;
 mod copies;
 mod displacement;
 mod edit;
+mod editor;
 mod error;
 mod foreign;
 mod gizmo;
 mod graph;
+mod images;
 mod import;
 mod layer_rules;
 mod layers;
 mod mesh_file;
 mod objects;
 mod open_edges;
+mod places;
 mod platform;
 mod problems;
 mod project;
@@ -40,9 +44,10 @@ mod web;
 
 pub use cache::SceneCache;
 pub use camera::Camera;
-pub use change::{Change, LinkKey, NewNode, NodeKey, Undo, apply_change};
+pub use change::{Change, NewNode, apply_change};
 pub use content::{Content, NodeDetails, Shown};
-pub use edit::{Field, FieldKey, FieldKind, FieldPage, restore_field, set_field};
+pub use edit::{Field, FieldKind, FieldPage, restore_field, set_field};
+pub use editor::Undo;
 pub use error::Error;
 pub use gizmo::{
     Drag, DragAmount, DragSteps, Gizmo, GizmoHandle, HandleShape, NodePlace, center_to_move,
@@ -55,6 +60,7 @@ pub use layers::{
 };
 pub use mesh_file::{CompanionFile, ResourceFormat, list_companions};
 pub use objects::{Counts, ObjectInfo, ObjectKind, list_objects};
+pub use places::{FieldKey, LinkKey, NodeKey};
 pub use platform::{Platform, PlatformOrigin, PlatformShape};
 pub use problems::list_problems;
 pub use project::{

@@ -10,10 +10,10 @@ use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::{PathResource, ResourceId};
 use threemf2::package::ThreemfPackage;
 
-use crate::change::problem;
-use crate::edit::{FieldKey, IDENTITY, Place, find_model, places};
+use crate::error::problem;
 use crate::layers::{has_slices, is_upright, to_dmat4};
-use crate::{Error, Graph};
+use crate::places::{IDENTITY, Place, find_model, places};
+use crate::{Error, FieldKey, Graph};
 
 /// The model part and id of a resource.
 type Key = (Option<PathResource>, ResourceId);

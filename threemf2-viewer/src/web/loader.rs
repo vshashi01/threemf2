@@ -10,7 +10,8 @@ use threemf2::package::ThreemfPackage;
 use wasm_bindgen::prelude::*;
 
 use super::js_object;
-use crate::edit::{operation_from_text, places};
+use crate::edit::operation_from_text;
+use crate::places::places;
 use crate::replace::image_users;
 use crate::units::{unit_name, unit_with_name};
 use crate::{

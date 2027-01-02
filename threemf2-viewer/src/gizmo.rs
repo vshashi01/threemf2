@@ -9,9 +9,9 @@ use threemf2::model::domain::transform::Transform;
 use threemf2::model::domain::types::PathResource;
 use threemf2::package::ThreemfPackage;
 
-use crate::edit::{IDENTITY, places};
 use crate::layer_rules::LayeredObjects;
 use crate::layers::is_upright;
+use crate::places::{IDENTITY, places};
 use crate::transfer::transfer_struct;
 use crate::{Camera, NodeDetails, NodeRole, ObjectTree, rotation};
 
