@@ -34,8 +34,18 @@ export async function openPage(file, settings = {}) {
   frame.src = file ? `/?file=${DEMOS}${file}` : "/";
   document.body.append(frame);
   const page = new Page(frame);
+  let watched;
+  let failure;
   // The start of the page is over once it has its version
-  await until("the page is ready", () => page.find("#about-version:not([hidden])") || page.isFailed());
+  await until("the page is ready", () => {
+    // The first window is only there until the page is
+    if (watched !== page.window && page.window.location.href !== "about:blank") {
+      watched = page.window;
+      watched.addEventListener("error", ({ message, filename }) => (failure = `${message} in ${filename}`), { capture: true });
+    }
+    if (failure) throw new Error(`the page does not start: ${failure}`);
+    return page.find("#about-version:not([hidden])") || page.isFailed();
+  });
   page.watch();
   if (file) await page.shown();
   else await until("the demo files are listed", () => page.find("#demos:not([hidden])"));
