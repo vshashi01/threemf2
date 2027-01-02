@@ -35,8 +35,9 @@ jobs:
           if [ "$(wasm-bindgen --version 2>/dev/null)" != "wasm-bindgen $version" ]; then
             cargo install wasm-bindgen-cli --version "$version" --locked --force
           fi
+      # Like in CI.yml, warnings do not fail it, as every new version of Rust can bring some
       - name: Check the code for browsers
-        run: cargo clippy --locked -p threemf2-viewer --lib --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy --locked --no-deps -p threemf2-viewer --lib --target wasm32-unknown-unknown -- -W warnings
       # The computers of GitHub have Chrome, but no graphics card
       - name: Build the viewer and test its page
         run: cargo run --release --locked -p threemf2-viewer --example test_page -- --software
