@@ -29,6 +29,7 @@
   <symbol id="icon-display" viewBox="0 0 24 24"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
   <symbol id="icon-select" viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-3 6z"/><path d="M14 14l5 6"/></symbol>
   <symbol id="icon-see-through" viewBox="0 0 24 24"><path d="M3 3h12v12H3z"/><path d="M9 9h12v12H9z" stroke-dasharray="3 2"/></symbol>
+  <symbol id="icon-several" viewBox="0 0 24 24"><path d="M3 6l2 2 3-4M3 13l2 2 3-4M3 20l2 2 3-4M12 6h9M12 13h9M12 20h9"/></symbol>
   <symbol id="icon-frame" viewBox="0 0 24 24"><path d="M4 4h14v9M4 4v14h8" stroke-dasharray="3 2.6"/><path d="M13 13l8 3.2-3.4 1.4L16.200 21z"/></symbol>
   <symbol id="icon-section" viewBox="0 0 24 24"><path d="M12 5H5v14h7"/><path d="M12 5h7v14h-7" stroke-dasharray="2 3"/><path d="M12 2v20"/></symbol>
   <symbol id="icon-move" viewBox="0 0 24 24"><path d="M12 12V3M9 6l3-3 3 3M12 12h9M18 9l3 3-3 3M12 12l-6 6M5.5 14.5V18.5H9.5"/><path d="M4 9a8.5 8.5 0 0 1 4-5M15 20a8.5 8.5 0 0 0 4-3"/></symbol>
@@ -70,6 +71,7 @@
   <span class="divider scene-only"></span>
   <button class="tool menu-button scene-only" popovertarget="selection-menu" aria-label="Selection" title="Selection&#10;Chooses if clicks and frames select items, objects or parts, and can hide everything else"><svg class="icon"><use href="#icon-select"/></svg></button>
   <button id="frame-select" class="tool scene-only" aria-pressed="false" aria-label="Select with a frame" title="Select with a frame&#10;Dragging with a finger selects instead of turning the view. With a mouse, the left button always does"><svg class="icon"><use href="#icon-frame"/></svg></button>
+  <button id="select-several" class="tool scene-only" aria-pressed="false" aria-label="Select several" title="Select several&#10;Each tap adds an object to the selection, or removes it again"><svg class="icon"><use href="#icon-several"/></svg></button>
   <button id="move" class="tool scene-only" aria-pressed="false" aria-label="Move and turn" title="Move and turn (T)&#10;Shows handles at the selection to change its position and rotation, also for several build items or parts of an assembly. Hold Ctrl for round steps" aria-keyshortcuts="T"><svg class="icon"><use href="#icon-move"/></svg></button>
   <button id="see-through" class="tool scene-only" aria-label="See-through" title="See-through&#10;Makes the selection see-through, or everything if nothing is selected"><svg class="icon"><use href="#icon-see-through"/></svg></button>
   <button id="section-button" class="tool menu-button scene-only" popovertarget="section-menu" aria-label="Section" title="Section&#10;Cuts the model open to look inside"><svg class="icon"><use href="#icon-section"/></svg></button>
@@ -197,7 +199,7 @@
   </div>
   <div id="controls-hint" class="scene-only" hidden>
     <span class="mouse">Drag with the left button to select, and with the <b>middle button</b> or <kbd>Alt</kbd> to turn</span>
-    <span class="touch">Drag with one finger to turn, and with two to move and zoom</span>
+    <span class="touch">Drag with one finger to turn, and with two to move and zoom. Hold a finger on an object for its menu</span>
     <button id="controls-hint-more">All controls</button>
     <button id="controls-hint-close">Got it</button>
   </div>
@@ -246,7 +248,7 @@
   <div id="view-cube" aria-hidden="true" hidden></div>
   <button id="view-unit" type="button"></button>
   <details id="details" open hidden>
-    <summary></summary>
+    <summary><span></span><button id="selection-actions" type="button" aria-haspopup="menu" aria-label="Actions" title="Actions&#10;Shows what you can do with the selection">⋯</button></summary>
     <dl></dl>
     <div id="item-actions">
       <button id="copy-items" title="Duplicate (Ctrl+D)&#10;Adds a copy to the build, next to everything else" aria-keyshortcuts="Control+D">Duplicate</button>
@@ -491,10 +493,10 @@
     <table>
       <thead><tr><th scope="col">To</th><th scope="col">Mouse</th><th scope="col">Touch</th><th scope="col">Keys</th></tr></thead>
       <tbody>
-        <tr><th scope="row">Select</th><td>Click. <kbd>Ctrl</kbd> adds to the selection</td><td>Tap</td><td><kbd>Ctrl+A</kbd> everything, <kbd>Esc</kbd> nothing</td></tr>
+        <tr><th scope="row">Select</th><td>Click. <kbd>Ctrl</kbd> adds to the selection</td><td>Tap. With <b>Select several</b> in the toolbar, each tap adds to the selection</td><td><kbd>Ctrl+A</kbd> everything, <kbd>Esc</kbd> nothing</td></tr>
         <tr><th scope="row">Select the part inside</th><td>Click it again</td><td>Tap it again</td><td></td></tr>
         <tr><th scope="row">Select with a frame</th><td>Drag with the left button. <kbd>Ctrl</kbd> adds</td><td>Frame button in the toolbar, then one finger</td><td></td></tr>
-        <tr><th scope="row">Menu</th><td>Right click</td><td>Long touch</td><td>Menu key</td></tr>
+        <tr><th scope="row">Menu</th><td>Right click</td><td>Hold a finger on it, or <b>⋯</b> next to its name</td><td>Menu key</td></tr>
         <tr><th scope="row">Hide, or show everything</th><td>In the menu</td><td>In the menu</td><td><kbd>H</kbd>, <kbd>Shift+H</kbd></td></tr>
         <tr><th scope="row">Duplicate, or delete items</th><td>In the menu</td><td>In the menu</td><td><kbd>Ctrl+D</kbd>, <kbd>Del</kbd></td></tr>
       </tbody>
